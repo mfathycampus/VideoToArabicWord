@@ -74,6 +74,10 @@ class AuditRecord:
     attempted_no_egress: bool = False
     #: لقطات شاشة غادرت الجهاز (الوضع المرئي). صفرٌ = النصّ وحده إن غادر.
     images_left_device: int = 0
+    #: حالة الخروج ثلاثية صراحةً (1.23.0): ``sent`` | ``not_sent`` | ``unknown``.
+    #: ‏``text_left_device`` يبقى للتوافق، لكنه عند تعذّر القياس تقديرٌ
+    #: تحفّظي («ربما خرج») لا شهادة — ومن يقرأ السجلّ يعتمد هذا الحقل.
+    egress_status: str = "pending"
     status: str = "started"          # started | completed | failed | cancelled
     error: str = ""
     elapsed_seconds: float = 0.0
@@ -102,6 +106,7 @@ class AuditRecord:
             "permitted_providers": self.permitted_providers,
             "attempted_no_egress": self.attempted_no_egress,
             "images_left_device": self.images_left_device,
+            "egress_status": self.egress_status,
             "status": self.status,
             "error": self.error[:300],
             "elapsed_seconds": round(self.elapsed_seconds, 1),
@@ -138,7 +143,14 @@ def cloud_providers_in_use(config) -> List[str]:
         if settings is None or not getattr(settings, "enabled", False):
             continue
         provider = str(getattr(settings, "provider", "")).strip().lower()
-        if provider in CLOUD_PROVIDERS and provider not in names:
+        cloud = provider in CLOUD_PROVIDERS
+        if provider == "ollama":
+            # 1.23.0: Ollama على جهاز آخر خروجٌ كأي مزوّد سحابي.
+            from ai.providers import is_loopback_url
+
+            base = str(getattr(settings, "base_url", "") or "")
+            cloud = bool(base) and not is_loopback_url(base)
+        if cloud and provider not in names:
             names.append(provider)
     return names
 
@@ -263,6 +275,9 @@ def record_job(config, source: Path, job_dir: Optional[Path] = None,
             record.attempted_no_egress = bool(
                 egress["attempts"]) and not egress["sent"]
             record.images_left_device = int(egress.get("images", 0))
+            record.egress_status = (
+                "sent" if record.text_left_device or record.images_left_device
+                else "not_sent")
         except Exception as exc:
             logger.warning(f"تعذّرت قراءة سجلّ الخروج: {exc}")
             # لا نعرف ⇒ لا نفترض أنه لم يخرج شيء. 1.20.1: كان السطر يقول
@@ -270,6 +285,9 @@ def record_job(config, source: Path, job_dir: Optional[Path] = None,
             # «ربما خرج» متى سُمح بمزوّد سحابي، والسبب في ``error``.
             record.text_left_device = bool(record.permitted_providers)
             record.cloud_providers = list(record.permitted_providers)
+            # بلا مزوّد سحابي مسموح لا طريق للخروج أصلًا — ``not_sent`` صادقة.
+            record.egress_status = ("unknown" if record.permitted_providers
+                                    else "not_sent")
             note = f"egress_unknown: {type(exc).__name__}"
             record.error = f"{record.error} | {note}" if record.error else note
             left = True

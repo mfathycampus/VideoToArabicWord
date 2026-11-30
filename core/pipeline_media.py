@@ -288,6 +288,7 @@ class MediaStagesMixin:
         hidden = other = 0
         unread: List[str] = []
         unblurred: List[str] = []
+        inconclusive: List[str] = []
         for index, kf in enumerate(keyframes):
             cancel_token.raise_if_cancelled()
             emit(Stage.KEYFRAMES, 0.85 + 0.15 * (index / total),
@@ -296,6 +297,7 @@ class MediaStagesMixin:
             # العلامات تُرفع بعد النجاح لا قبله (1.20.0): كانت ``privacy_scanned``
             # تُضبط قبل القراءة، و``redacted`` بعد طمسٍ فشل، فتُعدّ اللقطة آمنة.
             kf.privacy_scanned = kf.redacted = kf.redaction_failed = False
+            kf.ocr_inconclusive = False
             if getattr(self.config.document, "anonymize_names", False):
                 from video.ocr import extract_text_and_words
                 from video.redact import blur_boxes, redact_keyframe
@@ -311,6 +313,10 @@ class MediaStagesMixin:
                     continue
                 text, words = result
                 kf.privacy_scanned = True
+                if not words and not str(text).strip():
+                    # نجاحٌ لم يُقرأ فيه شيء: لا دليل على أن الصورة نظيفة.
+                    kf.ocr_inconclusive = True
+                    inconclusive.append(kf.filename)
                 # التصنيف قبل الطمس: «Password» و«Sign in» قد تُحذف من النصّ.
                 kf.sensitive = classify_screen(_privacy_text(text, words))
                 blur_ok = True
@@ -354,12 +360,20 @@ class MediaStagesMixin:
                     continue
                 text, words = result
                 kf.privacy_scanned = True
+                if not words and not str(text).strip():
+                    # نجاحٌ لم يُقرأ فيه شيء: لا دليل على أن الصورة نظيفة.
+                    kf.ocr_inconclusive = True
+                    inconclusive.append(kf.filename)
                 kf.ocr_text = str(text)
                 kf.sensitive = classify_screen(_privacy_text(text, words))
         if unread:
             logger.warning(
                 f"تعذّرت قراءة {len(unread)} لقطة (مهلة/خطأ Tesseract) — تُعامل "
                 "«غير مفحوصة»: لا تُرسل إلى مزوّد سحابي: " + "، ".join(unread[:8]))
+        if inconclusive:
+            logger.warning(
+                f"{len(inconclusive)} لقطة قُرئت بلا أي كلمة — فحصٌ غير حاسم: لا "
+                "تُرسل إلى مزوّد سحابي متى فُعّلت الحماية: " + "، ".join(inconclusive[:8]))
         if unblurred:
             logger.warning(
                 f"فشل طمس {len(unblurred)} لقطة — تُحجب عن السحابة والمستند: "

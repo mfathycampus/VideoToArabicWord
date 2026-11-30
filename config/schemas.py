@@ -156,6 +156,22 @@ class KeyframeMetadata(BaseModel):
     #: قُرئت اللقطة ووُجد فيها ما يُطمس، لكن الطمس فشل (قراءة/كتابة الصورة).
     #: تُحجب عن السحابة والمستند متى فُعّلت الحماية — 1.20.0.
     redaction_failed: bool = False
+    #: نجح Tesseract ولم يقرأ **أيّ** كلمة — ولو بثقة منخفضة. غياب الكلمات
+    #: ليس دليلًا على خلوّ الصورة من بيانات حساسة (نصّ صغير/ضبابي/غير لاتيني)،
+    #: فالحالة «غير حاسمة» لا «نظيفة»: لا تُرسل إلى مزوّد سحابي متى فُعّلت
+    #: الحماية، وتُحجب عن المستند مع إخفاء الأسماء — 1.23.0.
+    ocr_inconclusive: bool = False
+
+    @property
+    def scan_status(self) -> str:
+        """``scanned`` أو ``inconclusive`` أو ``failed`` أو ``unscanned``."""
+        if self.redaction_failed:
+            return "failed"
+        if self.ocr_inconclusive:
+            return "inconclusive"
+        if self.privacy_scanned or self.redacted:
+            return "scanned"
+        return "unscanned"
 
 
 # ملاحظة: ``TimelineMatchResult`` من الإصدار 1.1 حُذف. حلّ محلّه

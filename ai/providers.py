@@ -220,6 +220,17 @@ def check_egress_gate() -> None:
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
+def is_loopback_url(url: str) -> bool:
+    """هل العنوان على الجهاز نفسه؟ (‏``localhost``/‏``127.x``/‏``::1``)."""
+    from urllib.parse import urlsplit
+
+    try:
+        host = (urlsplit((url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in _LOOPBACK_HOSTS or host.startswith("127.")
+
+
 def require_secure_endpoint(url: str) -> None:
     """يمنع إرسال المفتاح أو النص بلا تشفير قبل أيّ طلب سحابي (1.22.3).
 
@@ -422,6 +433,15 @@ class OllamaProvider(LLMProvider):
                  host: str = "http://127.0.0.1:11434") -> None:
         self.model = model
         self.host = host.rstrip("/")
+        #: 1.23.0: العنوان يُكتب من الواجهة، و«محلي» كانت ثابتة للصنف — فخادم
+        #: Ollama على جهاز آخر يتلقّى نصّ المحاضرة عبر الشبكة دون موافقة السحابة
+        #: ولا سطر في سجلّ الخروج، وبـ HTTP مكشوفًا. الخادم البعيد خروجٌ.
+        self.remote = not is_loopback_url(self.host)
+        if self.remote:
+            self.info = ProviderInfo(
+                name="ollama", label_ar="Ollama (خادم على جهاز آخر)",
+                is_local=False,
+                privacy_note="⚠ يُرسل نص التفريغ إلى خادم Ollama على جهاز آخر.")
 
     @property
     def supports_vision(self) -> bool:  # type: ignore[override]
@@ -452,20 +472,39 @@ class OllamaProvider(LLMProvider):
         request = urllib.request.Request(
             f"{self.host}/api/chat", data=payload,
             headers={"Content-Type": "application/json"})
+        images = count_images(user_prompt)
+        if self.remote:
+            require_secure_endpoint(self.host)
+            check_egress_gate()
+        recorded = False
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
+                if self.remote:
+                    record_egress(self.info.name, True, images=images)
+                    recorded = True
                 data = json.loads(response.read())
             text = data.get("message", {}).get("content", "")
             if data.get("done_reason") == "length":
                 raise ResponseTruncatedError(
                     f"قُطع ردّ Ollama عند سقف {max_tokens} رمزًا.", partial=text)
             return text
+        except urllib.error.HTTPError as exc:
+            if self.remote:
+                record_egress(self.info.name, True, f"HTTP {exc.code}", images=images)
+            raise RewriteUnavailableError(
+                f"رفض Ollama الطلب ({exc.code}).",
+                retryable=exc.code == 429 or exc.code >= 500) from exc
         except urllib.error.URLError as exc:
+            if self.remote:
+                record_egress(self.info.name, False, str(exc))
             raise RewriteUnavailableError(
                 f"تعذر الوصول إلى Ollama: {exc}", retryable=True) from exc
         except _NO_RESPONSE_ERRORS as exc:
-            # محلي: لا شيء يُسجَّل في الإرسال. نموذج كبير على معالج بطيء
-            # يتجاوز المهلة — يُقال ذلك بدل ``TimeoutError`` خام.
+            # على الجهاز نفسه: لا شيء يُسجَّل في الإرسال. نموذج كبير على معالج
+            # بطيء يتجاوز المهلة — يُقال ذلك بدل ``TimeoutError`` خام.
+            if self.remote and not recorded:
+                record_egress(self.info.name, True,
+                              f"بلا ردّ: {type(exc).__name__}", images=images)
             raise _no_response_error("Ollama", timeout, exc) from exc
 
     def _user_message(self, user_prompt) -> dict:
