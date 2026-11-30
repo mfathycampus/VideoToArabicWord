@@ -12,8 +12,13 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      # 1.23.0: المصادر التي يضمّها القفل أيضًا — تعديلها دون إعادة التوليد
+      # يُسقط ``lock-in-sync`` أدناه.
       - requirements.lock.txt
       - requirements-build.in
+      - requirements.txt
+      - requirements-export.txt
+      - tools/lock_requirements.py
 
 permissions:
   contents: read
@@ -29,3 +34,18 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install pip-audit
       - run: pip-audit -r requirements.lock.txt --require-hashes --disable-pip --progress-spinner off
+
+  # 1.23.0: القفل يُولَّد من مصدره — هل يعيد التوليد الملفَّ نفسه؟ تعديلٌ على
+  # requirements*.txt دون ``tools/lock_requirements.py`` يترك البناء على قفلٍ
+  # لا يطابق ما في المستودع، ولا يظهر الفرق في أي مراجعة.
+  lock-in-sync:
+    name: القفل مطابق لمصدره
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # مثبَّت: إصدار آخر من uv قد يغيّر تنسيق الملف لا محتواه فيُسقط الفحص.
+      - run: python -m pip install "uv==0.13.10"
+      - run: python tools/lock_requirements.py --check

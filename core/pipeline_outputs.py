@@ -391,6 +391,20 @@ class OutputsMixin:
                 "والمستند — تبقى في مجلد المهمة")
             keyframes = [k for k in keyframes
                          if not getattr(k, "redaction_failed", False)]
+        inconclusive = [k for k in keyframes if getattr(k, "ocr_inconclusive", False)]
+        if (guarded and inconclusive and not org_accepts
+                and getattr(document, "anonymize_names", False)):
+            # 1.23.0: نجاح OCR بلا كلمة كان يُعدّ «فُحصت ونظيفة». مع إخفاء
+            # الأسماء لا يُوزَّع ما لم يُثبت خلوّه: تُحجب عن المستند والسحابة.
+            # (بلا إخفاء الأسماء تبقى محليًّا وتُستبعد عن السحابة فقط —
+            # ``_cloud_safe``: صورةٌ بلا نصّ مقروء غالبًا مخطّط أو صورة شخص.)
+            self._plan_notes.append(
+                f"privacy: {len(inconclusive)} لقطة لم يُقرأ فيها أي نصّ (فحصٌ غير "
+                "حاسم) فحُجبت عن المستند والسحابة مع إخفاء الأسماء — تبقى في مجلد "
+                "المهمة؛ راجعها وفعّل rewrite.send_unredacted_images إن كانت آمنة")
+            logger.warning(f"{len(inconclusive)} لقطة فحصها غير حاسم — حُجبت.")
+            keyframes = [k for k in keyframes
+                         if not getattr(k, "ocr_inconclusive", False)]
         if not getattr(document, "withhold_sensitive_screens", True):
             return keyframes
         withheld = [k for k in keyframes if getattr(k, "sensitive", None)]
@@ -404,6 +418,17 @@ class OutputsMixin:
             "document.withhold_sensitive_screens إن احتجتها")
         logger.info(f"حُجبت {len(withheld)} لقطة حساسة: {stamps}")
         return [k for k in keyframes if not getattr(k, "sensitive", None)]
+
+    def _cloud_safe(self, keyframes, provider, guarded: bool):
+        """اللقطات التي يجوز إرسالها إلى المزوّد: يُستبعد «غير الحاسم» عن السحابة.
+
+        ``ocr_inconclusive``: نجح OCR ولم يقرأ أي كلمة — ليس دليل نظافة. مزوّد
+        محلي أو قبولٌ صريح من الجهة (``rewrite.send_unredacted_images``) يُبقيها.
+        """
+        if (not guarded or provider.info.is_local
+                or getattr(self.config.rewrite, "send_unredacted_images", False)):
+            return list(keyframes)
+        return [k for k in keyframes if not getattr(k, "ocr_inconclusive", False)]
 
     def _build_plan(self, transcript, keyframes, video_path, metadata, emit,
                     images_dir=None) -> DocumentPlan:
@@ -475,6 +500,11 @@ class OutputsMixin:
                 blocked = (((anonymize and unredacted) or (withhold and unscanned))
                            and not provider.info.is_local
                            and not getattr(settings, "send_unredacted_images", False))
+                # 1.23.0: اللقطة التي لم يُقرأ فيها أي نصّ لا تُرسل إلى السحابة
+                # متى فُعّلت الحماية — تبقى في المستند المحلي (الصياغة النصّية
+                # والمخطّط الزمني يستعملانها كما كانت).
+                sent = self._cloud_safe(keyframes, provider,
+                                        guarded=bool(withhold or anonymize))
                 if blocked and VisualAuthor.usable(provider, keyframes):
                     logger.warning(
                         "حماية اللقطات مطلوبة ولم تُفحص/تُموَّه كلّها (Tesseract غير "
@@ -485,8 +515,16 @@ class OutputsMixin:
                         "تُرسل — كُتب المستند بالصياغة النصّية")
                     emit(Stage.MATCHING, 0.1,
                          "لقطاتٌ لم تُفحص/تُموَّه — لن تُرسل؛ صياغة نصّية")
-                elif VisualAuthor.usable(provider, keyframes):
-                    unprotected = [k for k in keyframes
+                elif VisualAuthor.usable(provider, sent):
+                    if len(sent) < len(keyframes):
+                        dropped = len(keyframes) - len(sent)
+                        self._plan_notes.append(
+                            f"privacy: {dropped} لقطة لم يُقرأ فيها أي نصّ (فحصٌ غير "
+                            f"حاسم) فلم تُرسل إلى «{provider.info.label_ar}» — راجعها "
+                            "قبل التوزيع")
+                        logger.warning(f"{dropped} لقطة فحصها غير حاسم — لم تُرسل "
+                                       "إلى السحابة.")
+                    unprotected = [k for k in sent
                                    if not getattr(k, "redacted", False)] if anonymize else []
                     if unprotected and not provider.info.is_local:
                         # 1.20.1: الاستثناء ``send_unredacted_images`` كان يمرّ
@@ -507,7 +545,7 @@ class OutputsMixin:
                             glossary=self.config.whisper.glossary or "",
                             anonymize_names=anonymize))
                         plan = author.build_plan(
-                            transcript, keyframes, Path(images_dir), title, "",
+                            transcript, sent, Path(images_dir), title, "",
                             duration_seconds=metadata.duration_seconds,
                             progress_callback=lambda f, m: emit(
                                 Stage.MATCHING, 0.1 + f * 0.8, m))

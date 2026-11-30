@@ -233,8 +233,9 @@ class JobManager:
             if ref is None:
                 invalid.add(stage)
                 continue
-            path = self.job_dir / ref.filename
-            if not path.exists() or file_checksum(path) != ref.checksum:
+            path = self._artifact_path(key, ref)
+            if (path is None or not path.is_file()
+                    or file_checksum(path) != ref.checksum):
                 invalid.add(stage)
                 self.state.artifacts.pop(key, None)
 
@@ -303,12 +304,42 @@ class JobManager:
         )
         self.persist()
 
+    #: نواتج تكتبها المهمّة داخل مجلدها دائمًا (‏``save_artifact`` والصوت).
+    #: لا يجوز أن يشير سجلّها إلى خارجه. ما عداها (المستند، الترجمات،
+    #: الترجمة المرئية…) يُسجَّل بمسار مطلق عمدًا في مجلد الإخراج.
+    INTERNAL_ARTIFACTS = frozenset({
+        "metadata", "transcription", "scenes", "keyframes", "plan",
+        "quality", "audio"})
+
+    def _artifact_path(self, key: str, ref: ArtifactRef,
+                       internal: Optional[bool] = None) -> Optional[Path]:
+        """المسار الآمن لناتج مسجّل، أو ``None`` إن كان سجلّه مريبًا.
+
+        1.23.0: فحص الاحتواء كان في ``load_artifact`` وحده؛ ``has_artifact``
+        والتحقق عند الفتح كانا يحسبان checksum لأي مسار في ملف حالة معدَّل
+        (``..``، مسار مطلق، رابط رمزي/junction إلى قرص آخر) — قراءة ملف خارجي
+        كبير قد تعطّل الاستئناف. يُفحص الآن **قبل** أي ``exists/stat/hash/read``.
+        """
+        if internal is None:
+            internal = key in self.INTERNAL_ARTIFACTS
+        raw = Path(ref.filename)
+        if raw.is_absolute() or raw.drive or raw.anchor:
+            # مطلق: مقبول لناتج خارجي سُجّل كذلك، مرفوض لناتج داخلي.
+            return None if internal else raw
+        path = self.job_dir / raw
+        try:
+            # ``resolve`` يتبع الروابط الرمزية وjunction — فيُكشف ما يخرج بها.
+            inside = path.resolve().is_relative_to(self.job_dir.resolve())
+        except (OSError, RuntimeError, ValueError):
+            inside = False
+        return path if inside else None
+
     def has_artifact(self, key: str, expected_processing_fingerprint: Optional[str] = None) -> bool:
         ref = self.state.artifacts.get(key)
         if not ref:
             return False
-        path = self.job_dir / ref.filename
-        if not path.exists():
+        path = self._artifact_path(key, ref)
+        if path is None or not path.is_file():
             return False
         if file_checksum(path) != ref.checksum:
             return False
@@ -328,16 +359,12 @@ class JobManager:
             raise ArtifactMissingError(
                 f"الناتج «{key}» غير مسجّل في حالة المهمة. "
                 "احذف مجلد المهمة وأعد التشغيل.")
-        path = self.job_dir / ref.filename
         # 1.22.3: ما يُحمَّل هنا JSON تكتبه ``save_artifact`` داخل مجلد المهمة
         # دائمًا. ملف حالة معدَّل أو منقول (‏``..`` أو مسار مطلق) كان يجعل
         # الاستئناف يقرأ ملفًا آخر من الجهاز. (المستند والترجمات تُسجَّل
         # بمسار مطلق عمدًا — خارج المجلد — ولا تُحمَّل بهذه الدالة.)
-        try:
-            inside = path.resolve().is_relative_to(self.job_dir.resolve())
-        except (OSError, RuntimeError):
-            inside = False
-        if not inside:
+        path = self._artifact_path(key, ref, internal=True)
+        if path is None:
             raise ArtifactMissingError(
                 f"الناتج «{key}» يشير إلى خارج مجلد المهمة — احذف مجلد المهمة "
                 "وأعد التشغيل.")

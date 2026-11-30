@@ -2,6 +2,7 @@
 
     python tools/lock_requirements.py            # يضيف ما نقص ويُبقي المثبَّت
     python tools/lock_requirements.py --upgrade  # يرفع كل شيء إلى الأحدث
+    python tools/lock_requirements.py --check    # CI: هل القفل مطابق لمصدره؟
 
 **لماذا قفل (1.22.5):** البناء كان يثبّت من نطاقات (``PyQt6>=6.5,<7``)، فكل
 إصدار موسوم يحمل ما صادف أنه الأحدث يوم بنائه — وهكذا دخل
@@ -42,11 +43,61 @@ HEADER = (
 )
 
 
+def _compile_command(output: str) -> list:
+    return [sys.executable, "-m", "uv", "pip", "compile", SOURCE.name,
+            "--universal", "--python-version", BUILD_PYTHON,
+            "--generate-hashes", "--no-header", "--quiet",
+            "--output-file", output]
+
+
+def _body(text: str) -> str:
+    """القفل بلا ترويسته (تاريخ التوليد يتغيّر ولا معنى له في المقارنة)."""
+    lines = text.replace("\r\n", "\n").splitlines()
+    while lines and lines[0].startswith("#"):
+        lines.pop(0)
+    return "\n".join(lines).strip() + "\n"
+
+
+def _check() -> int:
+    """1.23.0: هل يعيد التوليد القفلَ نفسه؟
+
+    تعديل ``requirements-build.in`` (أو ما يضمّه) دون إعادة التوليد يترك
+    البناء على قفلٍ لا يطابق المصدر — والفرق لا يظهر في أي مراجعة. يُولَّد
+    القفل في ملف مؤقت **من القفل الحالي** (‏uv يُبقي المثبَّت ما لم يُطلب
+    ‏``--upgrade``)، فأي فرق سببه تغيّر المصدر لا صدور إصدار جديد.
+    """
+    import difflib
+    import tempfile
+
+    current = _body(OUTPUT.read_text(encoding="utf-8"))
+    with tempfile.TemporaryDirectory() as tmp:
+        candidate_path = Path(tmp) / OUTPUT.name
+        candidate_path.write_text(current, encoding="utf-8", newline="\n")
+        result = subprocess.run(_compile_command(str(candidate_path)), cwd=str(ROOT))
+        if result.returncode != 0:
+            return result.returncode
+        candidate = _body(candidate_path.read_text(encoding="utf-8"))
+    if candidate == current:
+        print("القفل مطابق لمصدره.")
+        return 0
+    diff = difflib.unified_diff(current.splitlines(), candidate.splitlines(),
+                                "requirements.lock.txt", "المولَّد الآن",
+                                lineterm="", n=1)
+    print("\n".join(list(diff)[:80]))
+    print("\nالقفل لا يطابق requirements-build.in — شغّل:\n"
+          "  python tools/lock_requirements.py\nثم التزم بالملف.", file=sys.stderr)
+    return 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="يولّد ملف قفل البناء بتجزئات")
     parser.add_argument("--upgrade", action="store_true",
                         help="ارفع كل الحزم إلى أحدث إصدار تسمح به النطاقات")
+    parser.add_argument("--check", action="store_true",
+                        help="لا تكتب شيئًا: افشل إن لم يطابق القفل مصدره")
     args = parser.parse_args(argv)
+    if args.check and args.upgrade:
+        parser.error("--check و--upgrade لا يجتمعان")
 
     try:
         import uv  # noqa: F401
@@ -55,10 +106,10 @@ def main(argv=None) -> int:
               f'  "{sys.executable}" -m pip install uv', file=sys.stderr)
         return 2
 
-    command = [sys.executable, "-m", "uv", "pip", "compile", SOURCE.name,
-               "--universal", "--python-version", BUILD_PYTHON,
-               "--generate-hashes", "--no-header", "--quiet",
-               "--output-file", OUTPUT.name]
+    if args.check:
+        return _check()
+
+    command = _compile_command(OUTPUT.name)
     if args.upgrade:
         command.append("--upgrade")
     result = subprocess.run(command, cwd=str(ROOT))

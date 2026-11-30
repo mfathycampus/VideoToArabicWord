@@ -849,6 +849,18 @@ notice: 'مفروض بسياسة إدارة تقنية المعلومات'
 دولار سنويًّا). أزِلها وتصير الحزمة قابلة للنشر المركزي بلا استثناءات
 يدوية من قسم تقنية المعلومات.
 
+**منذ 1.23.0 البناء جاهز للتوقيع:** يكفي إضافة سرَّي المستودع
+`WINDOWS_SIGNING_PFX_BASE64` و`WINDOWS_SIGNING_PFX_PASSWORD` ليُوقَّع المثبِّت
+تلقائيًّا في كل إصدار موسوم (‏`.github/workflows/build.yml`). وإلى ذلك الحين
+يحمل كل إصدار **شهادة مصدر** (build provenance) يتحقّق بها قسم تقنية
+المعلومات أن المثبِّت بُني من هذا المستودع وهذا الإصدار:
+
+```powershell
+gh attestation verify .\VideoToArabicWord-1.23.0-setup.exe --repo mfathycampus/VideoToArabicWord
+```
+
+قائمة فحص الإصدار قبل التسليم: [`docs/RELEASE_ACCEPTANCE.md`](docs/RELEASE_ACCEPTANCE.md).
+
 ---
 
 ## المقرّر كاملًا — لا محاضرة واحدة

@@ -43,9 +43,17 @@ def describe_egress(config, rewrite_label: str,
         lines.append(f"• نصّ التفريغ أيضًا إلى «{study_label}» لبناء الحزمة التعليمية.")
     lines.append("")
     lines.append("لا يُرسل الفيديو ولا الصوت.")
-    lines.append("النص الخام يبقى على جهازك" + (
-        "، والصور في المستند هي النسخ المطموسة نفسها." if images and anonymize
-        else "."))
+    override = bool(getattr(rewrite, "send_unredacted_images", False))
+    # 1.23.0: الجملة كانت تَعِد بأن صور المستند مطموسة كلّها ولو فُعّل الاستثناء
+    # الذي حذّرت منه قبل سطرين — وعدٌ يناقض التحذير.
+    if images and anonymize and not override:
+        tail = "، والصور في المستند هي النسخ المطموسة نفسها."
+    elif images and anonymize:
+        tail = ("، وقد يضمّ المستند لقطاتٍ لم تُفحص أو لم تُطمس بإعداد جهتك — "
+                "راجعها قبل التوزيع.")
+    else:
+        tail = "."
+    lines.append("النص الخام يبقى على جهازك" + tail)
     if images:
         lines.append("لإرسال النص وحده: ألغِ «كتابة المستند من لقطات الشاشة».")
     lines.append("")
