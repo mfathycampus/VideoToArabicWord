@@ -428,3 +428,136 @@ def test_clips_filter_needs_a_model(tmp_path):
 def test_compare_cli_rejects_unknown_variants(tmp_path):
     with pytest.raises(SystemExit):
         eval_real.main(["compare", str(tmp_path), "--variants", "dialect,nope"])
+
+
+# ---------------------------------------------------------------------
+# المرحلة 2 (1.24.0): طبقات، ومقارنة مزدوجة، وأداء
+# ---------------------------------------------------------------------
+def _graded(n_right, n_wrong):
+    """مقاطع كلٌّ منها أربع كلمات: ``n_right`` صحيحة ثم ``n_wrong`` بخطأ واحد."""
+    ref = "كلمة صحيحة اخرى ثابتة"
+    hyps = [ref] * n_right + ["كلمة خطأ اخرى ثابتة"] * n_wrong
+    return hyps, [ref] * (n_right + n_wrong)
+
+
+def test_cer_has_its_own_confidence_interval():
+    hyps, refs = _graded(8, 4)
+    report = score(_manifest(hyps), _refs(refs))
+    low, high = report["cer_ci95"]
+    assert low <= report["cer"] <= high and low < high
+    assert report["char_accuracy_ci95"] == [pytest.approx(1 - high), pytest.approx(1 - low)]
+
+
+def test_per_clip_errors_are_kept_for_paired_comparison():
+    hyps, refs = _graded(1, 1)
+    report = score(_manifest(hyps), _refs(refs))
+    per_clip = report["per_clip"]
+    assert set(per_clip) == {"clip_01", "clip_02"}
+    assert per_clip["clip_01"]["wer"] == [0, 4] and per_clip["clip_02"]["wer"] == [1, 4]
+    assert per_clip["clip_01"]["cer"][0] == 0 < per_clip["clip_02"]["cer"][0]
+
+
+def test_strata_break_the_number_down_and_flag_thin_cells():
+    hyps, refs = _graded(6, 6)
+    strata = {"sources": {"c.mkv": {"dialect": "gulf"}, "d.mkv": {"dialect": "egyptian"}},
+              "clips": {"clip_01": {"noise": "classroom"}}}
+    report = score(_manifest(hyps), _refs(refs), strata=strata)
+    dialect = report["by_stratum"]["dialect"]
+    assert set(dialect) == {"gulf", "egyptian"}
+    assert dialect["gulf"]["clips"] + dialect["egyptian"]["clips"] == 12
+    assert report["by_stratum"]["noise"]["classroom"]["thin"] is True
+    assert any("noise=classroom" in c for c in report["caveats"])
+
+
+def test_clip_tags_override_source_tags():
+    clip = {"name": "clip_01", "source": "a.mkv"}
+    strata = {"sources": {"a.mkv": {"speaker": "teacher", "dialect": "gulf"}},
+              "clips": {"clip_01": {"speaker": "student"}}}
+    assert eval_real.clip_tags(clip, strata) == {"speaker": "student", "dialect": "gulf"}
+
+
+def test_strata_file_rejects_unknown_sections(tmp_path):
+    path = tmp_path / "strata.json"
+    path.write_text(json.dumps({"speakers": {}}), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        eval_real.load_strata(path)
+
+
+def _per_clip(errors):
+    return {f"clip_{i:02d}": {"wer": [e, 10], "cer": [e, 50]}
+            for i, e in enumerate(errors, start=1)}
+
+
+def test_paired_bootstrap_finds_a_consistent_improvement():
+    a = _per_clip([3, 4, 2, 5, 3, 4, 3, 2, 4, 3])
+    b = _per_clip([1, 2, 1, 3, 1, 2, 2, 1, 2, 1])
+    result = eval_real.paired_bootstrap(a, b)
+    assert result["verdict"] == "better" and result["delta"] < 0
+    assert result["delta_ci95"][1] < 0
+    assert eval_real.paired_bootstrap(b, a)["verdict"] == "worse"
+
+
+def test_paired_bootstrap_refuses_to_call_noise_a_difference():
+    a = _per_clip([3, 1, 4, 0, 5, 2, 3, 1, 4, 2])
+    b = _per_clip([1, 3, 0, 4, 2, 5, 1, 3, 2, 4])           # المجموع نفسه تقريبًا
+    assert eval_real.paired_bootstrap(a, b)["verdict"] == "no_difference"
+
+
+def test_paired_bootstrap_uses_only_common_clips():
+    a = _per_clip([3, 3, 3])
+    b = {**_per_clip([1, 1]), "clip_99": {"wer": [10, 10], "cer": [50, 50]}}
+    assert eval_real.paired_bootstrap(a, b)["clips"] == 2
+    with pytest.raises(SystemExit):
+        eval_real.paired_bootstrap(a, {"clip_01": a["clip_01"]})
+
+
+def test_run_diff_reads_two_reports(tmp_path):
+    for name, errors, model in (("a", [3, 4, 3, 5, 4, 3], "m1"), ("b", [1, 1, 2, 1, 1, 2], "m2")):
+        (tmp_path / f"{name}.json").write_text(json.dumps(
+            {"eval_id": "e1", "model": model, "per_clip": _per_clip(errors)}),
+            encoding="utf-8")
+    lines = []
+    result = eval_real.run_diff(tmp_path / "a.json", tmp_path / "b.json", log=lines.append)
+    assert result["wer"]["verdict"] == "better"
+    assert any("بيقين 95%" in line for line in lines)
+
+
+def test_run_diff_refuses_reports_from_different_sets_or_old_versions(tmp_path):
+    (tmp_path / "a.json").write_text(json.dumps({"eval_id": "e1", "per_clip": {}}),
+                                     encoding="utf-8")
+    (tmp_path / "b.json").write_text(json.dumps({"eval_id": "e2", "per_clip": {}}),
+                                     encoding="utf-8")
+    with pytest.raises(SystemExit):
+        eval_real.run_diff(tmp_path / "a.json", tmp_path / "b.json", log=lambda *_: None)
+    (tmp_path / "b.json").write_text(json.dumps({"eval_id": "e1"}), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        eval_real.run_diff(tmp_path / "a.json", tmp_path / "b.json", log=lambda *_: None)
+
+
+def test_performance_summary_reports_real_time_factor():
+    perf = eval_real.performance_summary({"clip_01": 15.0, "clip_02": 45.0},
+                                         {"clip_01": 30.0, "clip_02": 30.0}, 812.5)
+    assert perf["rtf"] == 1.0 and perf["seconds_per_audio_minute"] == 60.0
+    assert perf["slowest_clip_seconds"] == 45.0 and perf["peak_memory_mb"] == 812.5
+
+
+def test_peak_memory_is_measured_without_psutil():
+    peak = eval_real.peak_memory_mb()
+    assert peak is None or peak > 1.0
+
+
+def test_model_runs_record_timing_and_strata(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path / "no-home"))
+    (tmp_path / "eval_set.json").write_text(
+        json.dumps(_manifest(["مسودة", "مسودة"]), ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "references.json").write_text(
+        json.dumps(_refs(["نص صحيح", "نص صحيح"]), ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "strata.json").write_text(
+        json.dumps({"sources": {"c.mkv": {"dialect": "gulf"}}}), encoding="utf-8")
+    engine = SimpleNamespace(transcribe=lambda path: SimpleNamespace(
+        full_text_raw="نص صحيح", segments=[]))
+    monkeypatch.setattr(eval_real, "_engine", lambda model: engine)
+    monkeypatch.setattr(eval_real, "_production_text", lambda result: "نص صحيح")
+    report = eval_real.run_score(tmp_path, model="other-model", log=lambda *_: None)
+    assert report["performance"]["clips_timed"] == 2
+    assert report["by_stratum"]["dialect"]["gulf"]["clips"] == 1
