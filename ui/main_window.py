@@ -617,6 +617,21 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.glossary_input.textChanged.connect(self._on_glossary_changed)
         advanced_layout.addWidget(self.glossary_input)
 
+        # 1.26.0: قاموس المادة — يُدمج مع الخانة أعلاه في كل تشغيل.
+        subject_row = QHBoxLayout()
+        self.subject_glossary_label = QLabel("")
+        self.subject_glossary_label.setStyleSheet(
+            f"color: {theme.MUTED}; font-size: 11px;")
+        self.subject_glossary_button = QPushButton("قواميس المواد…")
+        self.subject_glossary_button.setToolTip(
+            "قاموسٌ لكل مادة يُدمج مع المصطلحات أعلاه، ويُبنى من تصحيحاتك "
+            "ومن نصّ الشاشة بعد موافقتك.")
+        self.subject_glossary_button.clicked.connect(self._open_glossaries)
+        subject_row.addWidget(self.subject_glossary_button)
+        subject_row.addWidget(self.subject_glossary_label, 1)
+        advanced_layout.addLayout(subject_row)
+        self._refresh_subject_glossary_label()
+
         # اقتراح المصطلحات من الشاشة — انظر ``video/screen_terms.py``
         # لسبب أنه يقترح ولا يحقن.
         terms_row = QHBoxLayout()
@@ -1498,6 +1513,23 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         if hasattr(self, "logo_choose_button"):
             self.logo_choose_button.setText(
                 "تغيير الصورة…" if choice == "custom" else "اختيار صورة…")
+
+    def _refresh_subject_glossary_label(self) -> None:
+        name = getattr(self.config.whisper, "subject_glossary", "") or ""
+        self.subject_glossary_label.setText(
+            f"قاموس المادة: {name}" if name else "بلا قاموس مادة")
+
+    def _open_glossaries(self) -> None:
+        from core.glossary_store import GlossaryError
+        from ui.glossary_dialog import GlossaryDialog
+
+        try:
+            dialog = GlossaryDialog(self.config, self, on_change=self._save_config)
+        except GlossaryError as exc:
+            QMessageBox.warning(self, "قواميس المواد", str(exc))
+            return
+        dialog.exec()
+        self._refresh_subject_glossary_label()
 
     def _on_glossary_changed(self) -> None:
         self.config.whisper.glossary = \

@@ -125,10 +125,14 @@ class TranscriptEditor(QDialog):
         self.rebuild_button.setEnabled(self.on_rebuild is not None)
         self.revert_button = QPushButton("تراجع عن كل التصحيحات")
         self.revert_button.clicked.connect(self.revert)
+        self.glossary_button = QPushButton("اقتراحات للقاموس…")
+        self.glossary_button.setToolTip(
+            "ما صحّحته وما قُرئ على الشاشة — اختر منه ما يُحفظ في قاموس المادة.")
+        self.glossary_button.clicked.connect(self.open_glossary)
         close = QPushButton("إغلاق")
         close.clicked.connect(self.close)
         for button in (self.play_button, self.save_button, self.rebuild_button,
-                       self.revert_button, close):
+                       self.revert_button, self.glossary_button, close):
             buttons.addWidget(button)
         layout.addLayout(buttons)
 
@@ -242,6 +246,18 @@ class TranscriptEditor(QDialog):
             return
         te.revert_all(self.job_dir)
         self.reload()
+
+    def open_glossary(self) -> None:
+        """قاموس المادة مع اقتراحات هذه المهمّة (التصحيحات المحفوظة والشاشة)."""
+        if self.pending_edits():
+            self.save()
+        from core.glossary_store import GlossaryError
+        from ui.glossary_dialog import GlossaryDialog
+
+        try:
+            GlossaryDialog(None, self, job_dir=self.job_dir).exec()
+        except GlossaryError as exc:
+            QMessageBox.warning(self, "قواميس المواد", str(exc))
 
     # ------------------------------------------------------------------
     def selected_row(self) -> Optional[te.SegmentRow]:
