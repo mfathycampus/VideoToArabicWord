@@ -71,6 +71,13 @@ class MediaStagesMixin:
             if cap > 0:
                 terms = terms[:cap]
             glossary = as_glossary(terms)
+            self._screen_terms = list(terms)
+            subject = getattr(self, "_subject_glossary", "") or ""
+            if glossary and subject:
+                # 1.26.0: مصطلحات الشاشة تُضاف إلى قاموس المادة ولا تحلّ محلّه.
+                from core.glossary_store import merge
+
+                glossary = merge(subject, glossary)
             if glossary:
                 settings.glossary = glossary
                 self._autofilled_glossary = glossary

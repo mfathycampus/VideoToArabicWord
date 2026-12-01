@@ -424,6 +424,17 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin):
         # وما تحتاجه مراحلُ التشغيل نفسها لا يضيع: الإعادة بعد انتهاء
         # المهمة كلها، فيرى التفريغُ وإعادةُ الصياغة القاموسَ كما كان.
         user_glossary = self.config.whisper.glossary
+        # 1.26.0: قاموس المادة المختار يُدمج مع الخانة لهذا التشغيل وحده،
+        # ويُعاد كل شيء في ``finally`` كما تُعاد مصطلحات الشاشة.
+        self._subject_glossary = self._load_subject_glossary()
+        if self._subject_glossary:
+            from core.glossary_store import merge
+
+            self.config.whisper.glossary = merge(user_glossary, self._subject_glossary)
+            if not (user_glossary or "").strip():
+                # لم يكتب المستخدم شيئًا: المسح يضيف إلى قاموس المادة لا يُتخطّى.
+                self._autofilled_glossary = self.config.whisper.glossary
+        self._screen_terms = []
         try:
             # ساعةٌ من المعالجة بلا لمس لوحة المفاتيح تُنيم ويندوز
             # بسياسته الافتراضية، فيقف التنفيذ بلا خطأ ولا تفسير.
@@ -432,6 +443,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin):
                                        allow_model_download, allow_audio_only,
                                        clip, transcript_only)
             job.finish()
+            self._keep_glossary_candidates(job.job_dir)
             if not self.config.application.keep_temp_on_success:
                 self._cleanup_temp(job.job_dir)
             emit(Stage.DOCUMENT, 1.0, "اكتملت المعالجة بنجاح.")
@@ -448,6 +460,34 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin):
         finally:
             self.config.whisper.glossary = user_glossary
             self._autofilled_glossary = None
+            self._subject_glossary = ""
+            self._screen_terms = []
+
+    def _load_subject_glossary(self) -> str:
+        """مصطلحات قاموس المادة المختار — فارغ إن لم يُختر أو تعذّرت قراءته."""
+        name = (getattr(self.config.whisper, "subject_glossary", "") or "").strip()
+        if not name:
+            return ""
+        try:
+            from core.glossary_store import GlossaryStore
+
+            return GlossaryStore().hotwords(name)
+        except Exception as exc:                        # noqa: BLE001
+            # قاموسٌ حُذف أو ملفٌّ تالف لا يُسقط معالجةً: يُقال ويُكمَل بدونه.
+            logger.warning(f"تعذّر تحميل قاموس المادة «{name}»: {exc}")
+            return ""
+
+    def _keep_glossary_candidates(self, job_dir: Path) -> None:
+        """مصطلحات الشاشة لهذا الملف تبقى **اقتراحًا** في مجلد المهمّة."""
+        terms = getattr(self, "_screen_terms", None)
+        if not terms:
+            return
+        try:
+            from core.glossary_store import save_screen_candidates
+
+            save_screen_candidates(job_dir, terms)
+        except Exception as exc:                        # noqa: BLE001
+            logger.warning(f"تعذّر حفظ اقتراحات القاموس: {exc}")
 
 
     @staticmethod
