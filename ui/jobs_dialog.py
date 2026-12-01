@@ -105,14 +105,19 @@ class JobsDialog(QDialog):
         self.resume_button.setToolTip(
             "يتابع من أول مرحلة غير مكتملة — لا يعيد ما أُنجز.")
         self.resume_button.clicked.connect(self.resume)
+        self.edit_button = QPushButton("تصحيح التفريغ…")
+        self.edit_button.setToolTip(
+            "صحّح النصّ بجوار صوته، ثم أعد بناء المستند والترجمات منه — بلا "
+            "إعادة تفريغ.")
+        self.edit_button.clicked.connect(self.edit_transcript)
         refresh = QPushButton("تحديث")
         refresh.clicked.connect(self.refresh)
         close = QPushButton("إغلاق")
         close.clicked.connect(self.accept)
 
         for button in (self.open_button, self.folder_button,
-                       self.rebuild_button, self.resume_button, refresh,
-                       close):
+                       self.rebuild_button, self.edit_button, self.resume_button,
+                       refresh, close):
             buttons.addWidget(button)
         layout.addLayout(buttons)
 
@@ -156,6 +161,7 @@ class JobsDialog(QDialog):
             else "يعيد التوليد من الخطة المحفوظة بالإعدادات الحالية — ثوانٍ.")
         self.resume_button.setEnabled(
             bool(job and job.can_resume and self.on_resume))
+        self.edit_button.setEnabled(bool(job and job.can_edit_transcript))
 
         if job is None:
             self.detail.setText(
@@ -186,6 +192,31 @@ class JobsDialog(QDialog):
         job = self.selected()
         if job and job.job_dir.exists():
             open_path(job.job_dir)
+
+    def edit_transcript(self) -> None:
+        """يفتح محرّر التفريغ. «حفظ وإعادة البناء» يتابع المعالجة كالاستئناف.
+
+        المتابعة لا إعادة البناء من الخطة: الخطة نفسها بُنيت من النصّ القديم،
+        فتصحيحه يُبطلها (‏``core/transcript_edit``) ويُعاد بناؤها ثم المستند.
+        """
+        job = self.selected()
+        if job is None or not job.can_edit_transcript:
+            return
+        from core.transcript_edit import TranscriptEditError
+        from ui.transcript_editor import TranscriptEditor
+
+        rebuild = None
+        if self.on_resume and job.source is not None and job.source.exists():
+            def rebuild(job=job):
+                self.accept()
+                self.on_resume(job)
+        try:
+            editor = TranscriptEditor(job.job_dir, self, on_rebuild=rebuild)
+        except TranscriptEditError as exc:
+            QMessageBox.warning(self, "تعذّر فتح التفريغ", str(exc))
+            return
+        editor.exec()
+        self.refresh()
 
     def rebuild(self) -> None:
         job = self.selected()

@@ -61,6 +61,11 @@ class JobSummary:
                 and self.source is not None and self.source.exists())
 
     @property
+    def can_edit_transcript(self) -> bool:
+        """لها تفريغٌ محفوظ يُصحَّح ثم يُعاد البناء منه (1.25.0)."""
+        return not self.is_guide and (self.job_dir / "transcription.json").exists()
+
+    @property
     def can_rebuild(self) -> bool:
         """يمكن إعادة بناء مستندها من الخطة المحفوظة بلا إعادة معالجة.
 
