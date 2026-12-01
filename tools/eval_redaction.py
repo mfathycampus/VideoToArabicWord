@@ -86,6 +86,18 @@ class Screen:
 # ---------------------------------------------------------------------
 # الرسم
 # ---------------------------------------------------------------------
+def _raqm_available() -> bool:
+    try:
+        from PIL import features
+
+        return bool(features.check("raqm"))
+    except Exception:                                   # noqa: BLE001
+        return False
+
+
+_HAS_RAQM = _raqm_available()
+
+
 def _font(size: int, arabic: bool = False):
     from PIL import ImageFont
 
@@ -111,7 +123,11 @@ class _Canvas:
         """يرسم سطرًا ويعيد مستطيله. الكلمات تُسجَّل بسطرٍ واحد."""
         font = _font(size, arabic)
         self._line += 1
-        kwargs = {"direction": "rtl", "language": "ar"} if arabic else {}
+        # التشكيل العربي يحتاج libraqm، وPillow على مشغّلات ويندوز في CI بدونها
+        # فيرمي KeyError. بلاها تُرسم الحروف منفصلة — والاسم العربي فجوةٌ
+        # معروفة (0%) في القياس أصلًا، فلا يتغيّر رقم.
+        kwargs = ({"direction": "rtl", "language": "ar"}
+                  if arabic and _HAS_RAQM else {})
         self.draw.text((x, y), text, font=font, fill=self.fg, **kwargs)
         left, top, right, bottom = self.draw.textbbox((x, y), text, font=font, **kwargs)
         cursor = x
@@ -371,7 +387,8 @@ def evaluate(matrix, ocr: Optional[Callable[[Path], Tuple[str, List[dict]]]],
             _save_overlay(image, screen, boxes, workdir / f"miss_{screen.name}.png")
         if not save_misses:
             path.unlink(missing_ok=True)
-    report = {"covered_threshold": COVERED, "oracle": summarize(oracle_rows)}
+    report = {"covered_threshold": COVERED, "arabic_shaped": _HAS_RAQM,
+              "oracle": summarize(oracle_rows)}
     if ocr is not None:
         report["ocr"] = summarize(ocr_rows)
         report["ocr"]["unread_screens"] = sorted(set(unread))

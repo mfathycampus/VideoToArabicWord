@@ -81,3 +81,12 @@ def test_tesseract_hides_everything_latin_on_a_clean_large_screen(tmp_path):
     matrix = [ev.build_gradebook(24, 0.0, "light", ev.random.Random(3))]
     report = ev.evaluate(matrix, extract_text_and_words, tmp_path, log=lambda *_: None)
     assert report["ocr"]["recall_latin"] == 1.0, report["ocr"]["false_negatives"]
+
+
+def test_without_libraqm_arabic_is_drawn_unshaped_instead_of_crashing(tmp_path, monkeypatch):
+    """Pillow على مشغّلات ويندوز في CI بلا libraqm: ``direction="rtl"`` يرمي
+    KeyError فسقطت المصفوفة كلها. بلاها يُرسم العربي بلا تشكيل ويُقاس الباقي."""
+    monkeypatch.setattr(ev, "_HAS_RAQM", False)
+    report = ev.evaluate(_small_matrix(), None, tmp_path, log=lambda *_: None)
+    assert report["arabic_shaped"] is False
+    assert report["oracle"]["recall_latin"] == 1.0
