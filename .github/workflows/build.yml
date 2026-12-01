@@ -102,7 +102,7 @@ jobs:
           }
           & $python tools/build_smoke.py dist/VideoToArabicWord
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # ‏1.12.0: «Artifact storage quota has been hit» أسقط الوظيفة هنا
         # فلم يُبنَ المثبِّت ولم يُنشر الإصدار. الحزمة المفكوكة نسخةُ فحصٍ
         # لا مُخرَج: فشل رفعها لا يوقف النشر، وتُحذف بعد 3 أيام.
@@ -191,7 +191,7 @@ jobs:
 
       - name: رفع المثبِّت
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # المثبِّت يُرفق بالإصدار نفسه في الخطوة التالية؛ هذه نسخة إضافية
         continue-on-error: true
         with:
@@ -284,7 +284,7 @@ jobs:
           done
           echo "تعذّر تحزيم dmg بعد ثلاث محاولات — ليس عطلًا عابرًا"
           exit 1
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true
         with:
           name: VideoToArabicWord-macos
