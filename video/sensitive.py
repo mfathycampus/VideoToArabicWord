@@ -81,6 +81,25 @@ def is_identifier(token: str) -> bool:
     return digits >= _MIN_ID_DIGITS and digits >= 0.75 * max(1, len(token))
 
 
+#: نطاقٌ وحده بلا مسار — يُعرف به رابطٌ قسمه OCR كلمتين.
+_HOST = re.compile(
+    r"^(?:[a-z][a-z0-9+.-]*:?/{1,2}|www\.)?(?:[a-z0-9-]+\.)+[a-z]{2,}$", re.I)
+#: ما يدلّ على أن الكلمة بقية رابط أو مسار لا كلامٌ بعده.
+_CONTINUATION_MARKS = frozenset("/\\?=&#")
+
+
+def _continues(previous: str, token: str) -> bool:
+    """هل ``token`` بقية رابط/مسار قسمه OCR؟ (1.24.0)
+
+    Tesseract يقسم المسار عند الشرطة المائلة: ``C:\\Users\\`` · ``Leen\\`` ·
+    ``Documents\\``. كانت كل كلمة تُحكم وحدها، فيُطمس ``C:\\Users\\`` ويبقى
+    **اسم الحساب** — الجزء الحساس نفسه. رصده ``tools/eval_redaction.py``.
+    البقية: ما يلي فاصلًا، أو ما فيه علامة رابط/مسار.
+    """
+    return previous.rstrip().endswith(("/", "\\")) or any(
+        mark in token for mark in _CONTINUATION_MARKS)
+
+
 def _url_tail_box(word: dict) -> dict | None:
     """مستطيل الجزء بعد النطاق — أو ``None`` إن لم يكن الرابط ذا مسار.
 
@@ -145,19 +164,34 @@ def find_sensitive_boxes(words: Iterable[dict]
                            "width": right - max(0.0, left), "height": bottom - top})
             scrub.extend(w["text"] for w in row)
         row_bands.extend(boxes[-len(anchors):] if anchors else [])
-        for word in items:
+        #: نوع السلسلة الجارية (‏``url``/``path``) — انظر ``_continues``.
+        chain = None
+        for index, word in enumerate(items):
             text = word["text"]
             if word in anchors:
+                chain = None
                 continue
+            if chain and _continues(items[index - 1]["text"], text):
+                add(chain, word)
+                scrub.append(text)
+                continue
+            chain = None
             # الرابط قبل المسار: «maarif.schoology.com/home/recent-activity»
             # فيه «/home/» وهو رابط يبقى نطاقه ظاهرًا.
             tail = _url_tail_box(word)
             if tail is not None:
                 add("url", tail)
                 scrub.append(text)
+                chain = "url"
             elif _PATH.search(text):
                 add("path", word)
                 scrub.append(text)
+                chain = "path"
+            elif (_HOST.match(text.strip("()[]<>\"'"))
+                  and index + 1 < len(items) and "/" in items[index + 1]["text"]):
+                # «Ims.school.exam» ثم «ple/course/5824/…»: النطاق كلمةٌ وحده
+                # فيبقى ظاهرًا، وما يليه ذيله.
+                chain = "url"
     for band in _unread_rows(row_bands):
         add("id_row", band)
     return boxes, counts, list(dict.fromkeys(scrub))

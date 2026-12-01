@@ -228,6 +228,49 @@ def test_a_url_with_home_in_its_path_is_a_url_not_a_file_path():
     assert counts == {"url": 1}
 
 
+def _line(tokens, start=40):
+    """كلمات سطرٍ واحد متتالية كما يعيدها Tesseract."""
+    words, left = [], start
+    for token in tokens:
+        words.append(_w(token, left))
+        left += 8 * len(token) + 5
+    return words
+
+
+# 1.24.0 — تقسيمات Tesseract الفعلية التي رصدها ``tools/eval_redaction.py``.
+def test_a_path_split_by_ocr_keeps_the_username_hidden():
+    words = _line([r"C:\Users\ ", r"Leen\ ", r"Documents\ ", "grades", "xIsx"])
+    words[0]["text"], words[1]["text"], words[2]["text"] = (
+        "C:\\Users\\", "Leen\\", "Documents\\")
+    boxes, counts, scrub = find_sensitive_boxes(words)
+    assert "Leen\\" in scrub                         # اسم الحساب — الجزء الحساس
+    assert counts["path"] == 4 and "xIsx" not in scrub
+
+
+def test_a_url_split_after_the_host_keeps_the_tail_hidden():
+    words = _line(["Ims.school.exam", "ple/course/5824/grades?student=42"])
+    boxes, counts, scrub = find_sensitive_boxes(words)
+    assert scrub == ["ple/course/5824/grades?student=42"]
+    assert counts == {"url": 1}                     # النطاق يبقى ظاهرًا
+
+
+def test_a_query_split_from_its_url_is_hidden_too():
+    words = _line(["Ims.school.example/course/5384/grades?", "student=42"])
+    _boxes, counts, scrub = find_sensitive_boxes(words)
+    assert "student=42" in scrub and counts == {"url": 2}
+
+
+def test_ordinary_words_after_a_path_are_not_swept():
+    words = _line([r"C:\Users\Leen\Documents", "then", "open", "Settings"])
+    _boxes, counts, scrub = find_sensitive_boxes(words)
+    assert counts == {"path": 1} and "Settings" not in scrub
+
+
+def test_a_bare_domain_followed_by_prose_stays_visible():
+    _boxes, counts, _ = find_sensitive_boxes(_line(["ems.maarif.sa", "is", "open"]))
+    assert counts == {}
+
+
 def test_network_path_with_a_staff_username_is_blurred():
     """اللقطة 44: مستكشف الملفات يعرض مسار شبكة فيه اسم حساب موظف."""
     _boxes, counts, scrub = find_sensitive_boxes(

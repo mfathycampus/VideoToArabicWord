@@ -468,8 +468,140 @@ def bootstrap_interval(rows: List[dict], key: str, rounds: int = 2000,
     return values[int(0.025 * rounds)], values[int(0.975 * rounds) - 1]
 
 
+#: أبعاد الطبقات المعروفة في ``strata.json`` — غيرها يُقبل ويُعرض كما هو.
+#: المرحلة 2 من خطة 18 نوفمبر: «22 مقطعًا لا تعمّم على اللهجات والبيئات» —
+#: فالرقم الواحد يُفكّك حسب ما يُتوقَّع أن يغيّره.
+STRATA_DIMENSIONS = ("dialect", "speaker", "noise", "mic", "english_terms", "domain")
+
+#: أقل عدد مقاطع في طبقةٍ ليُطبع رقمها بلا تحذير. دونه مجال الثقة أعرض من
+#: أي فرق يُستنتج منه.
+MIN_STRATUM_CLIPS = 5
+
+
+def load_strata(path: Optional[Path]) -> dict:
+    """يقرأ ``strata.json``: وسوم لكل تسجيل (``sources``) أو لكل مقطع (``clips``).
+
+    ``{"sources": {"lesson1.mkv": {"dialect": "gulf", "noise": "classroom"}},
+       "clips":   {"clip_07": {"speaker": "student"}}}``
+    وسم المقطع يغلب وسم تسجيله. لا ملف ⇒ لا طبقات.
+    """
+    if not path:
+        return {}
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not (set(data) <= {"sources", "clips"}):
+        raise SystemExit("strata.json: المفاتيح المسموحة sources وclips فقط.")
+    return data
+
+
+def clip_tags(clip: dict, strata: dict) -> Dict[str, str]:
+    tags = dict((strata.get("sources") or {}).get(clip["source"]) or {})
+    tags.update((strata.get("clips") or {}).get(clip["name"]) or {})
+    return {str(k): str(v) for k, v in tags.items()}
+
+
+def stratum_breakdown(rows: List[dict]) -> dict:
+    """``{البعد: {القيمة: {clips, words, wer, wer_ci95, cer, thin}}}``."""
+    dims: Dict[str, Dict[str, List[dict]]] = {}
+    for row in rows:
+        for dim, value in (row.get("tags") or {}).items():
+            dims.setdefault(dim, {}).setdefault(value, []).append(row)
+    out: dict = {}
+    for dim in sorted(dims, key=lambda d: (d not in STRATA_DIMENSIONS, d)):
+        out[dim] = {}
+        for value, items in sorted(dims[dim].items()):
+            low, high = bootstrap_interval(items, "wer")
+            out[dim][value] = {
+                "clips": len(items),
+                "words": sum(r["wer"][1] for r in items),
+                "wer": round(_pooled(items, "wer"), 4),
+                "wer_ci95": [round(low, 4), round(high, 4)],
+                "cer": round(_pooled(items, "cer"), 4),
+                "thin": len(items) < MIN_STRATUM_CLIPS,
+            }
+    return out
+
+
+def paired_bootstrap(a: Dict[str, dict], b: Dict[str, dict], key: str = "wer",
+                     rounds: int = 4000, seed: int = 2026) -> dict:
+    """فرق ``b − a`` في معدّل الخطأ على **المقاطع المشتركة**، بمجال ثقة 95%.
+
+    مقارنة مجالَي ثقة منفصلين تخفي فرقًا حقيقيًّا: المقطع الصعب صعبٌ على
+    النموذجين معًا، فتباينهما مترابط. إعادة السحب **أزواجًا** (المقطع نفسه في
+    الذراعين) تُلغي ذلك. ``a`` و``b``: ``per_clip`` من تقريرين.
+    """
+    common = sorted(set(a) & set(b))
+    if len(common) < 2:
+        raise SystemExit("المقارنة المزدوجة تحتاج مقطعين مشتركين على الأقل.")
+
+    def rate(side: Dict[str, dict], names) -> float:
+        errors = sum(side[n][key][0] for n in names)
+        length = sum(side[n][key][1] for n in names)
+        return errors / length if length else 0.0
+
+    delta = rate(b, common) - rate(a, common)
+    rng = random.Random(seed)
+    samples = sorted(
+        rate(b, pick) - rate(a, pick)
+        for pick in ([rng.choice(common) for _ in common] for _ in range(rounds)))
+    low, high = samples[int(0.025 * rounds)], samples[int(0.975 * rounds) - 1]
+    if high < 0:
+        verdict = "better"          # ب أقلّ خطأً بيقين 95%
+    elif low > 0:
+        verdict = "worse"
+    else:
+        verdict = "no_difference"   # «لم يثبت فرق» — لا «متساويان»
+    return {"metric": key, "clips": len(common),
+            "a": round(rate(a, common), 4), "b": round(rate(b, common), 4),
+            "delta": round(delta, 4), "delta_ci95": [round(low, 4), round(high, 4)],
+            "verdict": verdict}
+
+
+def peak_memory_mb() -> Optional[float]:
+    """أعلى ذاكرة استهلكتها العملية منذ بدئها (MB) — بلا psutil.
+
+    ذروة العملية كلّها لا النموذج وحده: شغّل نموذجًا واحدًا في كل تشغيل
+    (‏``score --model``) ليُنسب الرقم إليه.
+    """
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+
+            class Counters(ctypes.Structure):
+                _fields_ = [("cb", wintypes.DWORD),
+                            ("PageFaultCount", wintypes.DWORD),
+                            ("PeakWorkingSetSize", ctypes.c_size_t),
+                            ("WorkingSetSize", ctypes.c_size_t),
+                            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                            ("PagefileUsage", ctypes.c_size_t),
+                            ("PeakPagefileUsage", ctypes.c_size_t)]
+
+            counters = Counters()
+            counters.cb = ctypes.sizeof(Counters)
+            # بلا أنواع صريحة يُقصّ المقبض الوهمي (-1) إلى 32 بتًا فيفشل النداء.
+            current = ctypes.windll.kernel32.GetCurrentProcess
+            current.restype = wintypes.HANDLE
+            info = ctypes.windll.psapi.GetProcessMemoryInfo
+            info.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+            info.restype = wintypes.BOOL
+            if not info(current(), ctypes.byref(counters), counters.cb):
+                return None
+            return round(counters.PeakWorkingSetSize / 2**20, 1)
+        import resource
+
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # لينكس بالكيلوبايت، وماك بالبايت.
+        return round(peak / (2**20 if sys.platform == "darwin" else 2**10), 1)
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
 def score(manifest: dict, references: dict,
-          hypotheses: Optional[Dict[str, str]] = None) -> dict:
+          hypotheses: Optional[Dict[str, str]] = None,
+          strata: Optional[dict] = None) -> dict:
     """يقارن نصّ النموذج المحفوظ (أو ``hypotheses``) بالمرجع المصحَّح."""
     from tools.measure_wer import cer, wer, wer_tolerant
 
@@ -494,11 +626,13 @@ def score(manifest: dict, references: dict,
                      "duration": clip["duration"], "wer": (we, wl), "cer": (ce, cl),
                      "tol": (te, tl), "untouched": we == 0,
                      "empty": not hypothesis.strip(),
-                     "weak_speech": bool(clip.get("weak_speech"))})
+                     "weak_speech": bool(clip.get("weak_speech")),
+                     "tags": clip_tags(clip, strata or {})})
     if not rows:
         raise SystemExit("لا مقاطع مراجَعة بعد — راجع المقاطع في review.html أولًا.")
 
     low, high = bootstrap_interval(rows, "wer")
+    cer_low, cer_high = bootstrap_interval(rows, "cer")
     by_source = {}
     for row in rows:
         by_source.setdefault(row["source"], []).append(row)
@@ -513,10 +647,16 @@ def score(manifest: dict, references: dict,
         "wer": round(_pooled(rows, "wer"), 4),
         "wer_ci95": [round(low, 4), round(high, 4)],
         "cer": round(_pooled(rows, "cer"), 4),
+        "cer_ci95": [round(cer_low, 4), round(cer_high, 4)],
         "wer_orthography_tolerant": round(_pooled(rows, "tol"), 4),
         "word_accuracy": round(1 - _pooled(rows, "wer"), 4),
         "word_accuracy_ci95": [round(1 - high, 4), round(1 - low, 4)],
         "char_accuracy": round(1 - _pooled(rows, "cer"), 4),
+        "char_accuracy_ci95": [round(1 - cer_high, 4), round(1 - cer_low, 4)],
+        #: أعداد الأخطاء لكل مقطع — ما يحتاجه ``diff`` للمقارنة المزدوجة.
+        "per_clip": {row["name"]: {"wer": list(row["wer"]), "cer": list(row["cer"])}
+                     for row in rows},
+        "by_stratum": stratum_breakdown(rows),
         "untouched_clips": sum(row["untouched"] for row in rows),
         #: مقاطع لم يكتب فيها البرنامج شيئًا. خطؤها 100% حتمًا، فتسحب
         #: المعدّل إلى أسفل بلا أن يُظهر الرقمُ وحده السبب — وهذا ما حدث
@@ -549,6 +689,12 @@ def score(manifest: dict, references: dict,
             "(خطؤها 100% حتمًا). هذا صمتٌ أو مخرَجٌ حُذف كاملًا بمنظّف "
             "الهلوسة، لا سوء تعرّف — افحص نصوصها في hypotheses قبل الحكم "
             "على النموذج.")
+    thin = [f"{dim}={value}" for dim, values in report["by_stratum"].items()
+            for value, item in values.items() if item["thin"]]
+    if thin:
+        report["caveats"].append(
+            f"طبقات بأقل من {MIN_STRATUM_CLIPS} مقاطع ({'، '.join(thin[:6])}): "
+            "رقمها للاستئناس لا للحكم.")
     return report
 
 
@@ -561,7 +707,9 @@ def print_report(report: dict, log: Callable[[str], None] = print) -> None:
     log("=" * 56)
     log(f"دقة الكلمات : {report['word_accuracy']:.1%}   "
         f"(مجال الثقة 95%: {low:.1%} – {high:.1%})")
-    log(f"دقة الحروف  : {report['char_accuracy']:.1%}")
+    char_ci = report.get("char_accuracy_ci95")
+    log(f"دقة الحروف  : {report['char_accuracy']:.1%}"
+        + (f"   (مجال الثقة 95%: {char_ci[0]:.1%} – {char_ci[1]:.1%})" if char_ci else ""))
     log(f"دقة الكلمات بتسامح إملائي: {1 - report['wer_orthography_tolerant']:.1%}")
     if report.get("empty_clips"):
         # رقمٌ واحدٌ يفرّق بين «نموذج يُخطئ» و«نموذج لا يكتب شيئًا».
@@ -571,19 +719,54 @@ def print_report(report: dict, log: Callable[[str], None] = print) -> None:
         log("\nلكل تسجيل:")
         for source, item in report["by_source"].items():
             log(f"  {1 - item['wer']:6.1%}  ({item['clips']} مقطعًا)  {source}")
+    for dim, values in (report.get("by_stratum") or {}).items():
+        log(f"\nحسب {dim}:")
+        for value, item in values.items():
+            low, high = item["wer_ci95"]
+            log(f"  {1 - item['wer']:6.1%}  [{1 - high:.0%}–{1 - low:.0%}]  "
+                f"({item['clips']} مقطعًا · {item['words']} كلمة)  {value}"
+                + ("  ⚠ قليلة" if item["thin"] else ""))
+    perf = report.get("performance")
+    if perf:
+        log(f"\nالأداء: {perf['seconds_per_audio_minute']} ث لكل دقيقة صوت "
+            f"(RTF {perf['rtf']}) · أبطأ مقطع {perf['slowest_clip_seconds']} ث"
+            + (f" · ذروة الذاكرة {perf['peak_memory_mb']:.0f} MB"
+               if perf.get("peak_memory_mb") else ""))
     for caveat in report["caveats"]:
         log(f"\n⚠ {caveat}")
 
 
+def performance_summary(timings: Dict[str, float], durations: Dict[str, float],
+                        peak_mb: Optional[float]) -> dict:
+    """زمن التفريغ مقابل طول الصوت. ‏RTF < 1 أسرع من الزمن الحقيقي."""
+    audio = sum(durations.get(name, 0.0) for name in timings)
+    spent = sum(timings.values())
+    return {
+        "clips_timed": len(timings),
+        "audio_seconds": round(audio, 1),
+        "transcribe_seconds": round(spent, 1),
+        "rtf": round(spent / audio, 3) if audio else None,
+        "seconds_per_audio_minute": round(60 * spent / audio, 1) if audio else None,
+        "slowest_clip_seconds": round(max(timings.values()), 1) if timings else None,
+        "peak_memory_mb": peak_mb,
+        "platform": sys.platform,
+    }
+
+
 def run_score(eval_dir: Path, references: Optional[Path] = None,
               model: Optional[str] = None, only: Optional[List[str]] = None,
-              log: Callable[[str], None] = print) -> dict:
+              log: Callable[[str], None] = print,
+              strata_path: Optional[Path] = None) -> dict:
     manifest = json.loads((eval_dir / "eval_set.json").read_text(encoding="utf-8"))
     refs_path = find_references(eval_dir, references)
     refs = json.loads(refs_path.read_text(encoding="utf-8"))
     log(f"المراجع: {refs_path}")
+    if strata_path is None and (eval_dir / "strata.json").exists():
+        strata_path = eval_dir / "strata.json"
+    strata = load_strata(strata_path)
     hypotheses = None
     scrubbed: Dict[str, str] = {}
+    timings: Dict[str, float] = {}
     if model and model != manifest.get("model"):
         # مقارنة نموذج آخر على المراجع نفسها: يُعاد التفريغ ولا تُمسّ المسودّة.
         engine = _engine(model)
@@ -598,7 +781,9 @@ def run_score(eval_dir: Path, references: Optional[Path] = None,
         for clip in manifest["clips"]:
             if clip["name"] not in reviewed:
                 continue
+            started = time.perf_counter()
             result = engine.transcribe(eval_dir / "clips" / f"{clip['name']}.wav")
+            timings[clip["name"]] = time.perf_counter() - started
             hypotheses[clip["name"]] = text = _production_text(result)
             raw = (result.full_text_raw or "").strip()
             if raw and not text.strip():
@@ -608,7 +793,12 @@ def run_score(eval_dir: Path, references: Optional[Path] = None,
             log(f"  {clip['name']}: {len(text.split())} كلمة"
                 + ("  ⚠ مُحي بالكامل بمنظّف الهلوسة" if clip["name"] in scrubbed else ""))
         manifest = {**manifest, "model": model}
-    report = score(manifest, refs, hypotheses)
+    report = score(manifest, refs, hypotheses, strata)
+    if timings:
+        # الزمن الأوّل يشمل تحميل النموذج — يُذكر ولا يُحذف: هو ما ينتظره المعلّم.
+        report["performance"] = performance_summary(
+            timings, {c["name"]: c["duration"] for c in manifest["clips"]},
+            peak_memory_mb())
     if hypotheses is not None:
         # بلا هذا السطر يُحفظ رقمٌ بلا النصّ الذي أنتجه، فلا يُشخَّص.
         # حدث فعلًا مع ``large-v3``: خمسة مقاطع فارغة ولا سبيل لمعرفة
@@ -822,6 +1012,42 @@ def run_glossary(eval_dir: Path, references: Optional[Path] = None,
     return results
 
 
+VERDICTS = {"better": "ب أفضل بيقين 95%",
+            "worse": "ب أسوأ بيقين 95%",
+            "no_difference": "لم يثبت فرق — لا تُبنَ عليه قرارات"}
+
+
+def run_diff(report_a: Path, report_b: Path,
+             log: Callable[[str], None] = print) -> dict:
+    """هل ب أفضل من أ فعلًا؟ مقارنة مزدوجة على المقاطع المشتركة.
+
+    معيار خروج المرحلة 2: «تحسّنٌ ذو دلالة أو إثبات عدم التحسّن». مجالا ثقة
+    متداخلان لا يعنيان «لا فرق»، ورقمان مختلفان لا يعنيان «فرق».
+    """
+    a = json.loads(Path(report_a).read_text(encoding="utf-8"))
+    b = json.loads(Path(report_b).read_text(encoding="utf-8"))
+    if a.get("eval_id") != b.get("eval_id"):
+        raise SystemExit("التقريران من مجموعتَي قياس مختلفتين (eval_id).")
+    for label, report in (("أ", a), ("ب", b)):
+        if not report.get("per_clip"):
+            raise SystemExit(f"التقرير {label} بلا per_clip — أعد توليده بـ score "
+                             "من هذا الإصدار.")
+    results = {"a": a.get("model"), "b": b.get("model"),
+               "wer": paired_bootstrap(a["per_clip"], b["per_clip"], "wer"),
+               "cer": paired_bootstrap(a["per_clip"], b["per_clip"], "cer")}
+    log(f"أ: {results['a']}\nب: {results['b']}\n" + "=" * 56)
+    for key, name in (("wer", "خطأ الكلمات"), ("cer", "خطأ الحروف")):
+        item = results[key]
+        low, high = item["delta_ci95"]
+        log(f"{name}: {item['a']:.1%} ← {item['b']:.1%}   "
+            f"الفرق {item['delta']:+.1%} [{low:+.1%} … {high:+.1%}]  "
+            f"({item['clips']} مقطعًا) — {VERDICTS[item['verdict']]}")
+    perf_a, perf_b = a.get("performance") or {}, b.get("performance") or {}
+    if perf_a.get("rtf") and perf_b.get("rtf"):
+        log(f"الزمن: RTF {perf_a['rtf']} ← {perf_b['rtf']}")
+    return results
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="قياس دقة التفريغ على تسجيلاتك الحقيقية")
@@ -843,6 +1069,13 @@ def main(argv=None) -> int:
     scr.add_argument("--model", help="أعد التفريغ بنموذج آخر وقارنه على المراجع نفسها")
     scr.add_argument("--clips",
                      help="مقاطع بعينها مع --model (clip_02,clip_06) — للتشخيص بلا إعادة الكلّ")
+    scr.add_argument("--strata", type=Path,
+                     help="وسوم اللهجة/الضجيج/المتكلّم (الافتراضي: <eval_dir>/strata.json)")
+
+    dif = commands.add_parser(
+        "diff", help="هل التقرير ب أفضل من أ فعلًا؟ مقارنة مزدوجة بمجال ثقة")
+    dif.add_argument("report_a", type=Path)
+    dif.add_argument("report_b", type=Path)
 
     cmp = commands.add_parser(
         "compare", help="أعد التفريغ بموجّهات بداية مختلفة وقارنها على المراجع نفسها")
@@ -873,11 +1106,14 @@ def main(argv=None) -> int:
         run_compare(args.eval_dir, variants, args.references, args.model)
     elif args.command == "glossary":
         run_glossary(args.eval_dir, args.references, args.model, args.terms)
+    elif args.command == "diff":
+        run_diff(args.report_a, args.report_b)
     else:
         only = [c.strip() for c in (args.clips or "").split(",") if c.strip()]
         if only and not args.model:
             parser.error("‏--clips لا معنى له بلا --model: بلا نموذج جديد لا يُعاد تفريغ شيء.")
-        run_score(args.eval_dir, args.references, args.model, only or None)
+        run_score(args.eval_dir, args.references, args.model, only or None,
+                  strata_path=args.strata)
     return 0
 
 
