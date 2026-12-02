@@ -89,3 +89,14 @@ ignore_missing_imports = true       # cv2 و faster_whisper بلا تلميحا�
 warn_unused_ignores = true
 warn_redundant_casts = true
 exclude = "(bin|models|testdata|build|dist)/"
+
+# ---------------------------------------------------------------------
+# التغطية: مصدر التطبيق وحده — الاختبارات والأدوات والخادم خارج القياس.
+[tool.coverage.run]
+source = ["ai", "audio", "config", "core", "document", "licensing",
+          "matching", "recording", "screenguide", "ui", "utils", "video"]
+omit = ["*/__main__.py"]
+
+[tool.coverage.report]
+skip_empty = true
+show_missing = false

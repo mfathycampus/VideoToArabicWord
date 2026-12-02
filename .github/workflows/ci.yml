@@ -63,7 +63,26 @@ jobs:
         run: python tools/make_test_corpus.py
 
       - name: حزمة الاختبارات
+        if: ${{ !(matrix.os == 'ubuntu-latest' && matrix.python == '3.12') }}
         run: python -m pytest tests/ -q
+
+      - name: حزمة الاختبارات مع قياس التغطية
+        # 1.26.1: مرة واحدة تكفي للرقم، والحد الأدنى يُرفع كلما ارتفعت
+        # التغطية — لا يُخفَّض. يُقاس على Linux فاختبارات Windows خارجه.
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        run: >
+          python -m pytest tests/ -q
+          --cov --cov-report=term:skip-covered --cov-report=xml
+          --cov-fail-under=80
+
+      - name: حفظ تقرير التغطية
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coverage-report
+          path: coverage.xml
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: بوابات القبول الكاملة
         # الأبطأ، ويكفي مرة واحدة لكل دفعة
@@ -89,6 +108,22 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install ruff
       - run: ruff check .
+
+  # 1.26.1: mypy كان مهيّأً في pyproject ولا يشغّله شيء. 409 أخطاء قائمة
+  # تُجمَّد لكل ملف في tools/typecheck_baseline.json، ويفشل الفحص على أي
+  # خطأ جديد. يحتاج اعتماديات المشروع: بدونها تصير الأنواع الخارجية Any
+  # فتتغيّر الأعداد عن الخط الأساسي.
+  typecheck:
+    name: فحص الأنواع
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python tools/typecheck.py
 
   # 1.22.4: الخادم يدير الترخيص ورصيد «المُدار» وكان بلا أي اختبار يشغّله.
   # ``node:test`` وحده — لا تبعيات ولا تثبيت.
