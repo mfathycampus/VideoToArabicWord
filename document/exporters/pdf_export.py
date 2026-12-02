@@ -307,4 +307,10 @@ def export(ctx: ExportContext) -> Optional[Path]:
     return convert(Path(docx), ctx.base_path.parent)
 
 
+def _unavailable_reason() -> str:
+    """"" إن وُجد ما يحوّل (LibreOffice أو Word)، وإلا سبب الغياب وعلاجه."""
+    return "" if (find_soffice() or word_installed()) else INSTALL_HINT
+
+
+export.unavailable_reason = _unavailable_reason  # type: ignore[attr-defined]
 register("pdf", export)

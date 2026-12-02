@@ -610,4 +610,12 @@ def export(ctx: ExportContext) -> Optional[Path]:
     return path
 
 
+def _unavailable_reason() -> str:
+    """"" إن كانت python-pptx مثبّتة — بلا استيرادها (بطيء عند الإقلاع)."""
+    import importlib.util
+
+    return "" if importlib.util.find_spec("pptx") is not None else INSTALL_HINT
+
+
+export.unavailable_reason = _unavailable_reason  # type: ignore[attr-defined]
 register("pptx", export)

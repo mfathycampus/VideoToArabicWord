@@ -822,6 +822,13 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                   for f in (self.config.document.export_formats or [])}
         locked = self._policy_reason("lock_export_formats")
         for key, label, tip in self.EXPORT_CHOICES:
+            missing = self._export_unavailable(key)
+            if missing:
+                # 1.26.1: يبقى مفعَّلًا (اختيار المعلّم المحفوظ لا يُمسح، وقد
+                # يثبّت الاعتماد لاحقًا) لكنه يقول سلفًا إنه لن يُخرج شيئًا
+                # ولماذا — والمعالجة تكرّر السبب في ملاحظات النهاية.
+                label = f"{label} ⚠"
+                tip = f"{tip}\n\n⚠ غير متاح على هذا الجهاز الآن:\n{missing}"
             box = QCheckBox(label)
             box.setToolTip(tip if not locked else f"{tip}\n\n🔒 {locked}")
             box.setChecked(key in active)
@@ -834,6 +841,16 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             row.addWidget(box)
         row.addStretch(1)
         return row
+
+    @staticmethod
+    def _export_unavailable(key: str) -> str:
+        """سبب غياب اعتماد الصيغة، أو "" — وفحصٌ معطوب لا يمنع فتح النافذة."""
+        try:
+            from document.exporters import unavailable_reason
+
+            return unavailable_reason(key)
+        except Exception:
+            return ""
 
     def _policy_reason(self, field: str) -> str:
         """سبب قفل حقلٍ بسياسة الجهاز، أو سلسلة فارغة إن لم يكن مقفلًا."""
