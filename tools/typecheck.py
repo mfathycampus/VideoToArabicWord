@@ -1,16 +1,26 @@
-"""فحص الأنواع بمسنّنة لا ترجع (ratchet).
+r"""فحص الأنواع بمسنّنة لا ترجع (ratchet).
 
     python tools/typecheck.py                  # يفشل إن زادت أخطاء أي ملف
     python tools/typecheck.py --update         # يحدّث الخط الأساسي بعد تنظيف
 
 كان mypy مهيّأً في pyproject ولا يشغّله شيء، وعند تشغيله أول مرة (1.26.1)
-وُجد 379 خطأً في 47 ملفًا. بوابةٌ صارمة كانت ستُسقط CI فورًا فتُعطَّل، وبلا
+وُجد 409 أخطاء، منها نحو 80 من تلميحات PyQt6 المعطوبة (329 بعد استبعادها). بوابةٌ صارمة كانت ستُسقط CI فورًا فتُعطَّل، وبلا
 بوابة يزيد العدد بصمت. الحل الوسط: يُحفظ عدد الأخطاء **لكل ملف** في
 ``tools/typecheck_baseline.json``، ويفشل الفحص إن زاد عدد أي ملف أو ظهر
 ملف جديد بأخطاء. حين ينخفض العدد يطلب تحديث الخط الأساسي — فالحدّ لا ينزل
 إلا إلى الأفضل.
 
-الإصدار مثبّت في requirements-dev.txt: إصدار mypy مختلف يغيّر الأعداد.
+**الأعداد تخصّ إصدارات بعينها.** إصدار mypy مختلف، أو numpy أو غيرها
+بتلميحات مختلفة، يغيّر العدد بلا تغيير في الشيفرة. لذا يشغّله CI على ملف
+القفل (‏requirements.lock.txt، ‏Python 3.12) مع mypy==2.4.1، ويُحدَّث الخط
+الأساسي في البيئة نفسها:
+
+    py -3.12 -m venv .venv-lock
+    .venv-lock\Scripts\python -m pip install --require-hashes -r requirements.lock.txt
+    .venv-lock\Scripts\python -m pip install mypy==2.4.1
+    .venv-lock\Scripts\python tools/typecheck.py --update
+
+تلميحات PyQt6 مستبعدة (pyproject): معطوبة ومتبدّلة بين إصداراتها.
 """
 from __future__ import annotations
 

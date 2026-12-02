@@ -3,6 +3,7 @@ license_private.key
 
 # بيئات وذاكرة مؤقتة
 .venv/
+.venv-lock/
 venv/
 __pycache__/
 *.py[cod]
