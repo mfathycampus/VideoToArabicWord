@@ -23,6 +23,31 @@ def corpus_dir():
     return CORPUS
 
 
+@pytest.fixture(scope="session")
+def tesseract():
+    """مسار ثنائي Tesseract الحقيقي — بنفس اكتشاف التطبيق لا بـ PATH وحده.
+
+    بلا Tesseract يُتخطّى الاختبار محليًّا. لكن تمويه أسماء الطلاب في
+    اللقطات ميزة خصوصية مُعلنة، وتخطّيها بصمت في CI يعني أن انكسارها يمرّ
+    بلا رصد (1.26.1). لذا ``VTAD_REQUIRE_TESSERACT=1`` (وظيفة Linux في
+    CI، حيث يُثبَّت) يحوّل التخطي إلى **إخفاق**.
+
+    الاكتشاف من ``video.ocr`` نفسه: ‏``shutil.which`` وحده كان يتخطّى على
+    Windows حيث Tesseract مثبَّت في Program Files ويراه التطبيق.
+    """
+    import os
+
+    from video import ocr
+
+    exe = ocr.tesseract_executable()
+    if exe:
+        return exe
+    message = "Tesseract غير مثبَّت — اختبارات OCR والتمويه لم تُشغَّل"
+    if os.environ.get("VTAD_REQUIRE_TESSERACT") == "1":
+        pytest.fail(f"{message} رغم VTAD_REQUIRE_TESSERACT=1", pytrace=False)
+    pytest.skip(message)
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "slow: اختبارات بطيئة")
     config.addinivalue_line("markers", "asr: تحتاج نموذج تفريغ")

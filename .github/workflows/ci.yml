@@ -21,6 +21,12 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python: ["3.10", "3.12"]
 
+    env:
+      # 1.26.1: Tesseract مثبَّت على Linux أدناه، فتخطّي اختبارات OCR وتمويه
+      # الأسماء هناك يعني تثبيتًا مكسورًا — يُحوَّل إلى إخفاق (tests/conftest.py).
+      # على Windows لا يُثبَّت في CI فيبقى التخطي مسموحًا.
+      VTAD_REQUIRE_TESSERACT: ${{ matrix.os == 'ubuntu-latest' && '1' || '0' }}
+
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 

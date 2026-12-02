@@ -13,21 +13,19 @@ import pytest
 import video.ocr as ocr
 
 
-def _system_tessdata():
-    exe = shutil.which("tesseract")
-    if not exe:
-        return None, None
+def _system_tessdata(exe: str):
     out = subprocess.run([exe, "--list-langs"], capture_output=True, text=True)
     first = (out.stdout or out.stderr).splitlines()[0]
     if '"' not in first:
-        return None, None
-    return exe, Path(first.split('"')[1])
+        return None
+    return Path(first.split('"')[1])
 
 
-def test_reads_with_traineddata_only(tmp_path, monkeypatch):
-    exe, tessdata = _system_tessdata()
-    if not exe or not (tessdata / "eng.traineddata").exists():
-        pytest.skip("Tesseract بحزمة الإنجليزية غير مثبَّت")
+def test_reads_with_traineddata_only(tmp_path, monkeypatch, tesseract):
+    exe = tesseract
+    tessdata = _system_tessdata(exe)
+    # Tesseract موجود بلا حزمة الإنجليزية = تثبيت ناقص، لا بيئة بلا OCR
+    assert tessdata and (tessdata / "eng.traineddata").exists(),         f"Tesseract بلا eng.traineddata في {tessdata}"
     from PIL import Image, ImageDraw, ImageFont
 
     bundle = tmp_path / "tessdata"

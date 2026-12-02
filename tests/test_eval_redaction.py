@@ -73,11 +73,9 @@ def test_ocr_arm_separates_reading_misses_from_detector_misses(tmp_path):
     assert not list(tmp_path.glob("*.png"))          # الصور لا تبقى بلا --save-misses
 
 
-def test_tesseract_hides_everything_latin_on_a_clean_large_screen(tmp_path):
-    from video.ocr import extract_text_and_words, is_available
+def test_tesseract_hides_everything_latin_on_a_clean_large_screen(tmp_path, tesseract):
+    from video.ocr import extract_text_and_words
 
-    if not is_available():
-        pytest.skip("Tesseract غير مثبّت")
     matrix = [ev.build_gradebook(24, 0.0, "light", ev.random.Random(3))]
     report = ev.evaluate(matrix, extract_text_and_words, tmp_path, log=lambda *_: None)
     assert report["ocr"]["recall_latin"] == 1.0, report["ocr"]["false_negatives"]
