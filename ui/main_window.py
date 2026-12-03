@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
 
 from audio.model_manager import (
     AVAILABLE_MODELS,
+    DEFAULT_MODEL,
     ModelManager,
     estimate_processing_seconds,
 )
@@ -207,6 +208,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         settings_layout.setContentsMargins(18, 18, 18, 18)
         settings_layout.setSpacing(12)
 
+        layout.addWidget(self._build_upgrade_banner())
         self._build_source_section(layout)
 
         self._build_model_section(settings_layout)
@@ -414,9 +416,13 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         model_row = QHBoxLayout()
         self.model_combo = QComboBox()
         for spec in AVAILABLE_MODELS:
-            status = "✓ مثبّت" if self.model_manager.is_available(spec.name) \
-                else f"يحتاج تنزيل ~{spec.approx_size_gb:.1f}GB"
-            self.model_combo.addItem(f"{spec.label_ar}  ({status})", spec.name)
+            self.model_combo.addItem(self._model_item_text(spec), spec.name)
+        # يُستعاد المحفوظ قبل ربط الإشارة: كانت القائمة تبدأ دائمًا بأوّل
+        # نموذج، و``start()`` يكتب اختيارها فوق الإعداد — فيضيع اختيار
+        # المعلّم (ومعالج أول تشغيل) عند كل إقلاع.
+        saved = self.model_combo.findData(self.config.whisper.model_size)
+        if saved >= 0:
+            self.model_combo.setCurrentIndex(saved)
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
         model_row.addWidget(QLabel("النموذج:"))
         model_row.addWidget(self.model_combo, 1)
@@ -878,9 +884,91 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             self.append_log(f"تعذّر حفظ الإعداد: {exc}")
 
 
+    def _model_item_text(self, spec) -> str:
+        status = ("✓ مثبّت" if self.model_manager.is_available(spec.name)
+                  else f"يحتاج تنزيل ~{spec.approx_size_gb:.1f}GB")
+        return f"{spec.label_ar}  ({status})"
+
+    def _refresh_model_items(self) -> None:
+        for index, spec in enumerate(AVAILABLE_MODELS):
+            self.model_combo.setItemText(index, self._model_item_text(spec))
+
     def _on_model_changed(self) -> None:
         self.config.whisper.model_size = self.model_combo.currentData()
+        self._save_config()
         self._refresh_estimate()
+        self._refresh_upgrade_banner(after_job=False)
+
+    # ---- شريط ترقية النموذج (بعد أول مستند) ----------------------------
+    def _build_upgrade_banner(self) -> QFrame:
+        """عرضٌ بعد مستندٍ أُنجز بنموذج أخفّ: نزّل الدقيق حين تشاء.
+
+        لا ينزّل شيئًا بنفسه (ADR-014): المعلّم يضغط، فتُفتح نافذة تنزيل
+        بتقدّم وإلغاء. «لاحقًا» تخفيه حتى المستند التالي، و«لا تذكّرني»
+        تخفيه نهائيًا.
+        """
+        banner = QFrame()
+        banner.setObjectName("upgradeBanner")
+        banner.setStyleSheet(
+            f"#upgradeBanner {{ background: {theme.WARNING_BG};"
+            f" border: 1px solid {theme.WARNING_BORDER}; border-radius: 8px; }}")
+        row = QHBoxLayout(banner)
+        self.upgrade_label = QLabel("")
+        self.upgrade_label.setWordWrap(True)
+        row.addWidget(self.upgrade_label, 1)
+        spec = self.model_manager.spec(DEFAULT_MODEL)
+        self.upgrade_download_button = QPushButton(
+            f"نزّل النموذج الدقيق الآن ({spec.approx_size_gb:.1f}GB)")
+        self.upgrade_download_button.clicked.connect(self._download_accurate_model)
+        self.upgrade_later_button = QPushButton("لاحقًا")
+        self.upgrade_later_button.clicked.connect(lambda: banner.setVisible(False))
+        self.upgrade_never_button = QPushButton("لا تذكّرني")
+        self.upgrade_never_button.clicked.connect(self._dismiss_upgrade_offer)
+        for button in (self.upgrade_download_button, self.upgrade_later_button,
+                       self.upgrade_never_button):
+            row.addWidget(button)
+        banner.setVisible(False)
+        self.upgrade_banner = banner
+        return banner
+
+    def _should_offer_upgrade(self) -> bool:
+        if self.config.application.upgrade_offer_dismissed:
+            return False
+        if (self.engine_combo.currentData() or "faster-whisper") != "faster-whisper":
+            return False
+        if self.model_combo.currentData() == DEFAULT_MODEL:
+            return False
+        return not self.model_manager.is_available(DEFAULT_MODEL)
+
+    def _refresh_upgrade_banner(self, after_job: bool) -> None:
+        """يظهر بعد مستند فقط، ويختفي متى زال سببه."""
+        if not hasattr(self, "upgrade_banner"):
+            return
+        if not self._should_offer_upgrade():
+            self.upgrade_banner.setVisible(False)
+            return
+        if after_job:
+            current = self.model_manager.spec(self.model_combo.currentData())
+            self.upgrade_label.setText(
+                f"هذا المستند فُرّغ بنموذج «{current.label_ar}». النموذج "
+                f"الدقيق: {self.model_manager.spec(DEFAULT_MODEL).quality_note}.")
+            self.upgrade_banner.setVisible(True)
+
+    def _dismiss_upgrade_offer(self) -> None:
+        self.config.application.upgrade_offer_dismissed = True
+        self._save_config()
+        self.upgrade_banner.setVisible(False)
+
+    def _download_accurate_model(self) -> None:
+        from ui.model_download import ModelDownloadDialog
+        dialog = ModelDownloadDialog(self.model_manager, DEFAULT_MODEL, self)
+        dialog.exec()
+        self._refresh_model_items()
+        if not dialog.succeeded:
+            return
+        self.model_combo.setCurrentIndex(self.model_combo.findData(DEFAULT_MODEL))
+        self.upgrade_banner.setVisible(False)
+        self.append_log("نُزّل النموذج الدقيق وصار المختار للمهامّ القادمة.")
 
     def _on_profile_changed(self) -> None:
         """نوع التسجيل يغيّر كشف المشاهد واختيار الصور — لا التفريغ.
@@ -1814,6 +1902,15 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 self.append_log("أُلغي التنزيل — لا يمكن المتابعة بلا نموذج.")
                 return
+            # نافذة التنزيل نفسها (تقدّم وإلغاء يستأنف) بدل التنزيل داخل
+            # المهمّة؛ ويبقى الإذن احتياطًا إن نقص ملفّ بعد اكتماله.
+            from ui.model_download import ModelDownloadDialog
+            dialog = ModelDownloadDialog(self.model_manager, model_name, self)
+            dialog.exec()
+            self._refresh_model_items()
+            if not dialog.succeeded:
+                self.append_log("لم يكتمل تنزيل النموذج — لا يمكن المتابعة بلا نموذج.")
+                return
             allow_download = True
 
         self.config.whisper.model_size = model_name
@@ -1948,6 +2045,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.append_log(f"تم إنشاء المستند: {path}")
         self.report_job_usage()
         self._after_job()
+        self._refresh_upgrade_banner(after_job=True)
         warnings = getattr(self, "_job_warnings", [])
         if warnings:
             QMessageBox.warning(

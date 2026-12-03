@@ -34,6 +34,10 @@ class ModelSpec:
 #   large-v3-turbo    7.46%      92.54%        98.64%       1.28x
 #   large-v3          9.70%      90.30%        98.18%       3.33x
 #   medium           12.69%      87.31%        97.43%       2.78x
+#   small            21.64%      78.36%        95.01%      ~0.56x
+#
+# small قِيس في 3 ديسمبر 2026 على جهاز آخر مع turbo على الجهاز نفسه
+# (turbo هناك 91.79%)، فمعامل زمنه منسوبٌ إلى turbo — docs/ASR_COMPARISON.md.
 AVAILABLE_MODELS: tuple[ModelSpec, ...] = (
     ModelSpec("large-v3-turbo", "large-v3-turbo — الأدق والأسرع (موصى به)", 1.7,
               "دقة كلمات 92.5% · أسرع 2.6× من large-v3"),
@@ -42,7 +46,7 @@ AVAILABLE_MODELS: tuple[ModelSpec, ...] = (
     ModelSpec("medium", "medium — أخف حجمًا", 1.5,
               "دقة كلمات 87.3% · للأجهزة محدودة المساحة"),
     ModelSpec("small", "small — مسودات فقط", 0.5,
-              "سريع لكن دقته منخفضة على العربية"),
+              "دقة كلمات 78.4% · أسرع ~2.3× من turbo · لا يصلح لمستند يُسلَّم"),
 )
 
 DEFAULT_MODEL = "large-v3-turbo"
@@ -53,7 +57,7 @@ MEASURED_RTF_CPU: dict[str, float] = {
     "large-v3-turbo": 1.28,
     "large-v3": 3.33,
     "medium": 2.78,
-    "small": 1.0,
+    "small": 0.56,     # نسبةً إلى turbo على الجهاز نفسه (2.3× أسرع)
 }
 
 
@@ -220,6 +224,22 @@ class ModelManager:
             return (current, stamp)
 
         return max(candidates, key=preferred)
+
+    def model_bytes(self, name: str) -> int:
+        """ما على القرص من هذا النموذج وحده، بأجزائه الجارية (``.incomplete``).
+
+        مقياس التقدّم في تنزيلٍ يُستأنف: نموّ المجلد كله منذ البداية يُظهر
+        0٪ لتنزيلٍ توقّف عند نصفه، وهذا يُظهر النصف الذي نزل فعلًا.
+        """
+        root = self.cache_root
+        if not root.exists():
+            return 0
+        try:
+            folders = [p for p in root.iterdir()
+                       if p.is_dir() and _matches_model_dir(Path(p.name), name)]
+        except OSError:
+            return 0
+        return sum(_directory_bytes(folder) for folder in folders)
 
     def free_space_gb(self) -> float:
         root = self.cache_root
