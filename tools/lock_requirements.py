@@ -3,6 +3,7 @@
     python tools/lock_requirements.py            # يضيف ما نقص ويُبقي المثبَّت
     python tools/lock_requirements.py --upgrade  # يرفع كل شيء إلى الأحدث
     python tools/lock_requirements.py --check    # CI: هل القفل مطابق لمصدره؟
+    python tools/lock_requirements.py --upgrade-package av   # حزمة واحدة فقط
 
 **لماذا قفل (1.22.5):** البناء كان يثبّت من نطاقات (``PyQt6>=6.5,<7``)، فكل
 إصدار موسوم يحمل ما صادف أنه الأحدث يوم بنائه — وهكذا دخل
@@ -93,11 +94,15 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="يولّد ملف قفل البناء بتجزئات")
     parser.add_argument("--upgrade", action="store_true",
                         help="ارفع كل الحزم إلى أحدث إصدار تسمح به النطاقات")
+    parser.add_argument("--upgrade-package", action="append", default=[],
+                        metavar="NAME",
+                        help="ارفع هذه الحزمة وحدها (يتكرّر). لإصلاح إصدار "
+                             "مسحوب أو ثغرة دون جرّ ترقيات لا علاقة لها")
     parser.add_argument("--check", action="store_true",
                         help="لا تكتب شيئًا: افشل إن لم يطابق القفل مصدره")
     args = parser.parse_args(argv)
-    if args.check and args.upgrade:
-        parser.error("--check و--upgrade لا يجتمعان")
+    if args.check and (args.upgrade or args.upgrade_package):
+        parser.error("--check لا يجتمع مع الترقية")
 
     try:
         import uv  # noqa: F401
@@ -112,6 +117,8 @@ def main(argv=None) -> int:
     command = _compile_command(OUTPUT.name)
     if args.upgrade:
         command.append("--upgrade")
+    for name in args.upgrade_package:
+        command += ["--upgrade-package", name]
     result = subprocess.run(command, cwd=str(ROOT))
     if result.returncode != 0:
         return result.returncode
