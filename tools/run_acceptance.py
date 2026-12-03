@@ -33,6 +33,20 @@ W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 NS = {"w": W[1:-1]}
 
 
+def _count_summary(tail: str) -> dict:
+    """أعداد سطر خلاصة pytest. ‏«error» فشلٌ أيضًا.
+
+    قبل 1.26.1 كان النمط يلتقط «error» ولا يعدّه: اختبارٌ تنهار fixture
+    عنده (كما تفعل fixture ‏Tesseract عمدًا في CI) لا ينقص نسبة القبول.
+    """
+    counts = {"passed": 0, "failed": 0, "skipped": 0, "errors": 0}
+    for count, label in re.findall(
+            r"(\d+) (passed|failed|skipped|errors?)\b", tail):
+        key = "errors" if label.startswith("error") else label
+        counts[key] = int(count)
+    return counts
+
+
 def run_pytest() -> dict:
     print("\n[1/3] تشغيل حزمة الاختبارات…")
     start = time.time()
@@ -41,18 +55,43 @@ def run_pytest() -> dict:
          "--tb=no", "-p", "no:cacheprovider"],
         cwd=str(ROOT), capture_output=True, text=True, timeout=2400)
     tail = result.stdout.strip().splitlines()[-1] if result.stdout else ""
-    passed = failed = skipped = 0
-    for count, label in re.findall(r"(\d+) (passed|failed|skipped|error)", tail):
-        if label == "passed":
-            passed = int(count)
-        elif label == "failed":
-            failed = int(count)
-        elif label == "skipped":
-            skipped = int(count)
-    print(f"      {passed} ناجح · {failed} فاشل · {skipped} متخطى "
+    return _report_tests(_count_summary(tail), tail, start)
+
+
+def read_junit(path: Path) -> dict:
+    """نتائج تشغيلٍ سابق من JUnit XML بدل إعادة الحزمة كاملة.
+
+    في CI تُشغَّل الحزمة قبل القبول مباشرةً (مع قياس التغطية)، وكانت
+    البوابة تعيدها كاملةً لتعدّ النتائج فقط: سبع دقائق مكرّرة في كل تشغيل.
+    """
+    from xml.etree import ElementTree
+
+    print(f"\n[1/3] نتائج الاختبارات من {path.name}…")
+    start = time.time()
+    root = ElementTree.parse(path).getroot()
+    suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+    total = sum(int(s.get("tests", 0)) for s in suites)
+    counts = {key: sum(int(s.get(key, 0)) for s in suites)
+              for key in ("failures", "errors", "skipped")}
+    counts = {"failed": counts["failures"], "errors": counts["errors"],
+              "skipped": counts["skipped"],
+              "passed": total - counts["failures"] - counts["errors"]
+              - counts["skipped"]}
+    summary = (f"{counts['passed']} passed, {counts['failed']} failed, "
+               f"{counts['errors']} errors, {counts['skipped']} skipped "
+               f"(من {path.name})")
+    return _report_tests(counts, summary, start)
+
+
+def _report_tests(counts: dict, summary: str, start: float) -> dict:
+    print(f"      {counts['passed']} ناجح · {counts['failed']} فاشل · "
+          f"{counts['errors']} خطأ · {counts['skipped']} متخطى "
           f"({time.time() - start:.0f}s)")
-    return {"passed": passed, "failed": failed, "skipped": skipped,
-            "summary": tail, "seconds": round(time.time() - start, 1)}
+    # الأخطاء تُحسب فشلًا في النسبة: الحقل failed يجمعهما
+    return {"passed": counts["passed"],
+            "failed": counts["failed"] + counts["errors"],
+            "errors": counts["errors"], "skipped": counts["skipped"],
+            "summary": summary, "seconds": round(time.time() - start, 1)}
 
 
 def run_matrix() -> dict:
@@ -238,12 +277,23 @@ def run_output_gates(documents: list[str]) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--wer-report", type=Path, default=None)
+    parser.add_argument("--pytest-junit", type=Path, default=None,
+                        help="اقرأ نتائج الحزمة من JUnit XML لتشغيلٍ سابق "
+                             "بدل إعادتها (CI)")
     parser.add_argument("--output", type=Path,
                         default=ROOT / "acceptance_report.json")
     args = parser.parse_args()
 
     started = time.time()
-    tests = run_pytest()
+    if args.pytest_junit:
+        if not args.pytest_junit.exists():
+            # تقريرٌ مفقود لا يُعامَل نجاحًا: البوابة لا تمرّ بلا أرقام
+            print(f"تقرير الاختبارات غير موجود: {args.pytest_junit}",
+                  file=sys.stderr)
+            return 1
+        tests = read_junit(args.pytest_junit)
+    else:
+        tests = run_pytest()
     matrix = run_matrix()
     gates = run_output_gates(matrix["documents"])
 

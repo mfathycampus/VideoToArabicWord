@@ -76,3 +76,4 @@ server/.wrangler/
 .coverage
 .coverage.*
 coverage.xml
+pytest-results.xml
