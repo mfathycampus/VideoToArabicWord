@@ -3,14 +3,14 @@
 الاستخدام:
     python tools/run_acceptance.py [--wer-report wer_large_v3.json]
 
-يعرّف "نسبة العمل" تعريفًا قابلًا للقياس:
+البوابات ثلاث مجموعات، ولكل مجموعة حدّها (``GROUP_MIN``):
+    1. اختبارات الوحدات والتكامل (pytest)            ≥ 97%
+    2. مصفوفة التوافق: كل ملف فيديو يُعالَج حتى مستند صالح   100%
+    3. بوابات جودة المخرج على كل مستند ناتج              100%
 
-    نسبة اجتياز البوابات = البوابات الناجحة ÷ إجمالي البوابات
-
-البوابات ثلاث مجموعات:
-    1. اختبارات الوحدات والتكامل (pytest)
-    2. مصفوفة التوافق: كل ملف فيديو يُعالَج حتى مستند صالح
-    3. بوابات جودة المخرج على كل مستند ناتج
+تسقط البوابة إن نزلت أي مجموعة تحت حدّها. النسبة المجمّعة تُطبع للعرض
+فقط: حين كانت هي القرار غلبت آلافُ اختبارات الوحدة فحوصَ المستند، فمرّت
+ثلاث بوابات ساقطة دائمًا بلا أن يراها أحد (1.26.1).
 """
 from __future__ import annotations
 
@@ -171,9 +171,11 @@ def run_output_gates(documents: list[str]) -> dict:
     }
     total = len(documents)
     failures: list[str] = []
+    figures_expected = 0
 
     for path_str in documents:
         path = Path(path_str)
+        before = dict(gates)
         try:
             with zipfile.ZipFile(path) as archive:
                 if archive.testzip() is None:
@@ -227,10 +229,12 @@ def run_output_gates(documents: list[str]) -> dict:
                     ordered = False
             gates["bidi_precedes_jc"] += ordered
 
-            tblPr = next(root.iter(f"{W}tblPr"), None)
-            gates["table_uses_bidivisual"] += bool(
-                tblPr is not None
-                and any(c.tag.replace(W, "") == "bidiVisual" for c in tblPr))
+            # **كل** جدول باتجاه عربي. كانت البوابة تسأل عن أول جدول وتفشل
+            # إن لم يوجد — والمولّد لا يكتب جداول أصلًا (set_table_rtl بلا
+            # مستدعٍ)، فبقيت 0/27 دائمًا. الآن حارسٌ لأي جدول يُضاف لاحقًا.
+            gates["table_uses_bidivisual"] += all(
+                any(c.tag.replace(W, "") == "bidiVisual" for c in tblPr)
+                for tblPr in root.iter(f"{W}tblPr"))
 
             sectPr = next(root.iter(f"{W}sectPr"), None)
             gates["section_is_rtl"] += bool(
@@ -239,12 +243,22 @@ def run_output_gates(documents: list[str]) -> dict:
             # البوابة الصادقة: صور مضمّنة **متى أُنتجت لقطات**. فيديو
             # منتظم اللون تمامًا لا لقطات له، ومستنده بلا صور سلوك صحيح
             # لا عطل.
+            #
+            # والعدد المتوقَّع هو ما وضعته الخطة في المستند، لا كل اللقطات
+            # المستخرجة: الخصوصية تحجب ما لم يثبت خلوّه من الأسماء قبل
+            # الخطة (1.23.0)، فمقارنته بالمستخرَج تعدّ الحجبَ الصحيح فشلًا.
+            # ما تقيسه البوابة: أن كاتب Word لم يُسقط صورة خطّطها.
             job_dir = path.parent
+            plan_file = job_dir / "plan.json"
             keyframes_file = job_dir / "keyframes.json"
             expected = 0
-            if keyframes_file.exists():
+            if plan_file.exists():
+                expected = json.loads(plan_file.read_text(
+                    encoding="utf-8")).get("total_figures_out", 0)
+            elif keyframes_file.exists():
                 expected = len(json.loads(
                     keyframes_file.read_text(encoding="utf-8"))["keyframes"])
+            figures_expected += expected
             # الشعار وأي أصل من أصول القالب صور مضمّنة أيضًا، فلا
             # تُحسب ضمن اللقطات: نستبعدها بمطابقة البصمة لا بالامتداد.
             branding = {hashlib.sha1(f.read_bytes()).hexdigest()
@@ -265,13 +279,46 @@ def run_output_gates(documents: list[str]) -> dict:
             gates["no_dash_separators"] += not any("-----" in t for t in texts)
         except Exception as exc:
             failures.append(f"{path.name}: {type(exc).__name__}: {exc}")
+        # أي مستند أسقط أي بوابة — كانت القائمة فارغة والعدد وحده يظهر،
+        # فبقي «0/27» بلا اسم ملف يُفتح.
+        failures += [f"{path.name}: {name}" for name in gates
+                     if gates[name] == before[name]]
 
     for name, count in gates.items():
         mark = "✓" if count == total else "✗"
         print(f"      {mark} {name:<32s} {count}/{total}")
+    # عدم الفراغ: بوابة الصور تمرّ وحدها إن لم تحمل أي وثيقة صورةً قط —
+    # وهو ما حدث فعلًا (كل لقطات المصفوفة حُجبت). المصفوفة يجب أن تختبر
+    # تضمين اللقطات في Word مرة واحدة على الأقل.
+    corpus = {"some_document_embeds_frames": figures_expected > 0}
+    mark = "✓" if corpus["some_document_embeds_frames"] else "✗"
+    print(f"      {mark} {'some_document_embeds_frames':<32s} "
+          f"{figures_expected} لقطة في المستندات")
+    if not corpus["some_document_embeds_frames"]:
+        failures.append("المصفوفة: لا مستند يحمل لقطة — تضمين الصور بلا اختبار")
     return {"total_documents": total, "gates": gates, "failures": failures,
-            "checks_passed": sum(gates.values()),
-            "checks_total": len(gates) * total}
+            "corpus": corpus, "figures_embedded": figures_expected,
+            "checks_passed": sum(gates.values()) + sum(corpus.values()),
+            "checks_total": len(gates) * total + len(corpus)}
+
+
+#: لكل مجموعة حدّها. كانت النسبة مجمّعة: 1816 اختبار وحدة في المقام تغلب
+#: 364 فحص مستند، فمرّت البوابة بـ 97.6% وثلاث بوابات مستند ساقطة دائمًا
+#: (1.26.1). المصفوفة والمستند عقدان كاملان لا نسبة: ملفٌّ واحد لا يُعالَج
+#: أو مستند واحد بلا اتجاه عربي هو بالضبط ما يُفترض أن تمسكه البوابة.
+GROUP_MIN = {"tests": 0.97, "compatibility_matrix": 1.0, "output_gates": 1.0}
+
+
+def group_rates(tests: dict, matrix: dict, gates: dict) -> dict:
+    """نسبة كل مجموعة على حدة."""
+    def ratio(passed, total):
+        return passed / total if total else 0.0
+
+    return {
+        "tests": ratio(tests["passed"], tests["passed"] + tests["failed"]),
+        "compatibility_matrix": ratio(matrix["passed"], matrix["total"]),
+        "output_gates": ratio(gates["checks_passed"], gates["checks_total"]),
+    }
 
 
 def main() -> int:
@@ -301,6 +348,9 @@ def main() -> int:
                     + matrix["total"] + gates["checks_total"])
     passed_checks = (tests["passed"] + matrix["passed"] + gates["checks_passed"])
     rate = passed_checks / total_checks if total_checks else 0.0
+    groups = group_rates(tests, matrix, gates)
+    below = {name: value for name, value in groups.items()
+             if value < GROUP_MIN[name]}
 
     report = {
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -311,7 +361,10 @@ def main() -> int:
         "output_gates": gates,
         "totals": {"checks_total": total_checks,
                    "checks_passed": passed_checks,
-                   "pass_rate": round(rate, 4)},
+                   "pass_rate": round(rate, 4),
+                   "groups": {k: round(v, 4) for k, v in groups.items()},
+                   "group_minimums": GROUP_MIN,
+                   "passed": not below},
     }
     if args.wer_report and args.wer_report.exists():
         wer = json.loads(args.wer_report.read_text(encoding="utf-8"))
@@ -326,14 +379,21 @@ def main() -> int:
     print(f"\n{'=' * 60}")
     print(f"  إجمالي الفحوص : {total_checks}")
     print(f"  الناجحة       : {passed_checks}")
-    print(f"  نسبة الاجتياز : {rate:.2%}")
+    print(f"  نسبة الاجتياز : {rate:.2%}  (للعرض؛ القرار لكل مجموعة أدناه)")
+    for name, value in groups.items():
+        mark = "✓" if name not in below else "✗"
+        print(f"  {mark} {name:<22s} {value:.2%}  (الحدّ {GROUP_MIN[name]:.0%})")
+    if gates["failures"]:
+        print("  أول الإخفاقات:")
+        for line in gates["failures"][:10]:
+            print(f"    - {line}")
     if "transcription_accuracy" in report:
         acc = report["transcription_accuracy"]
         print(f"  دقة التفريغ   : كلمات {acc['word_accuracy']:.2%} · "
               f"حروف {acc['char_accuracy']:.2%}  ({acc['model']})")
     print(f"{'=' * 60}")
     print(f"التقرير: {args.output}")
-    return 0 if rate >= 0.97 else 1
+    return 0 if not below else 1
 
 
 if __name__ == "__main__":
