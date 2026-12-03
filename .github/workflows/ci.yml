@@ -80,6 +80,7 @@ jobs:
         run: >
           python -m pytest tests/ -q
           --cov --cov-report=term:skip-covered --cov-report=xml
+          --junitxml=pytest-results.xml
           --cov-fail-under=77
 
       - name: حفظ تقرير التغطية
@@ -92,9 +93,11 @@ jobs:
           retention-days: 7
 
       - name: بوابات القبول الكاملة
-        # الأبطأ، ويكفي مرة واحدة لكل دفعة
+        # الأبطأ، ويكفي مرة واحدة لكل دفعة. نتائج الحزمة تُقرأ من تشغيل
+        # التغطية أعلاه بدل إعادتها (1.26.1: سبع دقائق مكرّرة). المصفوفة
+        # تُعالَج هنا مرة أخرى عمدًا: بوابات جودة المستند تفحص ما تنتجه.
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
-        run: python tools/run_acceptance.py
+        run: python tools/run_acceptance.py --pytest-junit pytest-results.xml
 
       - name: حفظ تقرير القبول
         if: always() && matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
