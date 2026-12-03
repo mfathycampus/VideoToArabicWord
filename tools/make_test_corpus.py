@@ -24,21 +24,44 @@ def run(args: list[str]) -> bool:
     return result.returncode == 0
 
 
+#: نصّ الشرائح: كلمات مقروءة حقًّا. كانت الأسطر مستطيلات داكنة تشبه النصّ
+#: ولا يقرأ منها OCR شيئًا، فتُعدّ كل لقطة «غير حاسمة» وتُحجب عن المستند مع
+#: إخفاء الأسماء (1.23.0) — فلم تحمل أي وثيقة في المصفوفة صورةً قط، وبقي
+#: تضمين اللقطات في Word بلا اختبار (1.26.1). لاتيني لأن خطوط OpenCV لا
+#: تكتب العربية؛ والكلمات بلا أسماء أشخاص ولا شاشات دخول عمدًا.
+SLIDE_TEXT = [
+    ("Lesson Overview", ["Goals of this unit", "Key terms and ideas",
+                         "Practice questions", "Summary and review"]),
+    ("Water Cycle", ["Evaporation from oceans", "Condensation in clouds",
+                     "Rain and snow", "Rivers return water"]),
+    ("Plant Cells", ["Cell wall and membrane", "Chloroplasts make sugar",
+                     "Large central vacuole", "Nucleus holds DNA"]),
+    ("Fractions", ["Numerator and denominator", "Equivalent fractions",
+                   "Adding with common base", "Simplify the result"]),
+    ("Final Review", ["Main points recap", "Common mistakes",
+                      "Homework for next week", "Questions welcome"]),
+]
+
+
 def slide(index: int, w: int, h: int) -> np.ndarray:
-    """شريحة نصية اصطناعية مميزة بصريًا."""
+    """شريحة نصية اصطناعية مميزة بصريًا — بنصّ يقرؤه OCR."""
     rng = np.random.default_rng(index * 17 + 3)
     img = np.full((h, w, 3), 248, np.uint8)
     band = int(h * 0.12)
     cv2.rectangle(img, (0, 0), (w, band),
                   tuple(int(v) for v in rng.integers(40, 190, 3)), -1)
-    line_h = max(4, int(h * 0.03))
-    for i in range(int(rng.integers(5, 11))):
-        y = band + int(h * 0.08) + i * int(h * 0.07)
-        if y + line_h >= h:
+    title, lines = SLIDE_TEXT[index % len(SLIDE_TEXT)]
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = max(0.4, w / 640 * 0.9)
+    thick = max(1, round(scale * 2))
+    cv2.putText(img, title, (int(w * 0.05), int(band * 0.75)), font,
+                scale * 0.9, (255, 255, 255), thick, cv2.LINE_AA)
+    for i, line in enumerate(lines):
+        y = band + int(h * 0.16) + i * int(h * 0.17)
+        if y >= h:
             break
-        cv2.rectangle(img, (int(w * 0.07), y),
-                      (int(w * 0.07) + int(rng.integers(w * 0.2, w * 0.8)),
-                       y + line_h), (35, 35, 35), -1)
+        cv2.putText(img, line, (int(w * 0.07), y), font, scale,
+                    (35, 35, 35), thick, cv2.LINE_AA)
     return img
 
 
