@@ -200,6 +200,11 @@ class ApplicationConfig(BaseModel):
     #: واحدة في الواجهة، أو تغيير الخيار يدويًّا).
     share_usage_stats: bool = False
     usage_stats_asked: bool = False
+    #: معالج أول تشغيل (``ui/first_run``) عُرض أو لم يعد لازمًا. لا يُعرض
+    #: لمن عنده النموذج المضبوط مثبّتًا — مستخدمٌ قديم لا يحتاج ترحيبًا.
+    first_run_done: bool = False
+    #: «لا تذكّرني» على شريط ترقية النموذج بعد أول مستند.
+    upgrade_offer_dismissed: bool = False
 
 
 class TranscriptionConfig(BaseModel):

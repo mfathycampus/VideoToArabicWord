@@ -112,6 +112,34 @@ def _run_selftest() -> int:
     return 0 if diagnosis.ok else 1
 
 
+def _download_model(argv: list[str]) -> int:
+    """ينزّل نموذجًا ويخرج — تستدعيه الواجهة عمليةً منفصلة.
+
+        VideoToArabicWord.exe --download-model large-v3-turbo
+
+    **لماذا عملية منفصلة:** التنزيل داخل البرنامج لا يُلغى (انظر
+    ``ModelManager._download_with_progress``). في عملية مستقلّة يصير
+    الإلغاء إنهاءها، وما نزل يبقى أجزاءً ``.incomplete`` يستأنف منها
+    التنزيل التالي — فلا يضيع على المعلّم ما دفع ثمنه من باقته.
+    """
+    index = argv.index("--download-model")
+    if index + 1 >= len(argv):
+        print("الاستخدام: --download-model <اسم النموذج>")
+        return 2
+    from audio.model_manager import ModelManager
+    from core.exceptions import ModelUnavailableError
+
+    try:
+        ModelManager().ensure_available(argv[index + 1], allow_download=True)
+    except ModelUnavailableError as exc:
+        print(str(exc))
+        return 1
+    except Exception as exc:                      # noqa: BLE001 — الشبكة
+        print(f"تعذّر التنزيل: {exc}")
+        return 1
+    return 0
+
+
 def main() -> int:
     enable_utf8_console()
 
@@ -121,6 +149,8 @@ def main() -> int:
         return 0
     if "--selftest" in argv:
         return _run_selftest()
+    if "--download-model" in argv:
+        return _download_model(argv)
 
     # يُفحص أولًا: استيراد ناقص ينهار برسالة غامضة بدل رسالة مفهومة.
     diagnosis = diagnose()
@@ -159,6 +189,13 @@ def main() -> int:
     if not verdict.can_process:
         logger.info(f"الإقلاع أُوقف: {verdict.status.value} — {verdict.message}")
         return 0
+
+    # بعد الترخيص وقبل النافذة: قرار النموذج لحظة التثبيت لا بعد «ابدأ».
+    try:
+        from ui.first_run import run_first_run
+        run_first_run(config, config_path, diagnosis=diagnosis)
+    except Exception as exc:                      # noqa: BLE001
+        logger.warning(f"تعذّر عرض معالج أول تشغيل: {exc}")
 
     window = MainWindow(config, config_path)
     window.license_verdict = verdict
