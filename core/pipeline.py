@@ -162,6 +162,14 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin):
                                         frames.vision_relative_score_floor),
         })
 
+    def _whisper_fingerprint_config(self) -> dict:
+        """إعداد التفريغ للبصمة — بقاموس بداية التشغيل لا بعد حقن الشاشة."""
+        data = self.config.whisper.model_dump(mode="json", exclude={"hf_token"})
+        stable = getattr(self, "_fingerprint_glossary", None)
+        if stable is not None:
+            data["glossary"] = stable
+        return data
+
     def _source_fp(self, video_path: Path) -> str:
         """Source identity shared by all stage reuse decisions."""
         return source_fingerprint(video_path)
@@ -180,7 +188,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin):
         config_map = {
             Stage.METADATA: self.config.application.model_dump(mode="json"),
             Stage.AUDIO_EXTRACTION: {"denoise_audio": self.config.application.denoise_audio},
-            Stage.TRANSCRIPTION: self.config.whisper.model_dump(mode="json", exclude={"hf_token"}),
+            Stage.TRANSCRIPTION: self._whisper_fingerprint_config(),
             Stage.SCENE_DETECTION: self.config.scene_detection.model_dump(mode="json"),
             Stage.KEYFRAMES: {
                 "frames": self.config.frames.model_dump(mode="json"),
@@ -434,6 +442,12 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin):
             if not (user_glossary or "").strip():
                 # لم يكتب المستخدم شيئًا: المسح يضيف إلى قاموس المادة لا يُتخطّى.
                 self._autofilled_glossary = self.config.whisper.glossary
+        # 1.26.1: البصمات تُحسب على القاموس كما بدأ به التشغيل، لا بعد
+        # حقن مصطلحات الشاشة. التفريغ تُحسب بصمته قبل الحقن والمراحل بعده
+        # بعد الحقن، فاختلفت في كل إعادة: التفريغ محفوظ فلا مسح ولا حقن،
+        # فتغيّرت بصمة المشاهد وأُعيد المسار البصري كلّه لكل محاضرة على
+        # شاشتها نصّ مقروء. والمصطلحات مشتقّة من الفيديو، وهو في البصمة أصلًا.
+        self._fingerprint_glossary = self.config.whisper.glossary
         self._screen_terms = []
         try:
             # ساعةٌ من المعالجة بلا لمس لوحة المفاتيح تُنيم ويندوز
@@ -461,6 +475,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin):
             self.config.whisper.glossary = user_glossary
             self._autofilled_glossary = None
             self._subject_glossary = ""
+            self._fingerprint_glossary = None
             self._screen_terms = []
 
     def _load_subject_glossary(self) -> str:

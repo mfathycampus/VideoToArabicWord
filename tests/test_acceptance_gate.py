@@ -53,3 +53,78 @@ def test_missing_junit_report_fails_the_gate(tmp_path, monkeypatch):
         "run_acceptance.py", "--pytest-junit", str(tmp_path / "missing.xml"),
         "--output", str(tmp_path / "out.json")])
     assert acc.main() == 1
+
+
+# ---- بوابات المستند (1.26.1) ----
+def _document(tmp_path, *, table=None, figures=0, frames=0):
+    """مستند Word صغير بعنوان، وجدول اختياري، ولقطات، وخطة بجواره."""
+    import json
+
+    from docx import Document
+    from PIL import Image
+
+    from document.rtl_utils import set_table_rtl
+
+    job = tmp_path / f"job_{table}_{figures}_{frames}"
+    job.mkdir()
+    doc = Document()
+    doc.add_heading("عنوان", level=1)
+    doc.add_paragraph("نص")
+    if table is not None:
+        grid = doc.add_table(rows=1, cols=2)
+        if table == "rtl":
+            set_table_rtl(grid)
+    for i in range(frames):
+        image = job / f"f{i}.png"
+        Image.new("RGB", (40, 30), (i * 40, 90, 160)).save(image)
+        doc.add_picture(str(image))
+    path = job / "lecture.docx"
+    doc.save(str(path))
+    (job / "plan.json").write_text(
+        json.dumps({"sections": [], "total_figures_out": figures}),
+        encoding="utf-8")
+    return str(path)
+
+
+def _gate(tmp_path, **kwargs):
+    return acc.run_output_gates([_document(tmp_path, **kwargs)])
+
+
+def test_document_without_tables_passes_the_table_gate(tmp_path):
+    """المولّد لا يكتب جداول: كانت البوابة 0/27 لغياب جدول لا لخطأ فيه."""
+    assert _gate(tmp_path)["gates"]["table_uses_bidivisual"] == 1
+
+
+def test_every_table_must_be_rtl(tmp_path):
+    assert _gate(tmp_path, table="rtl")["gates"]["table_uses_bidivisual"] == 1
+    result = _gate(tmp_path, table="ltr")
+    assert result["gates"]["table_uses_bidivisual"] == 0
+    assert any("table_uses_bidivisual" in f for f in result["failures"])
+
+
+def test_images_are_counted_against_the_plan_not_extraction(tmp_path):
+    """الحجب للخصوصية قبل الخطة ليس فقدًا: المتوقَّع ما خطّطته الخطة."""
+    assert _gate(tmp_path, figures=2, frames=2)["gates"]["has_embedded_images"] == 1
+    dropped = _gate(tmp_path, figures=3, frames=2)      # الكاتب أسقط لقطة
+    assert dropped["gates"]["has_embedded_images"] == 0
+
+
+def test_a_matrix_without_any_frame_fails(tmp_path):
+    """عدم الفراغ: بوابة صور لا تحمل أي وثيقة فيها صورة لا تختبر شيئًا."""
+    empty = _gate(tmp_path)
+    assert empty["corpus"]["some_document_embeds_frames"] is False
+    assert empty["checks_passed"] < empty["checks_total"]
+    assert _gate(tmp_path, figures=1, frames=1)["corpus"][
+        "some_document_embeds_frames"] is True
+
+
+def test_each_group_must_pass_on_its_own():
+    """1816 اختبارًا لا تغطي بوابة مستند ساقطة كما كانت النسبة المجمّعة."""
+    tests = {"passed": 1816, "failed": 0}
+    matrix = {"passed": 29, "total": 29}
+    gates = {"checks_passed": 340, "checks_total": 364}
+    rates = acc.group_rates(tests, matrix, gates)
+    below = {k for k, v in rates.items() if v < acc.GROUP_MIN[k]}
+    assert below == {"output_gates"}
+    pooled = (1816 + 29 + 340) / (1816 + 29 + 364)
+    assert pooled >= 0.97          # ما كان يُمرّر البوابة قبل 1.26.1
