@@ -21,6 +21,12 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python: ["3.10", "3.12"]
 
+    env:
+      # 1.26.1: Tesseract مثبَّت على Linux أدناه، فتخطّي اختبارات OCR وتمويه
+      # الأسماء هناك يعني تثبيتًا مكسورًا — يُحوَّل إلى إخفاق (tests/conftest.py).
+      # على Windows لا يُثبَّت في CI فيبقى التخطي مسموحًا.
+      VTAD_REQUIRE_TESSERACT: ${{ matrix.os == 'ubuntu-latest' && '1' || '0' }}
+
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -63,7 +69,27 @@ jobs:
         run: python tools/make_test_corpus.py
 
       - name: حزمة الاختبارات
+        if: ${{ !(matrix.os == 'ubuntu-latest' && matrix.python == '3.12') }}
         run: python -m pytest tests/ -q
+
+      - name: حزمة الاختبارات مع قياس التغطية
+        # 1.26.1: مرة واحدة تكفي للرقم، والحد الأدنى يُرفع كلما ارتفعت
+        # التغطية — لا يُخفَّض. يُقاس على Linux فاختبارات Windows خارجه:
+        # أول قياس هنا 77.88% (مقابل 84% على Windows)، فالحدّ 77.
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        run: >
+          python -m pytest tests/ -q
+          --cov --cov-report=term:skip-covered --cov-report=xml
+          --cov-fail-under=77
+
+      - name: حفظ تقرير التغطية
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coverage-report
+          path: coverage.xml
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: بوابات القبول الكاملة
         # الأبطأ، ويكفي مرة واحدة لكل دفعة
@@ -89,6 +115,26 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install ruff
       - run: ruff check .
+
+  # 1.26.1: mypy كان مهيّأً في pyproject ولا يشغّله شيء. 329 خطأً قائمًا
+  # تُجمَّد لكل ملف في tools/typecheck_baseline.json، ويفشل الفحص على أي
+  # خطأ جديد. التثبيت من ملف القفل وحده (إصدارات المثبِّت نفسها بتجزئاتها):
+  # تلميحات numpy وغيرها تتبدّل بين الإصدارات فتتبدّل الأعداد بلا أي
+  # تغيير في شيفرتنا — وهذا ما أسقط أول تشغيل على requirements.txt المفتوح.
+  typecheck:
+    name: فحص الأنواع
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: الاعتماديات من ملف القفل
+        run: |
+          python -m pip install --require-hashes -r requirements.lock.txt
+          python -m pip install mypy==2.4.1
+      - run: python tools/typecheck.py
 
   # 1.22.4: الخادم يدير الترخيص ورصيد «المُدار» وكان بلا أي اختبار يشغّله.
   # ``node:test`` وحده — لا تبعيات ولا تثبيت.

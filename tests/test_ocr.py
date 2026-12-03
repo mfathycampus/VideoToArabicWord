@@ -14,10 +14,6 @@ import pytest
 from video import ocr
 
 
-def _has_tesseract() -> bool:
-    return shutil.which("tesseract") is not None
-
-
 def _make_text_image(tmp_path, text: str):
     """صورة بسيطة بنص إنجليزي واضح — تكفي لإثبات أن الاستدعاء الفعلي
     لـ Tesseract يعمل، بمعزل عن دقة OCR على العربية (غير مقيسة هنا)."""
@@ -73,16 +69,14 @@ def test_clean_drops_noise_lines():
     assert "\nx\n" not in f"\n{cleaned}\n"
 
 
-@pytest.mark.skipif(not _has_tesseract(), reason="Tesseract غير مثبَّت في هذه البيئة")
-def test_extract_text_reads_real_rendered_text(tmp_path):
+def test_extract_text_reads_real_rendered_text(tmp_path, tesseract):
     """اختبار فعلي على ثنائي Tesseract الحقيقي — لا محاكاة."""
     image = _make_text_image(tmp_path, "HELLO WORLD")
     text = ocr.extract_text(image)
     assert "HELLO" in text.upper()
 
 
-@pytest.mark.skipif(not _has_tesseract(), reason="Tesseract غير مثبَّت في هذه البيئة")
-def test_extract_text_on_blank_image_is_empty_or_whitespace_only(tmp_path):
+def test_extract_text_on_blank_image_is_empty_or_whitespace_only(tmp_path, tesseract):
     cv2 = pytest.importorskip("cv2")
     import numpy as np
 
@@ -92,15 +86,13 @@ def test_extract_text_on_blank_image_is_empty_or_whitespace_only(tmp_path):
     assert ocr.extract_text(path).strip() == ""
 
 
-@pytest.mark.skipif(not _has_tesseract(), reason="Tesseract غير مثبَّت في هذه البيئة")
-def test_extract_text_on_corrupt_image_does_not_raise(tmp_path):
+def test_extract_text_on_corrupt_image_does_not_raise(tmp_path, tesseract):
     corrupt = tmp_path / "corrupt.png"
     corrupt.write_bytes(b"this is not a real png file at all")
     assert ocr.extract_text(corrupt) == ""
 
 
-@pytest.mark.skipif(not _has_tesseract(), reason="Tesseract غير مثبَّت في هذه البيئة")
-def test_arabic_language_pack_does_not_error_on_english_image(tmp_path):
+def test_arabic_language_pack_does_not_error_on_english_image(tmp_path, tesseract):
     """يتأكد أن طلب ara+eng لا يفشل حتى لو كانت الصورة إنجليزية بحتة —
     هذا ما يضمن أن غياب حزمة اللغة العربية سيظهر كخطأ ffmpeg-مثل عبر
     الاستثناء لا كنص فارغ صامت مضلِّل."""

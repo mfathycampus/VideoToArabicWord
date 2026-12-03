@@ -121,7 +121,7 @@ def test_pipeline_tells_the_user_which_export_failed(tmp_path, monkeypatch):
     from core.pipeline_outputs import OutputsMixin
     from tests.test_exporters import _metadata, _plan
 
-    def fake_write(ctx, formats, failures=None):
+    def fake_write(ctx, formats, failures=None, **_kwargs):
         failures.append("pptx")
         return []
 

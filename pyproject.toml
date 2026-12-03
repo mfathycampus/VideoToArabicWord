@@ -89,3 +89,23 @@ ignore_missing_imports = true       # cv2 و faster_whisper بلا تلميحا�
 warn_unused_ignores = true
 warn_redundant_casts = true
 exclude = "(bin|models|testdata|build|dist)/"
+
+# 1.26.1: تلميحات PyQt6 هدفٌ متحرّك ومعطوب: 6.12 فيها صياغة يرفضها mypy
+# (‏'/' بعد '*') فيتوقّف كلّيًّا، وما قبلها يُبلغ ``pyqtSignal`` بلا
+# "arguments" — أخطاء في التلميحات لا في شيفرتنا. تُعامَل Any، فيقيس
+# الخط الأساسي شيفرة المشروع وحدها ولا يتبدّل بترقية Qt.
+[[tool.mypy.overrides]]
+module = ["PyQt6", "PyQt6.*"]
+follow_imports = "skip"
+follow_imports_for_stubs = true
+
+# ---------------------------------------------------------------------
+# التغطية: مصدر التطبيق وحده — الاختبارات والأدوات والخادم خارج القياس.
+[tool.coverage.run]
+source = ["ai", "audio", "config", "core", "document", "licensing",
+          "matching", "recording", "screenguide", "ui", "utils", "video"]
+omit = ["*/__main__.py"]
+
+[tool.coverage.report]
+skip_empty = true
+show_missing = false

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from config.schemas import (
     DocumentPlan,
@@ -291,6 +291,7 @@ class OutputsMixin:
         if not formats:
             return []
         failures: List[str] = []
+        unavailable: Dict[str, str] = {}
         try:
             from document.exporters import ExportContext, write_exports
 
@@ -310,13 +311,17 @@ class OutputsMixin:
                             self.config.document, "scorm_mastery", 70),
                     },
                 ),
-                formats, failures=failures)
+                formats, failures=failures, unavailable=unavailable)
         except Exception as exc:
             logger.warning(f"تعذّرت الصيغ الإضافية: {exc}")
             self._note_output_failure(
                 f"output: تعذّرت الصيغ الإضافية ({'، '.join(formats)}) — المستند "
                 "كُتب كاملًا؛ التفاصيل في السجلّ")
             return []
+        for name, reason in unavailable.items():
+            # اعتمادٌ غائب لا عطل: السبب وأمر التثبيت يصلان كما هما
+            self._note_output_failure(
+                f"output: لم تُخرَج صيغة {name.upper()} — {reason}")
         if failures:
             self._note_output_failure(
                 f"output: تعذّر إخراج: {'، '.join(f.upper() for f in failures)} — "

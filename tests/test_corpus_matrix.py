@@ -5,6 +5,9 @@
 **برسالة عربية واضحة**، لا أن تنهار بـ traceback.
 """
 import json
+import os
+import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -75,42 +78,126 @@ def must_fail(manifest):
 
 
 # ----------------------------------------------------------------------
-@pytest.fixture(scope="module")
-def processed(request, tmp_path_factory):
-    """يشغّل الـ pipeline على كل ملفات المصفوفة مرة واحدة."""
-    manifest = json.loads(
-        (Path(__file__).resolve().parents[1] / "testdata" / "corpus"
-         / "manifest.json").read_text(encoding="utf-8"))
-    corpus = Path(__file__).resolve().parents[1] / "testdata" / "corpus"
-    out = tmp_path_factory.mktemp("matrix")
-    results = {}
-    for entry in processable(manifest):
-        video = corpus / entry["file"]
-        if not video.exists():
-            continue
-        pipeline = build_pipeline(out / entry["file"].replace(".", "_"))
+# المعالجة كسولة ولكل ملف على حدة (1.26.1): كانت fixture واحدة على مستوى
+# الوحدة تعالج المصفوفة كلها قبل أول اختبار، فتعليق ملف واحد أو انهياره
+# يُسقط كل الاختبارات دفعة واحدة، و``-k h264_mp4`` يعالج كل الملفات رغم
+# ذلك. الآن يُعالَج الملف عند أول طلب له فقط، وتُخزَّن نتيجته للجلسة،
+# ولكل ملف مهلة: الملف المعلَّق يفشل وحده برسالة واضحة.
+CORPUS = Path(__file__).resolve().parents[1] / "testdata" / "corpus"
+MATRIX_TIMEOUT = float(os.environ.get("VTAD_MATRIX_TIMEOUT", "900"))
+
+
+def _load_manifest() -> list[dict]:
+    path = CORPUS / "manifest.json"
+    if not path.exists():
+        return []
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+MANIFEST = _load_manifest()
+# أسماء الملفات تُعرَف وقت الجمع: كل ثابت يصير اختبارًا مستقلًا لكل ملف.
+# بلا مصفوفة مولَّدة تكون القائمة فارغة فيُتخطّى الاختبار بدل أن ينهار.
+PROCESSABLE = [e["file"] for e in processable(MANIFEST)]
+
+
+def _process_one(entry: dict, out: Path) -> dict:
+    video = CORPUS / entry["file"]
+    pipeline = build_pipeline(out / entry["file"].replace(".", "_"))
+    outcome: dict = {}
+
+    def work():
         try:
-            docx = pipeline.run(video,
-                                allow_audio_only=entry["category"] == "audio")
-            results[entry["file"]] = {"ok": True, "docx": docx,
-                                      "entry": entry, "error": None,
-                                      "job_dir": pipeline.job_dir_for(video)}
-        except Exception as exc:
-            results[entry["file"]] = {"ok": False, "docx": None,
-                                      "entry": entry,
-                                      "error": f"{type(exc).__name__}: {exc}",
-                                      "job_dir": None}
-    return results
+            outcome["docx"] = pipeline.run(
+                video, allow_audio_only=entry["category"] == "audio")
+        except BaseException as exc:  # noqa: BLE001 — يُسجَّل لا يُبتلع
+            outcome["error"] = f"{type(exc).__name__}: {exc}"
+
+    # خيط daemon: إن علِق الملف لا يمنع الجلسة من الانتهاء
+    worker = threading.Thread(target=work, daemon=True,
+                              name=f"matrix:{entry['file']}")
+    started = time.monotonic()
+    worker.start()
+    worker.join(MATRIX_TIMEOUT)
+    base = {"entry": entry, "seconds": round(time.monotonic() - started, 2)}
+    if worker.is_alive():
+        return {**base, "ok": False, "docx": None, "job_dir": None,
+                "error": f"تجاوز المهلة ({MATRIX_TIMEOUT:.0f} ث) — "
+                         "المعالجة معلَّقة"}
+    if "error" in outcome:
+        return {**base, "ok": False, "docx": None, "job_dir": None,
+                "error": outcome["error"]}
+    return {**base, "ok": True, "docx": outcome["docx"], "error": None,
+            "job_dir": pipeline.job_dir_for(video)}
 
 
-def _ids(manifest_entries):
-    return [e["file"] for e in manifest_entries]
+class LazyMatrix:
+    """يعالج كل ملف عند أول طلب له فقط ويحفظ نتيجته للجلسة."""
+
+    def __init__(self, out: Path):
+        self._out = out
+        self._entries = {e["file"]: e for e in processable(MANIFEST)}
+        self._results: dict[str, dict] = {}
+
+    def get(self, name: str):
+        """نتيجة الملف، أو None إن لم يكن في المصفوفة أو على القرص."""
+        if name not in self._results:
+            entry = self._entries.get(name)
+            if entry is None or not (CORPUS / name).exists():
+                return None
+            self._results[name] = _process_one(entry, self._out)
+        return self._results[name]
+
+    def require(self, name: str) -> dict:
+        """نتيجة ملف حدّي **ناجحة** — أو تخطٍّ صريح إن لم تُولَّد المصفوفة.
+
+        المصفوفة الغائبة كلها بيئة ناقصة (تخطٍّ)؛ أما ملف مذكور في الـ
+        manifest ومفقود أو فاشل فهو فجوة حقيقية (إخفاق).
+        """
+        if not MANIFEST:
+            pytest.skip("المصفوفة غير مولَّدة: python tools/make_test_corpus.py")
+        result = self.get(name)
+        assert result is not None, f"{name} غير موجود في المصفوفة المولَّدة"
+        assert result["ok"], f"{name}: فشلت المعالجة: {result['error']}"
+        return result
+
+    def names(self) -> list[str]:
+        return list(self._entries)
+
+
+@pytest.fixture(scope="session")
+def matrix(tmp_path_factory):
+    return LazyMatrix(tmp_path_factory.mktemp("matrix"))
+
+
+@pytest.fixture
+def processed_ok(matrix, request):
+    """نتيجة ملف عولج بنجاح — وإلا يُتخطّى الثابت ويبقى الفشل في اختبار المعالجة.
+
+    فشل المعالجة يُبلَّغ مرة واحدة في ``test_video_produces_a_document``؛
+    تكراره في كل ثابت يغرق السبب الحقيقي بعشرات الإخفاقات المشتقة.
+    """
+    name = request.param
+    result = matrix.get(name)
+    if result is None:
+        pytest.skip(f"{name} غير موجود على القرص")
+    if not result["ok"]:
+        pytest.skip(f"{name} لم يُعالَج ({result['error'][:80]}) — "
+                    "راجع test_video_produces_a_document")
+    return name, result
+
+
+per_file = pytest.mark.parametrize("processed_ok", PROCESSABLE,
+                                   indirect=True, ids=PROCESSABLE)
 
 
 # ---- 1. كل ملف صالح يجب أن يُعالَج حتى النهاية ----
-def test_all_valid_videos_produce_a_document(processed):
-    failures = {k: v["error"] for k, v in processed.items() if not v["ok"]}
-    assert not failures, f"ملفات فشلت المعالجة: {failures}"
+@pytest.mark.parametrize("name", PROCESSABLE)
+def test_video_produces_a_document(matrix, name):
+    result = matrix.get(name)
+    if result is None:
+        pytest.skip(f"{name} غير موجود على القرص")
+    assert result["ok"], f"{name}: فشلت المعالجة: {result['error']}"
+    assert result["docx"].exists() and result["docx"].stat().st_size > 0
 
 
 @pytest.mark.parametrize("name", [
@@ -118,142 +205,138 @@ def test_all_valid_videos_produce_a_document(processed):
     "h264_ts.ts", "vp8_webm.webm", "av1_mkv.mkv", "mpeg4_avi.avi",
     "mjpeg_avi.avi", "msmpeg4_wmv.wmv",
 ])
-def test_codec_container_produces_valid_docx(processed, name):
-    result = processed.get(name)
-    if result is None:
-        pytest.skip(f"{name} غير موجود في المصفوفة")
-    assert result["ok"], result["error"]
-    assert result["docx"].exists() and result["docx"].stat().st_size > 0
+def test_expected_codec_is_in_matrix(name):
+    """التغطية لا تنكمش بصمت: الترميزات المتوقَّعة تُعالَج أعلاه إن وُلِّدت."""
+    if not MANIFEST:
+        pytest.skip("المصفوفة غير مولَّدة: python tools/make_test_corpus.py")
+    if name not in PROCESSABLE:
+        # بعض الترميزات (av1) تعتمد على بناء ffmpeg المحلي
+        pytest.skip(f"{name} لم يُولَّد بهذا الـ ffmpeg")
 
 
 # ---- 2. صحة أرشيف DOCX لكل ملف ----
-def test_every_docx_is_a_valid_archive(processed):
-    for name, result in processed.items():
-        if not result["ok"]:
-            continue
-        with zipfile.ZipFile(result["docx"]) as archive:
-            assert archive.testzip() is None, f"{name}: أرشيف تالف"
-            names = archive.namelist()
-            for required in ("[Content_Types].xml", "word/document.xml",
-                             "word/_rels/document.xml.rels"):
-                assert required in names, f"{name}: جزء مفقود {required}"
-            for part in names:
-                if part.endswith(".xml"):
-                    etree.fromstring(archive.read(part))
+@per_file
+def test_docx_is_a_valid_archive(processed_ok):
+    name, result = processed_ok
+    with zipfile.ZipFile(result["docx"]) as archive:
+        assert archive.testzip() is None, f"{name}: أرشيف تالف"
+        names = archive.namelist()
+        for required in ("[Content_Types].xml", "word/document.xml",
+                         "word/_rels/document.xml.rels"):
+            assert required in names, f"{name}: جزء مفقود {required}"
+        for part in names:
+            if part.endswith(".xml"):
+                etree.fromstring(archive.read(part))
 
 
 # ---- 3. سلامة النص: لا ضياع ولا تكرار ----
-def test_no_text_lost_or_duplicated_anywhere(processed):
-    for name, result in processed.items():
-        if not result["ok"]:
-            continue
-        plan = json.loads(
-            (result["job_dir"] / "plan.json").read_text(encoding="utf-8"))
-        assert plan["total_segments_in"] == plan["total_segments_out"], \
-            f"{name}: ضياع/تكرار نص"
-        assert plan["total_figures_in"] == plan["total_figures_out"], \
-            f"{name}: ضياع/تكرار صور"
-        # الفيديو بلا صوت لا يحمل نصًا أصلًا — الثابت هنا هو الصفر
-        if not result["entry"].get("expect_audio", True):
-            assert plan["total_segments_in"] == 0
-            continue
+@per_file
+def test_no_text_lost_or_duplicated(processed_ok):
+    name, result = processed_ok
+    plan = json.loads(
+        (result["job_dir"] / "plan.json").read_text(encoding="utf-8"))
+    assert plan["total_segments_in"] == plan["total_segments_out"], \
+        f"{name}: ضياع/تكرار نص"
+    assert plan["total_figures_in"] == plan["total_figures_out"], \
+        f"{name}: ضياع/تكرار صور"
+    # الفيديو بلا صوت لا يحمل نصًا أصلًا — الثابت هنا هو الصفر
+    if not result["entry"].get("expect_audio", True):
+        assert plan["total_segments_in"] == 0
+        return
 
-        doc = Document(str(result["docx"]))
-        body = "\n".join(p.text for p in doc.paragraphs)
-        for expected in ["مقدمة قبل أول شريحة", "جملة تعبر حد شريحتين",
-                         "شرح الشريحة الثالثة"]:
-            assert body.count(expected) == 1, \
-                f"{name}: '{expected}' ظهر {body.count(expected)} مرة"
-        # الصور مضمّنة فعليًا
-        assert plan["total_figures_out"] >= 0
+    doc = Document(str(result["docx"]))
+    body = "\n".join(p.text for p in doc.paragraphs)
+    for expected in ["مقدمة قبل أول شريحة", "جملة تعبر حد شريحتين",
+                     "شرح الشريحة الثالثة"]:
+        assert body.count(expected) == 1, \
+            f"{name}: '{expected}' ظهر {body.count(expected)} مرة"
 
 
 # ---- 4. صحة العرض العربي في كل مستند ----
-def test_every_arabic_run_has_complex_script_properties(processed):
-    for name, result in processed.items():
-        if not result["ok"]:
+@per_file
+def test_arabic_runs_have_complex_script_properties(processed_ok):
+    name, result = processed_ok
+    with zipfile.ZipFile(result["docx"]) as archive:
+        root = etree.fromstring(archive.read("word/document.xml"))
+    checked = 0
+    for run in root.iter(f"{W}r"):
+        text = "".join(t.text or "" for t in run.iter(f"{W}t"))
+        if not any("؀" <= ch <= "ۿ" for ch in text):
             continue
-        with zipfile.ZipFile(result["docx"]) as archive:
-            root = etree.fromstring(archive.read("word/document.xml"))
-        checked = 0
-        for run in root.iter(f"{W}r"):
-            text = "".join(t.text or "" for t in run.iter(f"{W}t"))
-            if not any("؀" <= ch <= "ۿ" for ch in text):
-                continue
-            checked += 1
-            rPr = run.find("w:rPr", NS)
-            assert rPr is not None, f"{name}: run عربي بلا rPr"
-            rFonts = rPr.find("w:rFonts", NS)
-            assert rFonts is not None and rFonts.get(f"{W}cs"), \
-                f"{name}: w:cs مفقود في '{text[:25]}'"
-            assert rPr.find("w:szCs", NS) is not None, f"{name}: w:szCs مفقود"
-            assert rPr.find("w:rtl", NS) is not None, f"{name}: w:rtl مفقود"
-        assert checked > 0, f"{name}: لا نص عربي في المستند"
+        checked += 1
+        rPr = run.find("w:rPr", NS)
+        assert rPr is not None, f"{name}: run عربي بلا rPr"
+        rFonts = rPr.find("w:rFonts", NS)
+        assert rFonts is not None and rFonts.get(f"{W}cs"), \
+            f"{name}: w:cs مفقود في '{text[:25]}'"
+        assert rPr.find("w:szCs", NS) is not None, f"{name}: w:szCs مفقود"
+        assert rPr.find("w:rtl", NS) is not None, f"{name}: w:rtl مفقود"
+    assert checked > 0, f"{name}: لا نص عربي في المستند"
 
 
-def test_bidi_precedes_jc_in_every_document(processed):
-    for name, result in processed.items():
-        if not result["ok"]:
-            continue
-        with zipfile.ZipFile(result["docx"]) as archive:
-            root = etree.fromstring(archive.read("word/document.xml"))
-        for pPr in root.iter(f"{W}pPr"):
-            tags = [c.tag.replace(W, "") for c in pPr]
-            if "bidi" in tags and "jc" in tags:
-                assert tags.index("bidi") < tags.index("jc"), \
-                    f"{name}: ترتيب مخالف للمخطط {tags}"
+@per_file
+def test_bidi_precedes_jc(processed_ok):
+    name, result = processed_ok
+    with zipfile.ZipFile(result["docx"]) as archive:
+        root = etree.fromstring(archive.read("word/document.xml"))
+    for pPr in root.iter(f"{W}pPr"):
+        tags = [c.tag.replace(W, "") for c in pPr]
+        if "bidi" in tags and "jc" in tags:
+            assert tags.index("bidi") < tags.index("jc"), \
+                f"{name}: ترتيب مخالف للمخطط {tags}"
 
 
 # ---- 5. عقود البيانات مكتوبة وصالحة ----
-def test_all_data_contracts_are_persisted(processed):
-    for name, result in processed.items():
-        if not result["ok"]:
-            continue
-        job_dir = result["job_dir"]
-        artifacts = ["metadata.json", "transcription.json", "plan.json",
-                     "job_state.json"]
-        if not is_audio(result):
-            # النواتج البصرية تخصّ الفيديو وحده
-            artifacts += ["scenes.json", "keyframes.json"]
-        for artifact in artifacts:
-            path = job_dir / artifact
-            assert path.exists(), f"{name}: عقد مفقود {artifact}"
-            json.loads(path.read_text(encoding="utf-8"))
-        if is_audio(result):
-            assert not (job_dir / "scenes.json").exists(), \
-                f"{name}: مصدر صوتي لا يجب أن ينتج مشاهد"
-            assert not (job_dir / "keyframes.json").exists(), \
-                f"{name}: مصدر صوتي لا يجب أن ينتج صورًا"
-        state = json.loads((job_dir / "job_state.json").read_text(encoding="utf-8"))
-        assert state["status"] == "completed", f"{name}: الحالة {state['status']}"
-        assert state["progress"] == 100.0
+@per_file
+def test_data_contracts_are_persisted(processed_ok):
+    name, result = processed_ok
+    job_dir = result["job_dir"]
+    artifacts = ["metadata.json", "transcription.json", "plan.json",
+                 "job_state.json"]
+    if not is_audio(result):
+        # النواتج البصرية تخصّ الفيديو وحده
+        artifacts += ["scenes.json", "keyframes.json"]
+    for artifact in artifacts:
+        path = job_dir / artifact
+        assert path.exists(), f"{name}: عقد مفقود {artifact}"
+        json.loads(path.read_text(encoding="utf-8"))
+    if is_audio(result):
+        assert not (job_dir / "scenes.json").exists(), \
+            f"{name}: مصدر صوتي لا يجب أن ينتج مشاهد"
+        assert not (job_dir / "keyframes.json").exists(), \
+            f"{name}: مصدر صوتي لا يجب أن ينتج صورًا"
+    state = json.loads((job_dir / "job_state.json").read_text(encoding="utf-8"))
+    assert state["status"] == "completed", f"{name}: الحالة {state['status']}"
+    assert state["progress"] == 100.0
 
 
 # ---- 6. مدى change_score ضمن العقد ----
-def test_change_scores_within_contract_range(processed):
-    for name, result in processed.items():
-        if not result["ok"] or is_audio(result):
-            continue
-        scenes = json.loads(
-            (result["job_dir"] / "scenes.json").read_text(encoding="utf-8"))
-        for scene in scenes["scenes"]:
-            assert 0.0 <= scene["change_score"] <= 1.0, \
-                f"{name}: change_score={scene['change_score']} خارج [0,1]"
-            assert scene["end"] >= scene["start"], f"{name}: مشهد بمدى سالب"
+@per_file
+def test_change_scores_within_contract_range(processed_ok):
+    name, result = processed_ok
+    if is_audio(result):
+        pytest.skip("مصدر صوتي بلا مشاهد")
+    scenes = json.loads(
+        (result["job_dir"] / "scenes.json").read_text(encoding="utf-8"))
+    for scene in scenes["scenes"]:
+        assert 0.0 <= scene["change_score"] <= 1.0, \
+            f"{name}: change_score={scene['change_score']} خارج [0,1]"
+        assert scene["end"] >= scene["start"], f"{name}: مشهد بمدى سالب"
 
 
 # ---- 7. أسماء ملفات صالحة على Windows ----
-def test_keyframe_filenames_are_windows_safe(processed):
+@per_file
+def test_keyframe_filenames_are_windows_safe(processed_ok):
+    name, result = processed_ok
+    if is_audio(result):
+        pytest.skip("مصدر صوتي بلا لقطات")
     forbidden = set('<>:"/\\|?*')
-    for name, result in processed.items():
-        if not result["ok"] or is_audio(result):
-            continue
-        keyframes = json.loads(
-            (result["job_dir"] / "keyframes.json").read_text(encoding="utf-8"))
-        for kf in keyframes["keyframes"]:
-            assert not (forbidden & set(kf["filename"])), \
-                f"{name}: اسم غير صالح {kf['filename']}"
-            assert (result["job_dir"] / "keyframes" / kf["filename"]).exists()
+    keyframes = json.loads(
+        (result["job_dir"] / "keyframes.json").read_text(encoding="utf-8"))
+    for kf in keyframes["keyframes"]:
+        assert not (forbidden & set(kf["filename"])), \
+            f"{name}: اسم غير صالح {kf['filename']}"
+        assert (result["job_dir"] / "keyframes" / kf["filename"]).exists()
 
 
 # ---- 8. الحالات التي يجب أن تفشل بأمان ----
@@ -272,9 +355,8 @@ def test_invalid_files_fail_with_clear_arabic_message(tmp_path, corpus_dir, name
 
 
 # ---- 9. توقعات خاصة بحالات حدّية ----
-def test_no_audio_yields_image_only_document(processed):
-    result = processed.get("no_audio.mp4")
-    assert result and result["ok"]
+def test_no_audio_yields_image_only_document(matrix):
+    result = matrix.require("no_audio.mp4")
     transcript = json.loads(
         (result["job_dir"] / "transcription.json").read_text(encoding="utf-8"))
     assert transcript["engine"]["reason"] == "no_audio_stream"
@@ -284,18 +366,16 @@ def test_no_audio_yields_image_only_document(processed):
     assert len(keyframes["keyframes"]) >= 1, "يجب إنتاج صور رغم غياب الصوت"
 
 
-def test_static_video_produces_single_scene(processed):
-    result = processed.get("static_single_slide.mp4")
-    assert result and result["ok"]
+def test_static_video_produces_single_scene(matrix):
+    result = matrix.require("static_single_slide.mp4")
     scenes = json.loads(
         (result["job_dir"] / "scenes.json").read_text(encoding="utf-8"))
     assert len(scenes["scenes"]) == 1, \
         f"شريحة ثابتة يجب ألا تنتج قطعات، وُجد {len(scenes['scenes'])}"
 
 
-def test_rotation_is_detected_and_dimensions_flip(processed):
-    result = processed.get("rotated_90.mp4")
-    assert result and result["ok"]
+def test_rotation_is_detected_and_dimensions_flip(matrix):
+    result = matrix.require("rotated_90.mp4")
     metadata = json.loads(
         (result["job_dir"] / "metadata.json").read_text(encoding="utf-8"))
     assert metadata["rotation"] in (90, 270), "لم تُكتشف بيانات الدوران"
@@ -303,9 +383,8 @@ def test_rotation_is_detected_and_dimensions_flip(processed):
         "الأبعاد المعروضة يجب أن تنقلب عند الدوران 90/270"
 
 
-def test_vfr_uses_probe_fps_not_opencv(processed):
-    result = processed.get("vfr.mp4")
-    assert result and result["ok"]
+def test_vfr_uses_probe_fps_not_opencv(matrix):
+    result = matrix.require("vfr.mp4")
     metadata = json.loads(
         (result["job_dir"] / "metadata.json").read_text(encoding="utf-8"))
     assert metadata["fps"] > 0
@@ -314,22 +393,23 @@ def test_vfr_uses_probe_fps_not_opencv(processed):
     assert len(scenes["scenes"]) >= 1
 
 
-def test_tiny_video_still_produces_document(processed):
-    result = processed.get("tiny_2s.mp4")
-    assert result and result["ok"]
+def test_tiny_video_still_produces_document(matrix):
+    result = matrix.require("tiny_2s.mp4")
     assert result["docx"].exists()
 
 
-def test_arabic_filename_is_handled(processed):
-    matching = [k for k in processed if "محاضرة" in k]
+def test_arabic_filename_is_handled(matrix):
+    if not MANIFEST:
+        pytest.skip("المصفوفة غير مولَّدة: python tools/make_test_corpus.py")
+    matching = [k for k in matrix.names() if "محاضرة" in k]
     assert matching, "ملف الاسم العربي غير موجود في المصفوفة"
-    assert processed[matching[0]]["ok"], processed[matching[0]]["error"]
+    matrix.require(matching[0])
 
 
 # ---- 10. المصدر الصوتي الخالص ----
-def test_audio_only_source_produces_a_text_document(processed):
+def test_audio_only_source_produces_a_text_document(matrix):
     """‏mp3/m4a يمرّ بالمسار كاملًا وينتج مستندًا منسّقًا بلا لقطات."""
-    result = processed.get("audio_only.m4a")
+    result = matrix.get("audio_only.m4a")
     if not result:
         pytest.skip("لا يوجد ملف صوتي في المصفوفة")
     assert result["ok"], f"فشل المصدر الصوتي: {result['error']}"

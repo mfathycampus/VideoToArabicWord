@@ -3,6 +3,7 @@ license_private.key
 
 # بيئات وذاكرة مؤقتة
 .venv/
+.venv-lock/
 venv/
 __pycache__/
 *.py[cod]
@@ -70,3 +71,8 @@ license_private.key
 
 # ذاكرة Wrangler المحلية (بيانات حساب Cloudflare) — لا تُرفع (1.22.3).
 server/.wrangler/
+
+# قياس التغطية (pytest-cov)
+.coverage
+.coverage.*
+coverage.xml

@@ -64,6 +64,35 @@ def register(name: str, exporter: Exporter) -> None:
     _REGISTRY[name.lower()] = exporter
 
 
+def unavailable_reason(name: str) -> str:
+    """لماذا لا تُخرَج هذه الصيغة على هذا الجهاز — أو "" إن كانت متاحة.
+
+    1.26.1: صيغتان تعتمدان على ما هو خارج البرنامج (‏PDF على Word أو
+    LibreOffice، والشرائح على python-pptx). غيابه كان يُرجع ``None`` بصمت:
+    المعلّم اختار الصيغة فلم يجد ملفها ولا سببًا خارج السجلّ التقني. هذا
+    الفحص مصدرٌ واحد تسأله الواجهة عند العرض والمعالجةُ عند الإخراج.
+
+    كل مُصيِّر يعلن شرطه بنفسه (خاصية ``unavailable_reason`` على دالّته)،
+    فمُصيِّرٌ يُسجَّل لاحقًا بلا اعتماد خارجي لا يُتخطّى بالاسم. الفحص رخيص
+    عمدًا (مسارات وسجلّ ويندوز) لأنه يُستدعى عند بناء النافذة.
+    """
+    _load_builtins()
+    return _exporter_unavailable(
+        _REGISTRY.get((name or "").strip().lower().lstrip(".")))
+
+
+def _exporter_unavailable(exporter: Optional[Exporter]) -> str:
+    check = getattr(exporter, "unavailable_reason", None)
+    if check is None:
+        return ""
+    try:
+        return check() or ""
+    except Exception as exc:
+        # فحصٌ معطوب لا يمنع المحاولة: المُصيِّر نفسه معزول أصلًا
+        logger.debug(f"تعذّر فحص توفّر الصيغة: {exc}")
+        return ""
+
+
 def available_formats() -> List[str]:
     _load_builtins()
     return sorted(_REGISTRY)
@@ -95,12 +124,15 @@ def _load_builtins() -> None:
 
 def write_exports(ctx: ExportContext,
                   formats: List[str],
-                  failures: Optional[List[str]] = None) -> List[Path]:
+                  failures: Optional[List[str]] = None,
+                  unavailable: Optional[Dict[str, str]] = None) -> List[Path]:
     """يشغّل المُصيِّرات المطلوبة ويعيد مسارات ما كُتب فعلًا.
 
     كل مُصيِّر معزول: استثناؤه يُسجَّل ولا يتسرّب. الترتيب محفوظ كما
     طلبه المستخدم، والتكرار يُسقَط. ``failures`` (اختياري) يُجمَع فيه اسم
     كل صيغة تعذّرت، فيُقال للمستخدم بدل أن يبقى في السجلّ التقني وحده.
+    ``unavailable`` (اختياري) يُجمَع فيه ‏``{الصيغة: السبب}`` لكل صيغة
+    يغيب اعتمادها الخارجي — تُتخطّى ولا تُعدّ عطلًا، لكن سببها يصل.
     """
     _load_builtins()
     written: List[Path] = []
@@ -113,6 +145,12 @@ def write_exports(ctx: ExportContext,
         exporter = _REGISTRY.get(name)
         if exporter is None:
             logger.warning(f"صيغة إخراج غير معروفة، تُخطّت: {name}")
+            continue
+        reason = _exporter_unavailable(exporter)
+        if reason:
+            logger.info(f"صيغة «{name}» غير متاحة على هذا الجهاز: {reason}")
+            if unavailable is not None:
+                unavailable[name] = reason
             continue
         try:
             path = exporter(ctx)
