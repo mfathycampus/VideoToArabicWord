@@ -1,4 +1,4 @@
--r requirements.txt
+-r requirements-export.txt
 pytest>=7.4.0
 # CI يشغّل ``ruff check .`` على كل طلب دمج — ثبّته محليًّا ليظهر الخطأ قبله.
 ruff>=0.6

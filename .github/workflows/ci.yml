@@ -77,12 +77,14 @@ jobs:
         # 1.26.1: مرة واحدة تكفي للرقم، والحد الأدنى يُرفع كلما ارتفعت
         # التغطية — لا يُخفَّض. يُقاس على Linux فاختبارات Windows خارجه:
         # أول قياس هنا 77.88% (مقابل 84% على Windows)، فالحدّ 77.
+        # 6 ديسمبر: 80.8% — اختبارات الشرائح كانت تُتخطّى هنا (python-pptx
+        # لم تكن في requirements-dev)، واختبارات للعمّال ولوحة المهام. الحدّ 80.
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         run: >
           python -m pytest tests/ -q
           --cov --cov-report=term:skip-covered --cov-report=xml
           --junitxml=pytest-results.xml
-          --cov-fail-under=77
+          --cov-fail-under=80
 
       - name: حفظ تقرير التغطية
         if: always() && matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
