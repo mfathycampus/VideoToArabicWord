@@ -22,6 +22,10 @@ def window(app, tmp_path):
     from ui.main_window import MainWindow
     config = AppConfig()
     config.application.output_dir = tmp_path / "out"
+    # التسجيلات تُعدّ في الإحصاءات، ومجلدها الافتراضي في المنزل الحقيقي
+    # (``~/Videos/Maeen Recordings``). بلا هذا يفشل اختبار الحالة الفارغة على
+    # كل جهاز سجّل فيه المستخدم بمعين — ويمرّ في CI حيث المجلد غير موجود.
+    config.recording.output_dir = tmp_path / "recordings"
     win = MainWindow(config, tmp_path / "config.json")
     win.dashboard.wait()
     app.processEvents()
