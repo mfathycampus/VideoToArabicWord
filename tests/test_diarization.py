@@ -449,3 +449,80 @@ def test_real_engine_on_four_speakers():
     assert len(set(ids)) == 4
     assert ids[0] == ids[4] == ids[9] and ids[1] == ids[2]
     assert ids[3] == ids[8] and ids[5] == ids[6] == ids[7]
+
+
+# ── الواجهة: إذن تنزيل النموذج ────────────────────────────────────────
+@pytest.fixture
+def started(tmp_path, monkeypatch):
+    """يشغّل ``start()`` في النافذة حتى إنشاء العامل، ويعيد ما مُرِّر إليه."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtWidgets import QApplication, QMessageBox
+
+    from config.settings import AppConfig
+    from ui import main_window
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("VIDEO_AI_DOC_DIARIZATION", str(tmp_path / "models"))
+    monkeypatch.setattr(dz, "engine_installed", lambda: True)
+    asked: list = []
+    answer = {"value": QMessageBox.StandardButton.Yes}
+
+    def question(parent, title, text, *a, **k):
+        asked.append(title)
+        return answer["value"]
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    created: list = []
+
+    class Stop(Exception):
+        pass
+
+    def fake_worker(pipeline, video, token, allow_download, **kw):
+        created.append(allow_download)
+        raise Stop
+
+    monkeypatch.setattr(main_window, "PipelineWorker", fake_worker)
+    monkeypatch.setattr(main_window, "VideoToDocPipeline", lambda *a, **k: object())
+
+    def run(enabled=True):
+        config = AppConfig()
+        config.application.output_dir = tmp_path / "out"
+        config.recording.output_dir = tmp_path / "rec"
+        config.speakers.enabled = enabled
+        win = main_window.MainWindow(config, tmp_path / "config.json")
+        win.dashboard.wait()
+        app.processEvents()
+        win.video_path = tmp_path / "lecture.mp4"
+        monkeypatch.setattr(win, "_license_allows_processing", lambda: True)
+        monkeypatch.setattr(win, "ensure_managed_consent", lambda: True)
+        monkeypatch.setattr(win.model_manager, "is_available", lambda *a: True)
+        win.rewrite_check.setChecked(False)
+        try:
+            win.start()
+        except Stop:
+            pass
+        finally:
+            win.dashboard.wait()
+            win.close()
+        return created[-1] if created else None
+
+    run.asked, run.answer = asked, answer
+    return run
+
+
+def test_start_asks_to_download_the_speaker_model(started):
+    assert started() is True
+    assert started.asked == ["تنزيل نموذج تمييز المتحدّثين"]
+
+
+def test_declining_the_download_still_processes(started):
+    from PyQt6.QtWidgets import QMessageBox
+
+    started.answer["value"] = QMessageBox.StandardButton.No
+    assert started() is False
+
+
+def test_no_question_when_speakers_are_off(started):
+    assert started(enabled=False) is False
+    assert started.asked == []

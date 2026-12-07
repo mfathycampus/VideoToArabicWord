@@ -1930,6 +1930,26 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 return
             allow_download = True
 
+        # 1.28.0: نموذج تمييز المتحدّثين (47MB) يُسأل عنه هنا كنموذج التفريغ.
+        # بلا هذا لا يُنزَّل أبدًا لمن نموذج تفريغه مثبّت (الإذن أعلاه وحده).
+        if self.config.speakers.enabled and not allow_download:
+            from audio import diarization
+            if diarization.engine_installed() and not diarization.models_present():
+                answer = QMessageBox.question(
+                    self, "تنزيل نموذج تمييز المتحدّثين",
+                    "تمييز المتحدّثين يحتاج نموذجًا صغيرًا غير مثبّت.\n\n"
+                    f"الحجم: ~{diarization.download_megabytes():.0f} ميغابايت\n"
+                    f"المسار: {diarization.models_dir()}\n\n"
+                    "يُنزَّل مرّة واحدة، ثم يعمل على جهازك بلا اتصال ولا يُرسل "
+                    "الصوت إلى أي جهة.\n\nهل تسمح بالتنزيل الآن؟",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes)
+                if answer == QMessageBox.StandardButton.Yes:
+                    allow_download = True
+                else:
+                    self.append_log("تمييز المتحدّثين: لم يُسمح بالتنزيل — "
+                                    "سيخرج المستند بلا أسماء.")
+
         self.config.whisper.model_size = model_name
         self.config.rewrite.enabled = self.rewrite_check.isChecked()
         self.config.rewrite.provider = self.provider_combo.currentData()

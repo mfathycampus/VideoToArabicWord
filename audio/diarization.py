@@ -157,8 +157,8 @@ def ensure_models(allow_download: bool, root: Optional[Path] = None,
     if not allow_download:
         size = sum(m.megabytes for m in missing)
         raise DiarizationUnavailable(
-            f"نموذج تمييز المتحدّثين غير مثبّت ({size:.0f}MB). فعّل «السماح "
-            "بتنزيل النموذج» مرّة، أو أوقف تمييز المتحدّثين.")
+            f"نموذج تمييز المتحدّثين غير مثبّت ({size:.0f}MB). ابدأ المعالجة من "
+            "النافذة الرئيسية وأجب «نعم» على سؤال التنزيل، أو أوقف تمييز المتحدّثين.")
     for model in missing:
         if progress:
             progress(f"تنزيل نموذج تمييز المتحدّثين ({model.megabytes:.0f}MB)…")
