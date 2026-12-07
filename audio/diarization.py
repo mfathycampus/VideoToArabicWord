@@ -264,8 +264,12 @@ def diarize(wav_path: Path, num_speakers: int = 0,
         out = Path(scratch) / "turns.json"
         command = diarize_command(wav_path, out, num_speakers, threshold)
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        # ما تطبعه العملية يُقرأ UTF-8: كونسول ويندوز cp1252 يُسقط أول رسالة
+        # عربية فتصل «UnicodeEncodeError» بدل السبب (رُصد في CI على ويندوز).
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
         process = subprocess.Popen(command, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, creationflags=flags)
+                                   stderr=subprocess.STDOUT, creationflags=flags,
+                                   env=env)
         deadline = time.monotonic() + timeout_seconds
         while process.poll() is None:
             if cancel_check is not None and cancel_check():
