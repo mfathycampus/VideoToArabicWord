@@ -104,9 +104,17 @@ def _split_long_segment(segment: AudioSegment
 def build_cues(transcript: TranscriptionResult
                ) -> List[Tuple[float, float, str]]:
     """يحوّل المقاطع إلى بطاقات ترجمة نظيفة ومرتّبة بلا تداخل."""
+    from audio.diarization import turn_starts
+
+    # 1.28.0: أول بطاقة في كل دور متحدّث تحمل اسمه — «طالب: …».
+    starts = turn_starts(transcript.segments)
     cues: List[Tuple[float, float, str]] = []
     for segment in transcript.segments:
-        cues.extend(_split_long_segment(segment))
+        pieces = _split_long_segment(segment)
+        if pieces and segment.id in starts:
+            first_start, first_end, first_text = pieces[0]
+            pieces[0] = (first_start, first_end, f"{segment.speaker}: {first_text}")
+        cues.extend(pieces)
 
     cleaned: List[Tuple[float, float, str]] = []
     for start, end, text in cues:

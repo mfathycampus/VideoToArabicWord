@@ -27,6 +27,9 @@ jobs:
       # الأسماء هناك يعني تثبيتًا مكسورًا — يُحوَّل إلى إخفاق (tests/conftest.py).
       # على Windows لا يُثبَّت في CI فيبقى التخطي مسموحًا.
       VTAD_REQUIRE_TESSERACT: ${{ matrix.os == 'ubuntu-latest' && '1' || '0' }}
+      # 1.28.0: نموذجا تمييز المتحدّثين يُنزَّلان أدناه على كل نظام، فاختبار
+      # المحرّك الحقيقي (tests/test_diarization.py) لا يُتخطّى صامتًا.
+      VTAD_REQUIRE_DIARIZATION: "1"
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -65,6 +68,10 @@ jobs:
 
       - name: فحص البيئة
         run: python tools/doctor.py
+
+      - name: نموذجا تمييز المتحدّثين والملف المرجعي
+        # 47MB من إصدارات sherpa-onnx بتجزئات SHA-256 ثابتة (audio/diarization).
+        run: python tools/setup_diarization.py --reference
 
       - name: توليد مصفوفة الفيديو
         run: python tools/make_test_corpus.py

@@ -32,17 +32,24 @@ def _paragraphs(transcript: TranscriptionResult
     start: Optional[float] = None
     previous_end: Optional[float] = None
 
+    from audio.diarization import turn_starts
+
+    # 1.28.0: دورٌ جديد يبدأ فقرة جديدة باسم متحدّثه — «طالب: …».
+    starts = turn_starts(transcript.segments)
     for segment in transcript.segments:
         text = (segment.text_clean or segment.text_raw).strip()
         if not text:
             continue
         gap = (segment.start - previous_end) if previous_end is not None else 0.0
         too_long = sum(len(part) for part in buffer) >= PARAGRAPH_CHARS
-        if buffer and (too_long or gap >= PARAGRAPH_GAP_SECONDS):
+        new_turn = segment.id in starts
+        if buffer and (too_long or gap >= PARAGRAPH_GAP_SECONDS or new_turn):
             paragraphs.append((start or 0.0, " ".join(buffer)))
             buffer, start = [], None
         if start is None:
             start = segment.start
+        if new_turn:
+            text = f"{segment.speaker}: {text}"
         buffer.append(text)
         previous_end = segment.end
 

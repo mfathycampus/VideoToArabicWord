@@ -227,6 +227,18 @@ def check_export_extras() -> List[CheckResult]:
         detail = "غير مثبَّتة — صيغة الشرائح ستبقى معطّلة"
         fix = f"{_pip_command()} install python-pptx"
     results.append(CheckResult("python-pptx (الشرائح)", True, detail, fix))
+
+    # وجودها وحده: تحميلها هنا يُدخل onnxruntime.dll الخاصّ بها في عملية
+    # الواجهة — وهو ما يمنعه تشغيلها في عملية منفصلة (``audio/diarization``).
+    from audio.diarization import engine_installed, models_present
+    if not engine_installed():
+        detail = "غير مثبَّتة — تمييز المتحدّثين سيبقى معطّلًا"
+        fix = f"{_pip_command()} install sherpa-onnx"
+    else:
+        detail = ("مثبَّتة، والنموذج موجود" if models_present()
+                  else "مثبَّتة، والنموذج (47MB) يُنزَّل عند أول استعمال")
+        fix = ""
+    results.append(CheckResult("sherpa-onnx (تمييز المتحدّثين)", True, detail, fix))
     return results
 
 
