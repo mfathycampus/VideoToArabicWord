@@ -45,3 +45,8 @@ PyYAML>=6.0
 # OS credential store; secret_store falls back safely when unavailable.
 keyring>=25.0,<26
 cryptography>=42.0
+
+# تمييز المتحدّثين (1.28.0، ``audio/diarization``): ONNX بلا PyTorch، ويعمل
+# في عملية منفصلة لأنه يشحن onnxruntime.dll خاصًّا به. الإصدار 2.x يفصل
+# المكتبات الأصلية في ``sherpa-onnx-core``.
+sherpa-onnx>=2.0,<3

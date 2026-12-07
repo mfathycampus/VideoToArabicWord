@@ -669,6 +669,23 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.transcript_only_check.stateChanged.connect(self._refresh_estimate)
         toggles.addWidget(self.transcript_only_check)
 
+        # 1.28.0: تمييز المتحدّثين — انظر ``audio/diarization``.
+        self.speakers_check = QCheckBox("تمييز المتحدّثين (معلّم/طالب)")
+        self.speakers_check.setToolTip(
+            "يسمّي كل دور كلام: الأطول كلامًا «المعلّم» والبقية «طالب».\n"
+            "يظهر الاسم في المستند والترجمات وملفّات التفريغ. يعمل على جهازك\n"
+            "بلا إرسال شيء، ويحتاج نموذجًا 47MB يُنزَّل مرّة بإذنك.")
+        self.speakers_check.setChecked(self.config.speakers.enabled)
+        self.speakers_check.stateChanged.connect(
+            lambda: setattr(self.config.speakers, "enabled",
+                            self.speakers_check.isChecked()))
+        from audio.diarization import engine_installed
+        if not engine_installed():
+            self.speakers_check.setEnabled(False)
+            self.speakers_check.setToolTip(
+                "مكتبة تمييز المتحدّثين (sherpa-onnx) غير مثبّتة في هذه النسخة.")
+        toggles.addWidget(self.speakers_check)
+
         self.ocr_check = QCheckBox("استخراج نص الشاشة من الصور (OCR)")
         self.ocr_check.setToolTip(
             "يقرأ النص الظاهر فعليًا على الشاشة (عناوين، جداول، تعريفات)\n"

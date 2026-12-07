@@ -151,6 +151,13 @@ def main() -> int:
         return _run_selftest()
     if "--download-model" in argv:
         return _download_model(argv)
+    if "--diarize-check" in argv:
+        from audio.diarization import engine_check
+        return engine_check()
+    if "--diarize" in argv:
+        # عملية منفصلة لتمييز المتحدّثين — انظر ``audio/diarization``.
+        from audio.diarization import cli
+        return cli(argv)
 
     # يُفحص أولًا: استيراد ناقص ينهار برسالة غامضة بدل رسالة مفهومة.
     diagnosis = diagnose()

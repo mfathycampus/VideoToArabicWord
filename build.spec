@@ -37,6 +37,12 @@ for name in ("ffmpeg.exe", "ffprobe.exe", "ffmpeg", "ffprobe"):
 
 # مكتبات ctranslate2 المشتركة لا يلتقطها المحلّل وحده
 binaries += collect_dynamic_libs("ctranslate2")
+# تمييز المتحدّثين: ``_sherpa_onnx.pyd`` يحمّل onnxruntime.dll الخاصّ به من
+# مجلّده ``sherpa_onnx/lib``، فيُشحن هناك. يفحصه ``--diarize-check`` في كل بناء.
+try:
+    binaries += collect_dynamic_libs("sherpa_onnx")
+except Exception:                       # noqa: BLE001 — غيابها لا يُسقط البناء
+    pass
 
 # --- الموارد --------------------------------------------------------------
 datas = []
@@ -109,6 +115,7 @@ hiddenimports = collect_submodules("faster_whisper") + collect_submodules("pptx"
     "cryptography.hazmat.bindings._rust",   # التحقّق من الترخيص
     "licensing.ed25519_pure",               # تحقّقٌ احتياطي بلا امتداد مُترجَم
     "ctranslate2",
+    "sherpa_onnx", "audio.diarization",     # تمييز المتحدّثين (عملية منفصلة)
     "tokenizers",
     "av",
 ]

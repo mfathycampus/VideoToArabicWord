@@ -81,6 +81,9 @@ class AudioSegment(BaseModel):
     text_raw: str
     text_clean: str
     words: List[WordTimestamp] = Field(default_factory=list)
+    #: اسم المتحدّث المعروض («المعلّم»، «طالب 1») — 1.28.0، ``audio/diarization``.
+    #: ``None`` حين لا يُفعَّل التمييز أو لم يُعثر إلا على صوت واحد.
+    speaker: Optional[str] = None
 
     @field_validator("end")
     @classmethod

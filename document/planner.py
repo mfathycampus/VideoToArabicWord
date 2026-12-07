@@ -235,6 +235,11 @@ class TimelinePlanner:
         title: str,
         subtitle: str = "",
     ) -> DocumentPlan:
+        from audio.diarization import turn_starts
+
+        #: 1.28.0: دور متحدّث جديد يبدأ فقرة جديدة — سؤال الطالب لا يذوب
+        #: في شرح المعلّم. فارغة بلا تمييز متحدّثين، فلا يتغيّر شيء.
+        self._turn_starts = turn_starts(transcript.segments)
         events = self._merge_timeline(transcript, keyframes)
         duration = max((e[0] for e in events), default=0.0)
         sections = self._split_into_sections(
@@ -340,6 +345,8 @@ class TimelinePlanner:
                     self._flush_paragraph(buffer, current.blocks)
                     self._flush_figures(pending_figures, current.blocks)
             else:
+                if buffer and payload.id in getattr(self, "_turn_starts", ()):
+                    self._flush_paragraph(buffer, current.blocks)
                 buffer.append(payload)
                 joined = sum(len(s.text_clean or s.text_raw) for s in buffer)
                 ends_sentence = _is_break_point(payload, gap_after)

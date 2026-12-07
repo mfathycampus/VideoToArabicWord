@@ -30,6 +30,7 @@ from core.exceptions import (
 from core.job_state import JobManager, Stage, atomic_write_text
 from core.pipeline_media import MediaStagesMixin
 from core.pipeline_outputs import OutputsMixin
+from core.pipeline_speakers import SpeakersMixin
 from document.planner import TimelinePlanner
 from document.word_generator import DocumentGenerator
 from utils.cancellation import CancellationToken
@@ -108,7 +109,7 @@ def _legacy_job_dir_matches(legacy_dir: Path, video_path: Path) -> bool:
     return stored.get("video_path") == str(video_path)
 
 
-class VideoToDocPipeline(MediaStagesMixin, OutputsMixin):
+class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
     """يقبل محرّكاته بالحقن (ADR-008) ليكون قابلًا للاختبار والاستبدال."""
 
     def __init__(
@@ -631,9 +632,15 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin):
         transcript = self._stage_transcription(
             job, video_path, metadata, temp_dir, cancel_token, emit,
             allow_model_download, clip)
+        # ---------- 3ب. تمييز المتحدّثين (اختياري، لا يُفشل المهمّة) ----------
+        transcript, speakers_fp = self._stage_speakers(
+            job, transcript, video_path, temp_dir, cancel_token, emit,
+            allow_model_download, clip)
+        cancel_token.raise_if_cancelled()
 
         # ---------- وضع «تفريغ فقط»: نقف هنا ----------
         if transcript_only:
+            self.last_notes = list(self._speaker_notes)
             emit(Stage.DOCUMENT, 0.5, "كتابة ملفات التفريغ…")
             outputs = self._write_transcript_files(
                 transcript, job_dir / video_path.stem,
@@ -691,7 +698,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin):
             Stage.MATCHING, video_path, clip,
             transcript_ref.processing_fingerprint if transcript_ref else None,
             keyframes_ref.processing_fingerprint if keyframes_ref else None,
-            expected)
+            expected,
+            # يُضاف حين يُفعَّل وحده: بصمات المهامّ المحفوظة لا تتغيّر بالترقية.
+            *([speakers_fp] if speakers_fp else []))
         reusable = (job.is_stage_complete(Stage.MATCHING)
                     and job.has_artifact("plan", plan_fp))
         if reusable:
@@ -713,7 +722,11 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin):
                 reusable = False
         if not reusable:
             job.begin_stage(Stage.MATCHING)
-            plan = self._build_plan(transcript, keyframes, video_path,
+            from audio.diarization import with_speaker_prefixes
+
+            # المستند يرى «طالب: …» عند بداية كل دور، فيعرف المخطّط والصياغة
+            # أن السطر سؤالٌ لا شرح. الترجمات تقرأ حقل ``speaker`` نفسه.
+            plan = self._build_plan(with_speaker_prefixes(transcript), keyframes, video_path,
                                     metadata, emit, images_dir=images_dir)
             from document.quality import assert_quality_gate, evaluate
             clip_start = clip.start_seconds or 0.0
@@ -728,7 +741,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin):
             # بحكم تصميمه، ففرض عتبة اليوم يُسقط كل مهمة عقابًا على عيب
             # لم يُصلَح. انظر ``document/quality.assert_quality_gate``.
             assert_quality_gate(quality)
-            notes = list(getattr(self, "_plan_notes", []) or [])
+            notes = (list(getattr(self, "_plan_notes", []) or [])
+                     + list(getattr(self, "_speaker_notes", []) or []))
             #: يقرؤها العامل بعد الانتهاء فتصل المستخدم — كانت تمرّ شريط حالةٍ
             #: عابرًا ثم يُستبدل بـ«اكتملت»، فيخرج مستندٌ خام بلا أيّ تفسير.
             self.last_notes = list(notes)

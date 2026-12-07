@@ -636,6 +636,24 @@ class ScreenGuideConfig(BaseModel):
     language: str = "ar"
 
 
+class SpeakersConfig(BaseModel):
+    """تمييز المتحدّثين (1.28.0) — انظر ``audio/diarization``.
+
+    قسمٌ مستقلّ لا حقلٌ في ``whisper`` عمدًا: إعداد التفريغ كلّه في بصمته،
+    فتفعيل التمييز هناك كان سيعيد تفريغ كل محاضرة محفوظة (85٪ من الزمن)
+    بلا سبب. هنا يُعاد التمييز وحده وما بعده.
+    """
+    enabled: bool = False
+    #: عدد المتحدّثين إن كان معروفًا؛ 0 = يُقدَّر من الصوت.
+    count: int = Field(default=0, ge=0, le=20)
+    #: عتبة جمع الأدوار في متحدّث واحد. أعلى = متحدّثون أكثر.
+    threshold: float = Field(default=0.5, gt=0.0, lt=1.0)
+    #: المتحدّث الأطول كلامًا.
+    main_label: str = "المعلّم"
+    #: البقية، مرقّمين إن كانوا أكثر من واحد.
+    other_label: str = "طالب"
+
+
 class AppConfig(BaseModel):
     """الإعداد الجذر — يُحمَّل من YAML ويُحقن في الـ Pipeline."""
     application: ApplicationConfig = Field(default_factory=ApplicationConfig)
@@ -647,6 +665,7 @@ class AppConfig(BaseModel):
     study: StudySettings = Field(default_factory=StudySettings)
     recording: RecordingConfig = Field(default_factory=RecordingConfig)
     screen_guide: ScreenGuideConfig = Field(default_factory=ScreenGuideConfig)
+    speakers: SpeakersConfig = Field(default_factory=SpeakersConfig)
 
     # آخر خطأ تحميل — تقرؤه الواجهة لتُعلم المستخدم بدل ابتلاعه
     load_error: str = ""

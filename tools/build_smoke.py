@@ -107,6 +107,22 @@ def run_selftest(root: Path) -> list[str]:
         return ["الحزمة لا تُقلع — الفحص الذاتي فشل:",
                 *(f"    {line}" for line in detail.splitlines()[-25:])]
     print(result.stdout.strip())
+    return run_diarize_check(exe)
+
+
+def run_diarize_check(exe: Path) -> list[str]:
+    """تمييز المتحدّثين يعمل في عملية منفصلة، فلا يمرّ بـ ``--selftest``."""
+    try:
+        result = subprocess.run(
+            [str(exe), "--diarize-check"], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=SELFTEST_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return [f"فحص تمييز المتحدّثين تعذّر: {exc}"]
+    if result.returncode != 0:
+        detail = (result.stdout or result.stderr or "").strip()
+        return ["مكتبة تمييز المتحدّثين لا تُحمَّل في الحزمة:",
+                *(f"    {line}" for line in detail.splitlines()[-10:])]
+    print(result.stdout.strip())
     return []
 
 
