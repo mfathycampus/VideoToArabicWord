@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from PyQt6.QtCore import Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QKeySequence, QShortcut
@@ -56,7 +56,7 @@ class TranscriptEditor(QDialog):
         self.on_rebuild = on_rebuild
         self.rows: List[te.SegmentRow] = []
         self._loading = False
-        self._player = None
+        self._player: Any = None
         self._stop_at: Optional[int] = None
 
         self.setWindowTitle("تصحيح التفريغ")

@@ -252,7 +252,7 @@ def _verify_questions(items: List[QuizQuestion], spans,
             continue
 
         if item.kind == "mcq":
-            options = []
+            options: list[str] = []
             for option in item.options or []:
                 option = " ".join((option or "").split())
                 if option and fold(option) not in {fold(o) for o in options}:
