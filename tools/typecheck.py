@@ -38,29 +38,51 @@ BASELINE = ROOT / "tools" / "typecheck_baseline.json"
 TARGETS = ["ai", "audio", "config", "core", "document", "licensing",
            "matching", "recording", "screenguide", "ui", "utils", "video",
            "version.py", "app.py"]
+#: وحدات ويندوز وحدها: تبدأ بـ ``assert sys.platform == "win32"`` فيتخطّاها
+#: فحص linux، وتُفحص هنا بمنصّتها بدل أن تُحسب أخطاءً كاذبة (‏``ctypes.WinDLL``
+#: و``winreg`` غير معرَّفة في تلميحات linux).
+WINDOWS_ONLY = ["screenguide/windows_source.py"]
 ERROR_LINE = re.compile(r"^(?P<path>[^:\s][^:]*\.py):\d+(?::\d+)?: error:")
+
+
+def _mypy_pass(platform: str, targets: list[str],
+               only: set[str] | None = None) -> tuple[Counter, list[str]]:
+    """تشغيلة mypy واحدة بمنصّة ثابتة؛ ``only`` يقصر العدّ على ملفات بعينها."""
+    proc = subprocess.run(
+        [sys.executable, "-m", "mypy", "--platform", platform,
+         "--no-error-summary",
+         "--hide-error-context", "--no-color-output", *targets],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+        errors="replace")
+    lines, counts = [], Counter()
+    all_errors = 0
+    for line in proc.stdout.splitlines():
+        match = ERROR_LINE.match(line)
+        if match:
+            all_errors += 1
+            path = Path(match["path"]).as_posix()
+            if only is not None and path not in only:
+                continue
+            counts[path] += 1
+        lines.append(line)
+    # رمز 2 = خطأ تشغيل لا أخطاء أنواع (إعداد تالف، وحدة غير موجودة…)
+    if proc.returncode not in (0, 1) or (proc.returncode == 1 and not all_errors):
+        sys.stderr.write(proc.stdout + proc.stderr)
+        raise SystemExit(f"تعذّر تشغيل mypy (رمز {proc.returncode})")
+    return counts, lines
 
 
 def run_mypy() -> tuple[Counter, list[str]]:
     """يشغّل mypy ويعيد عدد الأخطاء لكل ملف (مسارات بصيغة posix)."""
-    proc = subprocess.run(
-        # ‏--platform ثابت: فروع ``sys.platform`` تُقيَّم كما في CI أينما شُغِّل
-        [sys.executable, "-m", "mypy", "--platform", "linux",
-         "--no-error-summary",
-         "--hide-error-context", "--no-color-output", *TARGETS],
-        cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
-        errors="replace")
-    lines = proc.stdout.splitlines()
-    counts: Counter = Counter()
-    for line in lines:
-        match = ERROR_LINE.match(line)
-        if match:
-            counts[Path(match["path"]).as_posix()] += 1
-    # رمز 2 = خطأ تشغيل لا أخطاء أنواع (إعداد تالف، وحدة غير موجودة…)
-    if proc.returncode not in (0, 1) or (proc.returncode == 1 and not counts):
-        sys.stderr.write(proc.stdout + proc.stderr)
-        raise SystemExit(f"تعذّر تشغيل mypy (رمز {proc.returncode})")
-    return counts, lines
+    # ‏--platform ثابت: فروع ``sys.platform`` تُقيَّم كما في CI أينما شُغِّل
+    counts, lines = _mypy_pass("linux", TARGETS)
+    win_counts, win_lines = _mypy_pass("win32", WINDOWS_ONLY,
+                                       only=set(WINDOWS_ONLY))
+    for path, n in win_counts.items():
+        counts[path] += n
+    return counts, lines + [ln for ln in win_lines
+                            if Path(ln.split(":", 1)[0]).as_posix()
+                            in WINDOWS_ONLY]
 
 
 def load_baseline() -> dict[str, int]:

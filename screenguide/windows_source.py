@@ -29,6 +29,7 @@ import ctypes
 import logging
 import os
 import queue
+import sys
 import threading
 import time
 from ctypes import wintypes as wt
@@ -43,6 +44,11 @@ from screenguide.model import (
 )
 
 logger = logging.getLogger(__name__)
+
+# وحدة ويندوز وحدها: لا يستوردها شيء على غيره (``screen_guide_supported``)،
+# وكانت تسقط هنا أصلًا عند ``ctypes.WinDLL``. والتأكيد يخبر mypy أن بقية
+# الوحدة لا تُفحص بمنصّة linux؛ يفحصها ``tools/typecheck.py`` بمنصّة win32.
+assert sys.platform == "win32", "screenguide.windows_source: Windows only"
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
