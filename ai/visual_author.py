@@ -32,7 +32,7 @@ import io
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ai.providers import (
     LLMProvider,
@@ -559,7 +559,7 @@ class VisualAuthor:
         parts.append(text_part(intro))
 
         sent: Dict[int, KeyframeMetadata] = {}
-        events: List[Tuple[float, int, object]] = [
+        events: List[Tuple[float, int, Any]] = [
             (s.start, 1, s) for s in chunk.segments]
         events += [(k.timestamp, 0, k) for k in chunk.keyframes]
         events.sort(key=lambda e: (e[0], e[1]))
@@ -591,7 +591,7 @@ class VisualAuthor:
 
     def _author_chunk(self, chunk: _Chunk, images_dir: Path, title: str,
                       part: int, total: int,
-                      previous: Tuple[str, ...] = ()) -> _Authored:
+                      previous: Sequence[str] = ()) -> _Authored:
         """يكتب جزءًا واحدًا — ويقسمه نصفين إن قُطع ردّه أو فسد.
 
         رُصد على تشغيل حقيقي: ردّ الجزء الأول (20 لقطة) «ليس JSON»،
