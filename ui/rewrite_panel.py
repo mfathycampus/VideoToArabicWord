@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+from typing import Any
+
 from PyQt6.QtCore import QThread
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -43,6 +45,23 @@ def format_usage_rows(info: dict) -> str:
 
 
 class RewritePanelMixin:
+    # يملكها الصنف المضيف؛ تُعلَن هنا لفحص الأنواع (تعليقات أنواع بلا قيم، لا أثر لها وقت التشغيل).
+    _save_config: Any
+    api_key_input: Any
+    append_log: Any
+    check_button: Any
+    config: Any
+    config_path: Any
+    key_row: Any
+    provider_combo: Any
+    provider_row: Any
+    rewrite_check: Any
+    rewrite_note: Any
+    test_button: Any
+    workspace_input: Any
+    workspace_row: Any
+    _test_worker: Any
+
     # ------------------------------------------------------------------
     # 1.21.0: مزوّدٌ بمفتاح الجهة — كل شيء من الواجهة، لا من ملف الإعداد.
     _PROFILE_FIELDS = ("api_key", "model", "base_url", "preset", "api_version",
