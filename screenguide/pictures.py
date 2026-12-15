@@ -136,7 +136,7 @@ def _scale(canvas: Any, width: int) -> Any:
 
     if canvas.width > width:
         height = max(1, round(canvas.height * width / canvas.width))
-        canvas = canvas.resize((width, height), Image.LANCZOS)
+        canvas = canvas.resize((width, height), Image.Resampling.LANCZOS)
     return canvas
 
 

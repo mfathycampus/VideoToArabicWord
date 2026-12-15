@@ -22,7 +22,7 @@ import hashlib
 import random
 import re
 import unicodedata
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from config.schemas import (
     Flashcard,
@@ -234,7 +234,7 @@ def _verify_glossary(items: List[GlossaryTerm], spans, haystack: str,
 
 
 def _verify_questions(items: List[QuizQuestion], spans,
-                      dropped: List[str], texts: Dict[int, str] = None,
+                      dropped: List[str], texts: Optional[Dict[int, str]] = None,
                       screen_text: str = "") -> List[QuizQuestion]:
     kept: List[QuizQuestion] = []
     seen: set = set()
