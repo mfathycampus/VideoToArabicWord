@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from config.schemas import (
     DocumentPlan,
@@ -17,6 +17,10 @@ from utils.timestamps import humanize_title
 
 
 class OutputsMixin:
+    # يملكها الصنف المضيف؛ تُعلَن هنا لفحص الأنواع (تعليقات أنواع بلا قيم، لا أثر لها وقت التشغيل).
+    config: Any
+    planner: Any
+
     # ------------------------------------------------------------------
     @staticmethod
     def _write_transcript_files(transcript, base_path: Path,

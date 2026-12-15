@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from PyQt6.QtCore import QThread
 from PyQt6.QtWidgets import (
@@ -20,6 +21,28 @@ from utils.cancellation import CancellationToken
 
 
 class JobsPanelMixin:
+    # يملكها الصنف المضيف؛ تُعلَن هنا لفحص الأنواع (تعليقات أنواع بلا قيم، لا أثر لها وقت التشغيل).
+    _current_clip: Any
+    _license_allows_processing: Any
+    _reset_buttons: Any
+    _save_config: Any
+    _set_running: Any
+    append_log: Any
+    config: Any
+    file_label: Any
+    on_failed: Any
+    on_progress: Any
+    open_button: Any
+    progress: Any
+    rebuild_button: Any
+    start: Any
+    start_button: Any
+    status_label: Any
+    transcript_only_check: Any
+    worker: Any
+    cancel_token: Any
+    result_path: Any
+
     # ------------------------------------------------------------------
     def choose_folder(self) -> None:
         """يعالج كل ملفات الوسائط في مجلد، واحدًا تلو الآخر."""

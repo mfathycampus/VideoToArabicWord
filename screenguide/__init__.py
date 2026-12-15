@@ -31,8 +31,12 @@ def open_screen_recorder(*, language: str = "ar", title: str = "") -> Any:
     """
     if not screen_guide_supported():
         raise RuntimeError("screen_guide_unsupported")
-    from screenguide.windows_source import WindowsScreenRecorder
+    # الشرط لا يغيّر شيئًا وقت التشغيل (``screen_guide_supported`` يشمله)، لكن
+    # mypy يفهمه فلا يفحص استيراد وحدة ويندوز بمنصّة linux.
+    if sys.platform == "win32":
+        from screenguide.windows_source import WindowsScreenRecorder
 
-    recorder = WindowsScreenRecorder(language=language, title=title)
-    recorder.start()
-    return recorder
+        recorder = WindowsScreenRecorder(language=language, title=title)
+        recorder.start()
+        return recorder
+    raise RuntimeError("screen_guide_unsupported")

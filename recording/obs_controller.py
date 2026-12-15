@@ -89,7 +89,7 @@ class ObsWebSocket:
         self._sleep = sleep
         self._clock = clock
         self._connect = connect or _default_connect
-        self._ws = None
+        self._ws: Any = None
         self.obs_version = ""
         self.websocket_version = ""
 

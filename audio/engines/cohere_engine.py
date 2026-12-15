@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from audio.engines.base import ASREngine, EngineInfo, ProgressFn
 from config.schemas import AudioSegment, TranscriptionResult
@@ -55,8 +55,8 @@ class CohereArabicEngine(ASREngine):
             hf_token = hf_token or getattr(config, "hf_token", "") or ""
         self.device = device
         self._explicit_token = (hf_token or "").strip()
-        self._model = None
-        self._processor = None
+        self._model: Any = None
+        self._processor: Any = None
 
     @property
     def hf_token(self) -> str:

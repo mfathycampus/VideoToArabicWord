@@ -26,3 +26,14 @@ def test_error_line_matches_both_path_styles():
                  "ui\\main_window.py:12:5: error: x  [attr-defined]"):
         assert ERROR_LINE.match(line)
     assert not ERROR_LINE.match("ui/main_window.py:12: note: y")
+
+
+def test_windows_only_modules_declare_their_platform():
+    """فحص linux يتخطّاها بهذا التأكيد وحده؛ بدونه تعود أخطاؤها الكاذبة."""
+    from pathlib import Path
+
+    from tools.typecheck import ROOT, WINDOWS_ONLY
+
+    for rel in WINDOWS_ONLY:
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert 'assert sys.platform == "win32"' in text, rel

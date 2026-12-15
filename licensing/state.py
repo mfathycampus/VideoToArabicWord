@@ -94,12 +94,16 @@ class StateStore:
         if not self.use_registry:
             return None
         try:
-            import winreg
+            # خارج ويندوز كان ``import winreg`` يسقط إلى ``except`` نفسه؛ الشرط
+            # يقول ذلك صراحةً فلا يفحص mypy ‏(بمنصّة linux) استدعاءات winreg.
+            if sys.platform == "win32":
+                import winreg
 
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _REGISTRY_PATH) as key:
-                return self._open_any(str(winreg.QueryValueEx(key, _REGISTRY_VALUE)[0]))
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _REGISTRY_PATH) as key:
+                    return self._open_any(str(winreg.QueryValueEx(key, _REGISTRY_VALUE)[0]))
         except Exception:                              # noqa: BLE001
-            return None
+            pass
+        return None
 
     def _open_any(self, text: str) -> Optional[dict]:
         for device in (self.device, *self.legacy_devices):
@@ -112,10 +116,11 @@ class StateStore:
         if not self.use_registry:
             return
         try:
-            import winreg
+            if sys.platform == "win32":                # انظر ``_read_registry``
+                import winreg
 
-            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _REGISTRY_PATH) as key:
-                winreg.SetValueEx(key, _REGISTRY_VALUE, 0, winreg.REG_SZ, sealed)
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _REGISTRY_PATH) as key:
+                    winreg.SetValueEx(key, _REGISTRY_VALUE, 0, winreg.REG_SZ, sealed)
         except Exception:                              # noqa: BLE001
             pass
 

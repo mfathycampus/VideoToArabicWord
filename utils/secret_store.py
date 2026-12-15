@@ -30,7 +30,7 @@ _KEYRING_PREFIX = "secret:"
 def _keyring():
     """Return keyring module when available; never make it mandatory at import time."""
     try:
-        import keyring  # type: ignore
+        import keyring
         return keyring
     except Exception:
         return None

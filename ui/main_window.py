@@ -2004,7 +2004,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         self.thread.started.connect(self.worker.run)
         self.worker.progress.connect(self.on_progress)
-        self._job_warnings = []
+        self._job_warnings: list[str] = []
         self.worker.warned.connect(self.on_warned)
         self.worker.completed.connect(self.on_completed)
         self.worker.failed.connect(self.on_failed)

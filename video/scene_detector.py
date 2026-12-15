@@ -101,7 +101,7 @@ class Scene:
 class _Sample:
     timestamp: float
     score: float
-    gray: np.ndarray = field(repr=False, default=None)
+    gray: Optional[np.ndarray] = field(repr=False, default=None)
 
 
 class SceneDetector:

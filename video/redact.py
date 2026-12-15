@@ -377,7 +377,7 @@ def blur_boxes(image_path: Path, boxes: list[dict], pad: int = 3) -> bool:
         region = image.crop((left, top, right, bottom))
         small = region.resize((max(1, region.width // 8),
                                max(1, region.height // 8)))
-        image.paste(small.resize(region.size, Image.NEAREST), (left, top))
+        image.paste(small.resize(region.size, Image.Resampling.NEAREST), (left, top))
     suffix = image_path.suffix.lower()
     if suffix in (".jpg", ".jpeg"):
         image.save(image_path, quality=88)

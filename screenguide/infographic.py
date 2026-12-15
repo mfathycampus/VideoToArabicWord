@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:  # pragma: no cover
     from screenguide.guide import Guide
@@ -349,7 +349,7 @@ def render_png(poster: Poster, path: Path) -> Path:
         cards.append((step, head, res, image, h))
     by_number = {c[0].number: c for c in cards}
 
-    layout: List[Tuple[str, object, float]] = []  # (kind, payload, height)
+    layout: List[Tuple[str, Any, float]] = []  # (kind, payload, height)
     y = header_h + 12
     for index, (group, steps) in enumerate(groups):
         y += 34

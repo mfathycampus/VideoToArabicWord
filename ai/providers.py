@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Optional
+from typing import List, Optional, Union
 
 from core.exceptions import AppBaseException
 from utils.logger import logger
@@ -32,6 +32,9 @@ class RewriteUnavailableError(AppBaseException):
     خاطئ، نموذج غير متاح). بدون هذا التمييز كانت طبقة الصياغة تعامل
     ``429`` معاملة المفتاح الخاطئ فتُهدر كل الدفعات السابقة.
     """
+
+    #: ردٌّ وصل لكنه ليس بالشكل المطلوب؛ يضعه المؤلّف المرئي ليقسم الجزء ويعيده.
+    malformed: bool = False
 
     def __init__(self, message: str, retryable: bool = False) -> None:
         super().__init__(message)
@@ -336,6 +339,11 @@ BACKOFF_SECONDS = 3.0
 # صراحةً (``supports_vision``) بدل أن يُسقط الصور بصمت فيكتب النموذج
 # دليلًا عن شاشات لم يرها.
 
+#: ما يُرسَل في دور المستخدم: نصّ، أو قائمة أجزاء ``text_part``/``image_part``
+#: لمزوّد يقرأ الصور (المؤلّف المرئي). كل مزوّد يفرّق بـ ``_is_parts``.
+UserPrompt = Union[str, List[dict]]
+
+
 def text_part(text: str) -> dict:
     return {"type": "text", "text": text}
 
@@ -367,7 +375,7 @@ _OLLAMA_VISION_HINTS = ("vl", "llava", "vision", "gemma3", "minicpm-v",
 
 
 def complete_with_retry(provider: "LLMProvider", system_prompt: str,
-                        user_prompt: str, max_tokens: int = 2048,
+                        user_prompt: UserPrompt, max_tokens: int = 2048,
                         timeout: int = 180) -> str:
     """نداء المزوّد مع إعادة محاولة للأخطاء العابرة وحدها.
 
@@ -416,7 +424,7 @@ class LLMProvider(ABC):
         """فحص جاهزية بلا استهلاك — لا يُرسل النص."""
 
     @abstractmethod
-    def complete(self, system_prompt: str, user_prompt: str,
+    def complete(self, system_prompt: str, user_prompt: UserPrompt,
                  max_tokens: int = 2048, timeout: int = 180) -> str:
         ...
 
@@ -458,7 +466,7 @@ class OllamaProvider(LLMProvider):
         except Exception:
             return False
 
-    def complete(self, system_prompt: str, user_prompt: str,
+    def complete(self, system_prompt: str, user_prompt: UserPrompt,
                  max_tokens: int = 2048, timeout: int = 180) -> str:
         payload = json.dumps({
             "model": self.model,
@@ -515,7 +523,7 @@ class OllamaProvider(LLMProvider):
             raise RewriteUnavailableError(
                 f"النموذج «{self.model}» لا يقرأ الصور. اختر نموذجًا مرئيًّا "
                 "(مثل qwen2.5vl) أو عطّل «إرسال لقطات الشاشة».")
-        message = {"role": "user", "content": _parts_text(user_prompt)}
+        message: dict = {"role": "user", "content": _parts_text(user_prompt)}
         if images:
             message["images"] = images
         return message
@@ -566,7 +574,7 @@ class OpenAICompatibleProvider(LLMProvider):
         return {"Authorization": f"Bearer {self.api_key}"}
 
     def _body(self, system_prompt: str, user_prompt, max_tokens: int) -> dict:
-        body = {
+        body: dict = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -580,7 +588,7 @@ class OpenAICompatibleProvider(LLMProvider):
             body["max_tokens"] = max_tokens
         return body
 
-    def complete(self, system_prompt: str, user_prompt: str,
+    def complete(self, system_prompt: str, user_prompt: UserPrompt,
                  max_tokens: int = 2048, timeout: int = 180) -> str:
         if not self.api_key:
             raise RewriteUnavailableError(
@@ -867,7 +875,7 @@ class AnthropicProvider(LLMProvider):
         """وجود المفتاح فقط — لا يُستهلك رصيد ولا يُرسل نص."""
         return bool(self.api_key)
 
-    def complete(self, system_prompt: str, user_prompt: str,
+    def complete(self, system_prompt: str, user_prompt: UserPrompt,
                  max_tokens: int = 2048, timeout: int = 180) -> str:
         if not self.api_key:
             raise RewriteUnavailableError(self._missing_key_message())
@@ -1088,7 +1096,7 @@ class MaeenManagedProvider(AnthropicProvider):
     #: الخادم قبل التسوية، فيبقى المحجوز من الرصيد مخصومًا بلا ناتج.
     MIN_TIMEOUT_SECONDS = 320
 
-    def complete(self, system_prompt: str, user_prompt: str,
+    def complete(self, system_prompt: str, user_prompt: UserPrompt,
                  max_tokens: int = 2048, timeout: int = 180) -> str:
         return super().complete(
             system_prompt, user_prompt, max_tokens=max_tokens,

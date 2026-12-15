@@ -9,7 +9,7 @@ import hashlib
 import json
 import shutil
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from config.schemas import (
     KeyframeMetadata,
@@ -29,6 +29,14 @@ _MIN_FREE_BYTES = 2 * 1024 ** 3
 
 
 class MediaStagesMixin:
+    # يملكها الصنف المضيف؛ تُعلَن هنا لفحص الأنواع (تعليقات أنواع بلا قيم، لا أثر لها وقت التشغيل).
+    _stage_fp: Any
+    config: Any
+    ffmpeg: Any
+    keyframe_selector: Any
+    output_base_dir: Any
+    scene_detector: Any
+
     def _autofill_screen_glossary(self, video_path: Path, metadata,
                                   emit) -> None:
         """يملأ «مصطلحات المادة» من نصّ الشاشة قبل التفريغ — إن كانت فارغة.

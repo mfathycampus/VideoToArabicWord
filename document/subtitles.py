@@ -77,7 +77,7 @@ def _split_long_segment(segment: AudioSegment
         chunk = duration / parts
         tokens = text.split()
         per = max(1, len(tokens) // parts)
-        cues = []
+        cues: List[Tuple[float, float, str]] = []
         for index in range(parts):
             piece = " ".join(tokens[index * per:(index + 1) * per]
                              if index < parts - 1 else tokens[index * per:])
@@ -86,7 +86,7 @@ def _split_long_segment(segment: AudioSegment
                              segment.start + (index + 1) * chunk, piece))
         return cues
 
-    cues: List[Tuple[float, float, str]] = []
+    cues = []
     current: List[str] = []
     start = words[0].start
     for word in words:

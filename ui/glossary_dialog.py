@@ -237,7 +237,7 @@ class GlossaryDialog(QDialog):
         name = self.current()
         if not name:
             return
-        picked = {"screen": [], "correction": []}
+        picked: dict[str, list[str]] = {"screen": [], "correction": []}
         for index in range(self.suggestions.count()):
             item = self.suggestions.item(index)
             data = item.data(Qt.ItemDataRole.UserRole)
