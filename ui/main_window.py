@@ -147,6 +147,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         "glossary_input": "مصطلحات المادة وأسماء الأعلام",
         "study_provider": "مزوّد الحزمة التعليمية",
         "timeout_spin": "مهلة انتظار ردّ النموذج",
+        "speakers_count_spin": "عدد المتحدّثين (صفر = تلقائي)",
         "log": "سجلّ المعالجة",
     }
 
@@ -670,21 +671,40 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         toggles.addWidget(self.transcript_only_check)
 
         # 1.28.0: تمييز المتحدّثين — انظر ``audio/diarization``.
-        self.speakers_check = QCheckBox("تمييز المتحدّثين (معلّم/طالب)")
+        self.speakers_check = QCheckBox("تمييز المتحدّثين")
         self.speakers_check.setToolTip(
-            "يسمّي كل دور كلام: الأطول كلامًا «المعلّم» والبقية «طالب».\n"
+            "يسمّي كل دور كلام: في الحصّة الأطول كلامًا «المعلّم» والبقية «طالب»،\n"
+            "وفي الاجتماع أو المناظرة «متحدّث 1»، «متحدّث 2»…\n"
             "يظهر الاسم في المستند والترجمات وملفّات التفريغ. يعمل على جهازك\n"
             "بلا إرسال شيء، ويحتاج نموذجًا 47MB يُنزَّل مرّة بإذنك.")
         self.speakers_check.setChecked(self.config.speakers.enabled)
-        self.speakers_check.stateChanged.connect(
-            lambda: setattr(self.config.speakers, "enabled",
-                            self.speakers_check.isChecked()))
+        toggles.addWidget(self.speakers_check)
+
+        # 1.28.2: العدد المعروف أدقّ من التقدير — مناظرة بأربعة قُدّرت 17.
+        self.speakers_count_spin = QSpinBox()
+        self.speakers_count_spin.setRange(0, 20)
+        self.speakers_count_spin.setSpecialValueText("العدد: تلقائي")
+        self.speakers_count_spin.setPrefix("العدد: ")
+        self.speakers_count_spin.setValue(int(self.config.speakers.count or 0))
+        self.speakers_count_spin.setToolTip(
+            "عدد المتحدّثين إن كنت تعرفه — أدقّ بكثير من التقدير في المكالمات\n"
+            "والنقاشات المتداخلة. «تلقائي» يقدّره من الصوت.")
+        self.speakers_count_spin.valueChanged.connect(
+            lambda value: setattr(self.config.speakers, "count", int(value)))
+        toggles.addWidget(self.speakers_count_spin)
+
+        def _speakers_toggled() -> None:
+            self.config.speakers.enabled = self.speakers_check.isChecked()
+            self.speakers_count_spin.setEnabled(self.speakers_check.isChecked()
+                                                and self.speakers_check.isEnabled())
+
+        self.speakers_check.stateChanged.connect(_speakers_toggled)
         from audio.diarization import engine_installed
         if not engine_installed():
             self.speakers_check.setEnabled(False)
             self.speakers_check.setToolTip(
                 "مكتبة تمييز المتحدّثين (sherpa-onnx) غير مثبّتة في هذه النسخة.")
-        toggles.addWidget(self.speakers_check)
+        _speakers_toggled()
 
         self.ocr_check = QCheckBox("استخراج نص الشاشة من الصور (OCR)")
         self.ocr_check.setToolTip(

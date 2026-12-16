@@ -148,3 +148,21 @@ def test_closing_while_idle_asks_nothing(app, monkeypatch):
 
     assert not asked
     assert event.accepted is True
+
+
+def test_speaker_count_follows_the_checkbox_and_reaches_config(app):
+    """1.28.2: عدد المتحدّثين في الواجهة — كان في ملف الإعداد وحده."""
+    window = _window(app)
+    try:
+        if not window.speakers_check.isEnabled():
+            pytest.skip("sherpa-onnx غير مثبّتة")
+        window.speakers_check.setChecked(False)
+        assert not window.speakers_count_spin.isEnabled()
+        window.speakers_check.setChecked(True)
+        assert window.speakers_count_spin.isEnabled()
+        window.speakers_count_spin.setValue(4)
+        assert window.config.speakers.count == 4
+        window.speakers_count_spin.setValue(0)
+        assert window.speakers_count_spin.text() == "العدد: تلقائي"
+    finally:
+        window.close()

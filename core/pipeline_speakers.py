@@ -79,8 +79,18 @@ class SpeakersMixin:
             self._speaker_note(f"تعذّر تمييز المتحدّثين ({exc}) — المستند بلا أسماء.")
             return transcript, None
 
+        if not settings.count:
+            raw = len({t.speaker for t in turns})
+            turns = dz.fold_minor_speakers(turns)
+            kept = len({t.speaker for t in turns})
+            if kept < raw:
+                self._speaker_note(
+                    f"قُدِّر {raw} متحدّثًا، كثيرٌ منهم ثوانٍ معدودة — دُمج الضئيلون "
+                    f"فبقي {kept}. إن عرفت العدد فحدّده في «عدد المتحدّثين» "
+                    "وأعد المعالجة لنتيجة أدقّ.")
         labelled = dz.assign_speakers(transcript, turns, settings.main_label,
-                                      settings.other_label)
+                                      settings.other_label,
+                                      getattr(settings, "neutral_label", "") or None)
         found = (labelled.engine or {}).get("speakers") or []
         if len(found) < 2:
             # ليس فشلًا: محاضرة بلا أسئلة. يُقال حتى لا يُظنّ أن الخيار لا يعمل.
