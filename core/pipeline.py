@@ -830,6 +830,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         audio_path = temp_dir / "audio_16k.wav"
         clip = clip or ClipRange()
         audio_fp = self._stage_fp(Stage.AUDIO_EXTRACTION, video_path, clip)
+        peak_db: Optional[float] = None
         if not (job.is_stage_complete(Stage.AUDIO_EXTRACTION)
                 and job.has_artifact("audio", audio_fp)
                 and audio_path.exists()):
@@ -840,7 +841,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             emit(Stage.AUDIO_EXTRACTION, 0.2,
                  "استخراج المسار الصوتي وتنظيفه…" if denoise
                  else "استخراج المسار الصوتي…")
-            self._report_audio_level(video_path, normalize)
+            peak_db = self._report_audio_level(video_path, normalize)
             self.ffmpeg.extract_audio(
                 video_path, audio_path,
                 start_seconds=clip.start_seconds,
@@ -850,6 +851,30 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             job.register_artifact("audio", audio_path, audio_fp)
             job.complete_stage(Stage.AUDIO_EXTRACTION)
         cancel_token.raise_if_cancelled()
+
+        silent_db = getattr(self.ffmpeg, "SILENT_PEAK_DBFS", None)
+        if (peak_db is not None and silent_db is not None
+                and peak_db < silent_db):
+            # مسار صوتيّ صامت: Whisper لن يجد كلامًا، وتشغيله يكلّف نصف
+            # دقيقة إلى دقائق. التفريغ الفارغ بفجوة «صمت» واحدة يقول للبوابة
+            # إن المستند من الشاشة عمدًا لا لأن الكلام ضاع.
+            job.begin_stage(Stage.TRANSCRIPTION)
+            full = metadata.duration_seconds
+            end = clip.end_seconds if clip.end_seconds is not None else full
+            span = max(0.0, min(end, full) - clip.start_seconds)
+            transcript = TranscriptionResult(
+                language=self.config.whisper.language,
+                full_text_raw="", full_text_clean="", segments=[], words=[],
+                engine={"name": "none", "reason": "silent_audio",
+                        "gaps": [{"start": round(clip.start_seconds, 1),
+                                  "end": round(clip.start_seconds + span, 1),
+                                  "level_dbfs": round(peak_db, 1),
+                                  "reason": "silent"}]})
+            job.save_artifact("transcription", "transcription.json",
+                              transcript.model_dump_json(indent=2),
+                              processing_fingerprint=transcription_fp)
+            job.complete_stage(Stage.TRANSCRIPTION)
+            return transcript
 
         # النموذج
         job.begin_stage(Stage.TRANSCRIPTION)

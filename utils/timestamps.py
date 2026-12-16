@@ -54,11 +54,18 @@ def overlap_ratio(start_a: float, end_a: float, start_b: float, end_b: float,
     return overlap / denominator if denominator > 0 else 0.0
 
 
-def humanize_duration(seconds: float) -> str:
-    """مدة مقروءة بالعربية: «3 ساعات و12 دقيقة»."""
-    seconds = max(0, int(seconds))
+def humanize_duration(seconds: float, precise: bool = False) -> str:
+    """مدة مقروءة بالعربية: «3 ساعات و12 دقيقة».
+
+    ``precise``: تحت عشر دقائق تُذكر الثواني أيضًا. بدونه كان فيديو 1:46
+    يظهر في غلاف المستند «المدة: دقيقة» (رُصد في 1.28.0).
+    """
+    seconds = max(0, int(round(seconds)) if precise else int(seconds))
     hours, remainder = divmod(seconds, 3600)
-    minutes = remainder // 60
+    minutes, rest = divmod(remainder, 60)
+    if precise and not hours and minutes and minutes < 10 and rest:
+        return (f"{_count(minutes, 'دقيقة', 'دقيقتان', 'دقائق')} "
+                f"و{_count(rest, 'ثانية', 'ثانيتان', 'ثوانٍ')}")
     if hours and minutes:
         return f"{_count(hours, 'ساعة', 'ساعتان', 'ساعات')} و{_count(minutes, 'دقيقة', 'دقيقتان', 'دقائق')}"
     if hours:

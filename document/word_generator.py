@@ -252,7 +252,8 @@ class DocumentGenerator:
             name = stem
         facts = [("المصدر", name)]
         if metadata.duration_seconds:
-            facts.append(("المدة", humanize_duration(metadata.duration_seconds)))
+            facts.append(("المدة", humanize_duration(metadata.duration_seconds,
+                                                     precise=True)))
         return facts
 
     def _add_abstract(self, document, plan: DocumentPlan) -> None:

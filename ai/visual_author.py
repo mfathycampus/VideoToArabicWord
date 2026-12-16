@@ -122,7 +122,8 @@ SYSTEM_PROMPT = """أنت كاتب أدلّة تقنية ومحرّر عربي �
 CONTINUATION_NOTE = (
     "هذا جزء من تسجيل أطول (الجزء {part} من {total}). اكتب أقسام هذا الجزء "
     "وحده، ولا تكرّر ما يُفهم أنه شُرح قبله. اترك title وabstract وkey_points "
-    "فارغة إن لم يكن هذا الجزء الأول.\n\n")
+    "فارغة إن لم يكن هذا الجزء الأول. الأجزاء تُدمج في مستند واحد، فلا تكتب "
+    "ملاحظةً عمّا لم يظهر في هذا الجزء أو عمّا قد يأتي بعده.\n\n")
 
 PREVIOUS_SECTIONS_NOTE = (
     "أقسامٌ كُتبت في الأجزاء السابقة. إن أكمل هذا الجزء آخرها فابدأ بخطواته "
@@ -245,6 +246,135 @@ def _crop_focus(images_dir: Path, filename: str,
     except Exception as exc:
         logger.warning(f"تعذّر قصّ منطقة التركيز من {filename}: {exc}")
         return None
+
+
+#: تغيّرٌ يغطّي أقلّ من هذه النسبة من الصورة «محلّي» (سحبٌ، كتابة، قائمة
+#: تنفتح). أكبر منه شاشةٌ جديدة: لا يدلّ على موضع الفعل فلا يُقاس عليه.
+LOCAL_CHANGE_MAX_FRACTION = 0.25
+#: إن وقع خارج مستطيل التركيز أكثر من هذه النسبة من التغيّر المحلّي، وُسِّع
+#: المستطيل ليشمله. رُصد (1.28.0، دليل Semesters، شكل 13): قصٌّ على القائمة
+#: الجانبية وحدها، والتعليق «سحب English - Section 2 إلى Day C» — والسحب
+#: نفسه خارج القصّ.
+CHANGE_OUTSIDE_MAX = 0.40
+_CHANGE_SAMPLE_WIDTH = 192
+_CHANGE_PIXEL_DELTA = 24
+
+
+def _change_mask(images_dir: Path, previous: str, current: str):
+    """قناعٌ منطقيّ بما تغيّر بين لقطتين متتاليتين، بدقّة مصغّرة. ``None`` عند التعذّر."""
+    try:
+        import numpy as np
+        from PIL import Image
+
+        with Image.open(images_dir / current) as now:
+            width = _CHANGE_SAMPLE_WIDTH
+            height = max(1, round(width * now.height / max(1, now.width)))
+            after = np.asarray(now.convert("L").resize((width, height)), dtype=np.int16)
+        with Image.open(images_dir / previous) as then:
+            before = np.asarray(then.convert("L").resize((width, height)), dtype=np.int16)
+        return np.abs(after - before) > _CHANGE_PIXEL_DELTA
+    except Exception as exc:
+        logger.debug(f"تعذّرت مقارنة {current} بما قبلها: {exc}")
+        return None
+
+
+def _widen_to_change(box: Tuple[float, float, float, float], images_dir: Path,
+                     previous: Optional[str], current: str
+                     ) -> Optional[Tuple[float, float, float, float]]:
+    """يوسّع مستطيل التركيز ليشمل ما تغيّر على الشاشة إن كان أغلبه خارجه.
+
+    النموذج يختار المستطيل من الصورة وحدها، فقد يقصّ على ما يُرى لا على ما
+    حدث. الفرق عن اللقطة السابقة يقول أين وقع الفعل. يعيد ``None`` حين
+    يصير المستطيل الصورةَ كلّها (فلا قصّ).
+    """
+    if not previous:
+        return box
+    mask = _change_mask(images_dir, previous, current)
+    if mask is None or not mask.any():
+        return box
+    fraction = float(mask.mean())
+    if fraction > LOCAL_CHANGE_MAX_FRACTION:
+        return box
+    rows, cols = mask.shape
+    left, top, right, bottom = box
+    inside = mask[int(top * rows):int(round(bottom * rows)) + 1,
+                  int(left * cols):int(round(right * cols)) + 1].sum()
+    outside = 1.0 - float(inside) / float(mask.sum())
+    if outside <= CHANGE_OUTSIDE_MAX:
+        return box
+    import numpy as np
+
+    ys, xs = np.nonzero(mask)
+    union = (min(left, xs.min() / cols), min(top, ys.min() / rows),
+             max(right, (xs.max() + 1) / cols), max(bottom, (ys.max() + 1) / rows))
+    widened = _focus_box(union)
+    logger.info(f"وُسِّع قصّ {current}: {outside:.0%} ممّا تغيّر كان خارجه.")
+    return widened
+
+
+#: كلمات شاشة التحميل كما يقرؤها OCR.
+_LOADING = re.compile(
+    r"\b(loading|please wait)\b|جار[ٍي]? التحميل|جاري التحميل|يرجى الانتظار|"
+    r"انتظر قليلًا", re.IGNORECASE)
+#: لقطة التحميل تُعدّ مُستبدَلة إن جاءت بعدها خلال هذه المدّة لقطةٌ تشاركها سطرًا.
+LOADING_SUCCESSOR_SECONDS = 15.0
+
+
+def _screen_lines(text: str) -> set:
+    return {" ".join(line.lower().split()) for line in (text or "").splitlines()
+            if len(line.strip()) >= 8 and not _LOADING.search(line)}
+
+
+def superseded_loading_frames(keyframes: Sequence[KeyframeMetadata]) -> List[int]:
+    """أرقام لقطات التحميل التي تلتها اللقطة نفسها محمَّلة.
+
+    رُصد (1.28.0، دليل Semesters، شكل 8): نافذة «Import From Schoology»
+    فارغة إلا من «Loading»، وبعدها بثلاث ثوانٍ النافذة نفسها بقائمتها. فلتر
+    الإطارات الفارغة لا يراها (فيها عنوان وخلفية)، والنموذج أبقاها رغم
+    التعليمات. لقطة تحميل لا خلف لها تبقى: قد تكون الدليل الوحيد على الخطوة.
+    """
+    ordered = sorted(keyframes, key=lambda k: k.timestamp)
+    dropped: List[int] = []
+    for index, keyframe in enumerate(ordered):
+        if not _LOADING.search(keyframe.ocr_text or ""):
+            continue
+        lines = _screen_lines(keyframe.ocr_text)
+        if not lines:
+            continue
+        for later in ordered[index + 1:]:
+            if later.timestamp - keyframe.timestamp > LOADING_SUCCESSOR_SECONDS:
+                break
+            if not _LOADING.search(later.ocr_text or "") and lines & _screen_lines(
+                    later.ocr_text):
+                dropped.append(keyframe.image_id)
+                break
+    return dropped
+
+
+#: ملاحظةٌ استنتجها النموذج عن حدود جزئه («لم تظهر في هذا الجزء، وقد تُشرح في
+#: الجزء التالي»). صحيحة في الجزء، خاطئة في المستند المدموج. رُصد (1.28.0):
+#: ملاحظة كهذه في آخر قسمٍ يليه مباشرةً القسم الذي يشرح ما «لم يظهر».
+_PART_BOUNDARY = re.compile(
+    r"(الجزء|المقطع|القسم) (التالي|اللاحق|السابق|القادم)|في هذا الجزء|"
+    r"(لاحقًا|لاحقا) في التسجيل|(بقية|باقي) التسجيل")
+
+
+def _is_part_boundary_note(block: dict) -> bool:
+    return (block.get("kind") == "note" and not block.get("s")
+            and not block.get("img")
+            and bool(_PART_BOUNDARY.search(block.get("text") or "")))
+
+
+def drop_part_boundary_notes(authored: Sequence["_Authored"]) -> int:
+    """يحذف ملاحظات حدود الأجزاء غير المسنَدة من أقسام كل جزء. يعيد عددها."""
+    dropped = 0
+    for part in authored:
+        for section in part.sections:
+            kept = [b for b in section["blocks"] if not _is_part_boundary_note(b)]
+            dropped += len(section["blocks"]) - len(kept)
+            section["blocks"] = kept
+        part.sections = [s for s in part.sections if s["blocks"]]
+    return dropped
 
 
 def _seg_text(segment: AudioSegment) -> str:
@@ -439,7 +569,12 @@ class VisualAuthor:
             raise RewriteUnavailableError("لا لقطات للمؤلّف المرئي.")
         keyframes = sorted(keyframes, key=lambda k: k.timestamp)
         segments = [s for s in transcript.segments if _seg_text(s)]
-        chunks = self._chunks(keyframes, segments, duration_seconds)
+        loading = set(superseded_loading_frames(keyframes))
+        candidates = [k for k in keyframes if k.image_id not in loading] or keyframes
+        if len(candidates) < len(keyframes):
+            logger.info(f"استُبعدت {len(keyframes) - len(candidates)} لقطة تحميل "
+                        "تلتها الشاشة نفسها محمَّلة.")
+        chunks = self._chunks(candidates, segments, duration_seconds)
 
         authored: List[_Authored] = []
         for index, chunk in enumerate(chunks, start=1):
@@ -449,6 +584,13 @@ class VisualAuthor:
             previous = [s["title"] for a in authored for s in a.sections if s["title"]]
             authored.append(self._author_chunk(
                 chunk, images_dir, fallback_title, index, len(chunks), previous))
+
+        if len(authored) > 1:
+            boundary = drop_part_boundary_notes(authored)
+            if boundary:
+                logger.info(f"حُذفت {boundary} ملاحظة عن حدود الأجزاء "
+                            "(«في الجزء التالي…») بعد الدمج.")
+            authored = [a for a in authored if a.sections] or authored[:1]
 
         head = authored[0]
         title, abstract, key_points = head.title, head.abstract, head.key_points
@@ -777,7 +919,18 @@ class VisualAuthor:
     def _assemble(authored: List[_Authored], keyframes: List[KeyframeMetadata],
                   segments: List[AudioSegment],
                   images_dir: Optional[Path] = None) -> DocumentPlan:
+        if images_dir is not None:
+            # قصوص تشغيلٍ سابق تبقى في المجلّد بلا مستند يشير إليها (رُصدت سبعٌ
+            # منها في 1.28.0). ما يلزم هذا التشغيل يُقصّ من جديد أدناه.
+            for stale in Path(images_dir).glob("*_focus_*.jpg"):
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
         by_id = {k.image_id: k for k in keyframes}
+        timeline = sorted(keyframes, key=lambda k: k.timestamp)
+        previous_of = {k.image_id: timeline[i - 1].filename if i else None
+                       for i, k in enumerate(timeline)}
         sections: List[DocumentSection] = []
         omitted: List[int] = []
         figures_out = 0
@@ -800,9 +953,14 @@ class VisualAuthor:
                         keyframe = by_id[block["id"]]
                         figures_out += 1
                         filename = keyframe.filename
-                        if block.get("focus") and images_dir is not None:
+                        box = block.get("focus")
+                        if box and images_dir is not None:
+                            box = _widen_to_change(box, images_dir,
+                                                   previous_of.get(keyframe.image_id),
+                                                   keyframe.filename)
+                        if box and images_dir is not None:
                             filename = _crop_focus(images_dir, keyframe.filename,
-                                                   block["focus"]) or filename
+                                                   box) or filename
                         blocks.append(DocumentBlock(
                             kind="figure", timestamp=keyframe.timestamp,
                             image_id=keyframe.image_id,
