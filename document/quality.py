@@ -432,6 +432,16 @@ def completeness(segments: Iterable, duration_seconds: Optional[float],
     info.update(_confidence(segs))
 
     warnings: list[str] = []
+    if not segs and transcript_gaps and all(
+            (g or {}).get("reason") == "silent" for g in transcript_gaps):
+        # المصدر بلا كلام أصلًا (تسجيل شاشة بلا ميكروفون): «ضاع كلام» و«0
+        # كلمة/دقيقة» و«106 ثوانٍ بلا تفريغ» ثلاث صيغ لحقيقة واحدة، وكلّها
+        # توحي بعطلٍ لم يقع. رُصد (1.28.0، دليل Semesters).
+        info["silent_source"] = True
+        warnings.append(
+            "silent_source: المصدر بلا كلام مسموع — المستند مبنيّ على الشاشة "
+            "وحدها؛ راجع خطواته مقابل اللقطات")
+        return info, warnings
     if coverage < MIN_TRANSCRIPT_COVERAGE_PCT:
         warnings.append(
             f"transcript_coverage: {coverage:.0f}% فقط من مدّة المصدر مفرَّغة "
@@ -719,7 +729,7 @@ def evaluate(plan: DocumentPlan,
             warnings.append(
                 f"provenance: {inferred} من {cited} خطوة وملاحظة لا يسندها كلامٌ "
                 "ولا لقطة — موسومة «مقترحة — راجعها» في المستند")
-        if sources["sections_screen_only"]:
+        if sources["sections_screen_only"] and not completeness_info.get("silent_source"):
             warnings.append(
                 f"provenance: {len(sources['sections_screen_only'])} قسم مصدره "
                 "الشاشة وحدها بلا كلام يسنده: "

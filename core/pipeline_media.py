@@ -121,26 +121,34 @@ class MediaStagesMixin:
         except Exception as exc:
             logger.warning(f"تعذّر كشف زينة الشاشة: {exc}")
 
-    def _report_audio_level(self, media_path: Path, normalized: bool) -> None:
+    def _report_audio_level(self, media_path: Path, normalized: bool
+                            ) -> Optional[float]:
         """يقيس مستوى الصوت ويقول للمستخدم إن كان هادئًا — تشخيص لا قرار.
 
         القرار (التطبيع) يقع دائمًا. وهذا السطر يجيب على السؤال الذي
         كان بلا جواب: «لماذا خرج تفريغي ناقصًا؟» — سطرٌ في السجلّ يقول
         إن المصدر أهدأ من اللازم أنفع من تخمين المستخدم.
+
+        يعيد الذروة المقيسة (أو ``None``) ليعرف التفريغ أن المسار صامت.
         """
         try:
             levels = self.ffmpeg.audio_levels(media_path)
         except Exception as exc:
             logger.debug(f"تعذّر قياس مستوى الصوت: {exc}")
-            return
+            return None
         if not levels or "peak_db" not in levels:
             logger.debug("قياس مستوى الصوت لم يُرجع قيمًا.")
-            return
+            return None
         peak = levels["peak_db"]
         mean = levels.get("mean_db")
         detail = f"ذروة {peak:.1f} dBFS" + (
             f" · متوسّط {mean:.1f} dBFS" if mean is not None else "")
-        if peak < self.ffmpeg.QUIET_PEAK_DBFS:
+        silent = getattr(self.ffmpeg, "SILENT_PEAK_DBFS", None)
+        if silent is not None and peak < silent:
+            logger.warning(
+                f"المسار الصوتي صامت ({detail}): لا كلام لتفريغه. "
+                "يُبنى المستند من الشاشة وحدها.")
+        elif peak < self.ffmpeg.QUIET_PEAK_DBFS:
             logger.warning(
                 f"المصدر هادئ ({detail}). "
                 + ("أُطبّق توحيد المستوى قبل التفريغ."
@@ -148,6 +156,7 @@ class MediaStagesMixin:
                    "توحيد المستوى معطَّل — متوقَّعٌ ضياع مقاطع من التفريغ."))
         else:
             logger.info(f"مستوى الصوت: {detail}")
+        return float(peak)
 
     # ------------------------------------------------------------------
     def _validate_input(self, video_path: Path,

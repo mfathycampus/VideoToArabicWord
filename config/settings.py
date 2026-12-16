@@ -646,7 +646,8 @@ class SpeakersConfig(BaseModel):
     enabled: bool = False
     #: عدد المتحدّثين إن كان معروفًا؛ 0 = يُقدَّر من الصوت.
     count: int = Field(default=0, ge=0, le=20)
-    #: عتبة جمع الأدوار في متحدّث واحد. أعلى = متحدّثون أكثر.
+    #: عتبة جمع الأدوار في متحدّث واحد. أعلى = متحدّثون أقلّ (توثيق sherpa-onnx:
+    #: «A larger cluster_threshold leads to fewer clusters»).
     threshold: float = Field(default=0.5, gt=0.0, lt=1.0)
     #: المتحدّث الأطول كلامًا.
     main_label: str = "المعلّم"
