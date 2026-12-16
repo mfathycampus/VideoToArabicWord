@@ -68,6 +68,53 @@ def test_a_tie_goes_to_whoever_spoke_first():
     assert dz.speaker_labels([Turn(0, 5, 1), Turn(5, 10, 0)])[1] == "المعلّم"
 
 
+# ── الاجتماع والمناظرة: أسماء محايدة (1.28.2) ───────────────────────────
+def test_no_dominant_speaker_gets_neutral_names():
+    turns = [Turn(0, 40, 4), Turn(41, 70, 2), Turn(71, 100, 9)]   # 40٪ أطولهم
+    assert dz.speaker_labels(turns, neutral_label="متحدّث") == {
+        4: "متحدّث 1", 2: "متحدّث 2", 9: "متحدّث 3"}
+
+
+def test_a_dominant_teacher_keeps_teacher_and_student():
+    assert dz.speaker_labels(LESSON_TURNS, neutral_label="متحدّث") == {
+        7: "المعلّم", 3: "طالب"}
+
+
+def test_neutral_names_are_opt_in():
+    turns = [Turn(0, 40, 4), Turn(41, 70, 2), Turn(71, 100, 9)]
+    assert dz.speaker_labels(turns)[4] == "المعلّم"
+
+
+# ── التشظّي: دمج الضئيلين (1.28.2) ──────────────────────────────────────
+def _fragmented():
+    """مناظرة: أربعة رئيسيّون، وتسعة «متحدّثين» بثانية أو ثانيتين لكلٍّ."""
+    turns = [Turn(0, 60, 0), Turn(60, 120, 1), Turn(120, 180, 2), Turn(180, 240, 3)]
+    for n in range(9):
+        start = 30.0 + 25 * n
+        turns.append(Turn(start, start + 1.5, 10 + n))
+    return sorted(turns, key=lambda t: t.start)
+
+
+def test_minor_speakers_fold_into_the_nearest_major_one():
+    folded = dz.fold_minor_speakers(_fragmented())
+    assert {t.speaker for t in folded} == {0, 1, 2, 3}
+    # دورٌ صغير عند 30 ث يقع داخل كلام المتحدّث 0
+    assert next(t for t in folded if t.start == 30.0).speaker == 0
+    assert len(folded) == len(_fragmented())                  # لا دور يضيع
+
+
+def test_a_plausible_count_is_left_alone():
+    # معلّم وستّة طلاب، كلٌّ بسؤال قصير: ليس تشظّيًا.
+    turns = [Turn(0, 300, 0)] + [Turn(300 + 10 * n, 305 + 10 * n, n + 1)
+                                 for n in range(6)]
+    assert dz.fold_minor_speakers(turns) == turns
+
+
+def test_folding_needs_two_major_speakers():
+    turns = [Turn(0, 300, 0)] + [Turn(300 + 3 * n, 301 + 3 * n, n + 1) for n in range(9)]
+    assert dz.fold_minor_speakers(turns) == turns
+
+
 # ── الإسناد ──────────────────────────────────────────────────────────
 def test_each_segment_takes_the_speaker_it_overlaps_most():
     out = dz.assign_speakers(_lesson(), LESSON_TURNS)
@@ -346,6 +393,9 @@ def pipeline_factory(tmp_path):
         config.document.export_subtitles = True
         config.speakers.enabled = enabled
         config.speakers.count = 2
+        # هذه الاختبارات عن وصول الأسماء لا عن اختيارها: النصيبان هنا متقاربان
+        # (9 ث مقابل 8)، فالتسمية المحايدة كانت ستختار «متحدّث 1/2».
+        config.speakers.neutral_label = ""
         pipeline = VideoToDocPipeline(tmp_path / "out", config,
                                       transcriber=transcriber or StubTranscriber(),
                                       model_manager=StubModelManager())
@@ -526,3 +576,19 @@ def test_declining_the_download_still_processes(started):
 def test_no_question_when_speakers_are_off(started):
     assert started(enabled=False) is False
     assert started.asked == []
+
+
+def test_auto_count_folds_fragments_and_says_so(pipeline_factory):
+    pipeline = pipeline_factory()
+    pipeline.config.speakers.count = 0
+    pipeline.diarization_runner = lambda *a, **k: _fragmented_short()
+    pipeline.run(VIDEO)
+    assert any("دُمج الضئيلون" in note for note in pipeline.last_notes)
+
+
+def _fragmented_short():
+    """مثل ``_fragmented`` على طول فيديو الاختبار (18 ث)."""
+    turns = [Turn(0.0, 4.5, 0), Turn(5.0, 13.0, 1), Turn(13.5, 18.0, 0)]
+    for n in range(9):
+        turns.append(Turn(1.0 + 1.8 * n, 1.2 + 1.8 * n, 10 + n))
+    return sorted(turns, key=lambda t: t.start)

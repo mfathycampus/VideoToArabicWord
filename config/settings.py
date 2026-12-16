@@ -653,6 +653,9 @@ class SpeakersConfig(BaseModel):
     main_label: str = "المعلّم"
     #: البقية، مرقّمين إن كانوا أكثر من واحد.
     other_label: str = "طالب"
+    #: حين لا يأخذ الأطول كلامًا أغلب الوقت (اجتماع، مناظرة): «متحدّث 1»…
+    #: فارغ = «معلّم/طالب» دائمًا كما في 1.28.0.
+    neutral_label: str = "متحدّث"
 
 
 class AppConfig(BaseModel):

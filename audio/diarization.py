@@ -11,7 +11,8 @@
 ستجد النسخة الخاطئة. في عملية مستقلّة لكلٍّ نسخته، والإلغاء إنهاؤها.
 
 **التسمية:** المتحدّث الأطول كلامًا «المعلّم»، والبقية «طالب 1»، «طالب 2»…
-بترتيب أول ظهور. الاسمان قابلان للتغيير في الإعداد (‏``speakers``).
+بترتيب أول ظهور. وإن لم يأخذ الأطول كلامًا أغلب الوقت (اجتماع، مناظرة) فالكلّ
+«متحدّث 1»، «متحدّث 2»… الأسماء قابلة للتغيير في الإعداد (‏``speakers``).
 
 **النماذج:** 47MB تُنزّل مرّة من إصدارات sherpa-onnx على GitHub بتجزئة
 SHA-256 ثابتة، وبإذن المستخدم نفسه الذي يأذن بتنزيل نموذج التفريغ.
@@ -302,11 +303,68 @@ def _overlap(a_start: float, a_end: float, b_start: float, b_end: float) -> floa
     return max(0.0, min(a_end, b_end) - max(a_start, b_start))
 
 
+#: في التقدير التلقائي، أكثر من هذا العدد من المتحدّثين علامةُ تشظٍّ لا حقيقة:
+#: رُصد (1.28.0، مناظرة عبر مكالمة فيديو، 10 دقائق، أربعة ظاهرون): 17 متحدّثًا،
+#: عشرةٌ منهم أقلّ من 15 ثانية لكلٍّ. الصراخ والكلام المتداخل وضغط صوت
+#: المكالمة يقسم الصوت الواحد بصماتٍ متباعدة.
+MAX_PLAUSIBLE_SPEAKERS = 8
+#: عند التشظّي: متحدّثٌ مجموع كلامه أقلّ من هذه النسبة من الكلام كلّه (ولا أقلّ
+#: من ``MIN_FOLD_SECONDS``) يُعاد كل دورٍ له إلى أقرب دورٍ زمنًا لمتحدّث رئيس.
+#: لا يُمسّ صفٌّ بستّة طلاب يسأل كلٌّ منهم سؤالًا: التشظّي شرطٌ قبل الدمج.
+MINOR_SPEAKER_SHARE = 0.03
+MIN_FOLD_SECONDS = 5.0
+#: نصيب الأطول كلامًا تحته لا «معلّم» في التسجيل: اجتماعٌ أو مناظرة. في
+#: الحصّة يأخذ المعلّم أغلب الوقت؛ في المناظرة المذكورة أعلاه أخذ أطولهم 49٪.
+TEACHER_MIN_SHARE = 0.60
+
+
+def _talk_time(turns: Sequence[Turn]) -> Dict[int, float]:
+    talk: Dict[int, float] = {}
+    for turn in turns:
+        talk[turn.speaker] = talk.get(turn.speaker, 0.0) + (turn.end - turn.start)
+    return talk
+
+
+def fold_minor_speakers(turns: Sequence[Turn]) -> List[Turn]:
+    """يدمج المتحدّثين الضئيلين في الرئيسيّين حين يدلّ عددهم على تشظٍّ.
+
+    يُستعمل في التقدير التلقائي وحده: من حدّد عدد المتحدّثين حدّده sherpa.
+    كل دورٍ لضئيل يأخذ متحدّث أقرب دورٍ رئيسيّ إليه زمنًا — الكلام المتداخل
+    يقع عادةً بين دورين لمن يتجادلان.
+    """
+    talk = _talk_time(turns)
+    if len(talk) <= MAX_PLAUSIBLE_SPEAKERS:
+        return list(turns)
+    total = sum(talk.values())
+    floor = max(MIN_FOLD_SECONDS, MINOR_SPEAKER_SHARE * total)
+    major = {s for s, t in talk.items() if t >= floor}
+    if len(major) < 2:
+        # كلّهم ضئيلون إلا واحدًا: لا دليل على من هو من. يُترك كما هو.
+        return list(turns)
+    anchors = [t for t in turns if t.speaker in major]
+
+    def gap(a: Turn, b: Turn) -> float:
+        return max(0.0, max(a.start, b.start) - min(a.end, b.end))
+
+    folded: List[Turn] = []
+    for turn in turns:
+        if turn.speaker in major:
+            folded.append(turn)
+            continue
+        nearest = min(anchors, key=lambda a: (gap(turn, a), abs(a.start - turn.start)))
+        folded.append(Turn(turn.start, turn.end, nearest.speaker))
+    return folded
+
+
 def speaker_labels(turns: Sequence[Turn], main_label: str = "المعلّم",
-                   other_label: str = "طالب") -> Dict[int, str]:
+                   other_label: str = "طالب",
+                   neutral_label: Optional[str] = None) -> Dict[int, str]:
     """الأطول كلامًا ``main_label``، والبقية مرقّمون بترتيب أول ظهور.
 
     متحدّث واحد: لا تسمية لأحد — «المعلّم:» أمام كل فقرة ضجيج لا معلومة.
+
+    ``neutral_label``: إن لم يبلغ نصيب الأطول كلامًا ``TEACHER_MIN_SHARE`` فليس
+    في التسجيل معلّمٌ وطلاب — الكلّ «متحدّث 1»، «متحدّث 2» بترتيب الظهور.
     """
     talk: Dict[int, float] = {}
     first: Dict[int, float] = {}
@@ -315,6 +373,10 @@ def speaker_labels(turns: Sequence[Turn], main_label: str = "المعلّم",
         first.setdefault(turn.speaker, turn.start)
     if len(talk) < 2:
         return {}
+    total = sum(talk.values())
+    if neutral_label and total > 0 and max(talk.values()) / total < TEACHER_MIN_SHARE:
+        ordered = sorted(talk, key=lambda s: first[s])
+        return {s: f"{neutral_label} {i}" for i, s in enumerate(ordered, start=1)}
     main = max(talk, key=lambda s: (talk[s], -first[s]))
     others = sorted((s for s in talk if s != main), key=lambda s: first[s])
     labels = {main: main_label}
@@ -327,13 +389,14 @@ def speaker_labels(turns: Sequence[Turn], main_label: str = "المعلّم",
 
 def assign_speakers(transcript: TranscriptionResult, turns: Sequence[Turn],
                     main_label: str = "المعلّم",
-                    other_label: str = "طالب") -> TranscriptionResult:
+                    other_label: str = "طالب",
+                    neutral_label: Optional[str] = None) -> TranscriptionResult:
     """نسخةٌ من التفريغ، لكل مقطع متحدّثه: صاحب أطول تداخل زمني معه.
 
     مقطعٌ لا يتداخل مع أي دور (صمتٌ عند VAD التمييز) يأخذ متحدّث أقرب دور.
     لا يُغيَّر النصّ ولا التوقيت.
     """
-    labels = speaker_labels(turns, main_label, other_label)
+    labels = speaker_labels(turns, main_label, other_label, neutral_label)
     if not labels:
         return transcript.model_copy(update={"segments": [
             s.model_copy(update={"speaker": None}) for s in transcript.segments]})
