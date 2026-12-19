@@ -29,7 +29,7 @@ def is_trial() -> bool:
     try:
         from licensing import app_gate
 
-        return app_gate.is_trial()
+        return app_gate.watermarked()
     except Exception:                                   # noqa: BLE001
         return False
 
