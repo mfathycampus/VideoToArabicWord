@@ -299,6 +299,8 @@ class ScreenGuideDialog(QDialog):
             self._refresh_setup()
             return
         self.outputs = result["outputs"]
+        from licensing import app_gate
+        app_gate.consume_screen_guide_trial()
         note = (f" · استُبدل التسجيل الأقدم «{result['replaced']}»"
                 if result.get("replaced") else "")
         self._show_review(

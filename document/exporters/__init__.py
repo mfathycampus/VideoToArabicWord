@@ -146,6 +146,14 @@ def write_exports(ctx: ExportContext,
         if exporter is None:
             logger.warning(f"صيغة إخراج غير معروفة، تُخطّت: {name}")
             continue
+        from licensing.app_gate import export_allowed, upgrade_message
+
+        if not export_allowed(name):
+            reason = upgrade_message(name)
+            logger.info(f"صيغة «{name}» خارج الباقة: {reason}")
+            if unavailable is not None:
+                unavailable[name] = reason
+            continue
         reason = _exporter_unavailable(exporter)
         if reason:
             logger.info(f"صيغة «{name}» غير متاحة على هذا الجهاز: {reason}")
@@ -168,3 +176,4 @@ def write_exports(ctx: ExportContext,
     if written:
         logger.info("مخرجات إضافية: " + "، ".join(p.name for p in written))
     return written
+

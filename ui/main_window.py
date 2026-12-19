@@ -1804,9 +1804,29 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         if dialog.result_path is not None:
             self._set_source(dialog.result_path, audio_only=False)
 
+    def _show_upgrade(self, feature: str) -> None:
+        """رسالة ترقية تسمّي الميزة والباقة وتفتح صفحة الباقات."""
+        from licensing import app_gate
+        box = QMessageBox(self)
+        box.setWindowTitle("ترقية الباقة")
+        box.setText(app_gate.upgrade_message(feature))
+        open_site = box.addButton("فتح getmaeen.com",
+                                  QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("إغلاق", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is open_site:
+            from PyQt6.QtCore import QUrl
+            from PyQt6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl("https://getmaeen.com"))
+
     def open_screen_guide(self) -> None:
         """«سجّلني — دليل خطوة بخطوة»: نافذة التسجيل والمراجعة."""
         if not self._license_allows_processing():
+            return
+        from licensing import app_gate
+        allowed, _trial = app_gate.screen_guide_status()
+        if not allowed:
+            self._show_upgrade("screen_guide")
             return
         from ui.screenguide_dialog import ScreenGuideDialog
 

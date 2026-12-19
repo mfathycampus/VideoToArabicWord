@@ -864,6 +864,44 @@ test("صفحة الإدارة تعرض السجلّ مهرّبًا", async () =>
   assert.ok(!html.includes("<img"));
 });
 
+// ══ صلاحيات الباقات في العقد الموقّع ═══════════════════════════════
+test("entitlements: free lease is Word-only, watermarked, 30 managed minutes", async () => {
+  const env = makeEnv();
+  const code = await newCode(env, { tier: "free" });
+  const reply = await activate(env, code, DEVICE);
+  assert.equal(reply.status, 200, reply.text);
+  const payload = JSON.parse(Buffer.from(reply.data.lease.split(".")[1], "base64url").toString());
+  assert.deepEqual(payload.entitlements.exports, ["docx"]);
+  assert.equal(payload.entitlements.watermark, true);
+  assert.equal(payload.entitlements.devices, 1);
+  assert.equal(payload.entitlements.managed_minutes, 30);
+  assert.equal(payload.entitlements.scorm, false);
+  assert.equal(payload.entitlements.education, false);
+  assert.equal(payload.entitlements.batch, false);
+  assert.equal(payload.entitlements.translation, false);
+  assert.equal(payload.entitlements.screen_guide, false);
+  assert.equal(payload.entitlements.screen_guide_trial_uses, 1);
+  assert.equal(payload.grace_days, 7); // 7 إعادة تحقق + 7 سماح = 14 دون اتصال
+});
+
+test("entitlements: basic exports all but SCORM/education; education opens them", async () => {
+  const env = makeEnv();
+  const basic = await activate(env, await newCode(env, { tier: "solo", max_devices: 2 }), DEVICE);
+  const bp = JSON.parse(Buffer.from(basic.data.lease.split(".")[1], "base64url").toString());
+  assert.ok(bp.entitlements.exports.includes("pdf"));
+  assert.ok(!bp.entitlements.exports.includes("scorm"));
+  assert.equal(bp.entitlements.watermark, false);
+  const edu = await activate(env, await newCode(env, { tier: "education", max_devices: 5 }), DEVICE);
+  assert.equal(edu.status, 200, edu.text);
+  const ep = JSON.parse(Buffer.from(edu.data.lease.split(".")[1], "base64url").toString());
+  assert.ok(ep.entitlements.exports.includes("scorm"));
+  assert.equal(ep.entitlements.education, true);
+  assert.equal(ep.entitlements.managed_minutes, 1800);
+  assert.equal(ep.entitlements.screen_guide, true);
+  assert.equal(bp.entitlements.screen_guide, false);
+});
+
+
 test("free plan: monthly ensure resets to target once per month", async () => {
   const wallet = new Wallet({ storage: new FakeStorage() });
   const call = async (body) => (await wallet.fetch(new Request("https://x/", {
