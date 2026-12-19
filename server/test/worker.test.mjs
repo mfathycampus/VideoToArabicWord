@@ -864,22 +864,6 @@ test("صفحة الإدارة تعرض السجلّ مهرّبًا", async () =>
   assert.ok(!html.includes("<img"));
 });
 
-test("free plan: monthly ensure resets to target once per month", async () => {
-  const wallet = new Wallet({ storage: new FakeStorage() });
-  const call = async (body) => (await wallet.fetch(new Request("https://x/", {
-    method: "POST", body: JSON.stringify(body),
-  }))).json();
-  let r = await call({ op: "free_ensure", month: "2026-12", target_units: 3000 });
-  assert.equal(r.units, 3000);
-  r = await call({ op: "reserve", want: 1000, max_concurrent: 3 });
-  assert.equal(r.units, 2000);
-  r = await call({ op: "free_ensure", month: "2026-12", target_units: 3000 });
-  assert.equal(r.units, 2000);
-  r = await call({ op: "free_ensure", month: "2027-01", target_units: 3000 });
-  assert.equal(r.units, 3000);
-});
-
-
 // ══ صلاحيات الباقات في العقد الموقّع ═══════════════════════════════
 test("entitlements: free lease is Word-only, watermarked, 30 managed minutes", async () => {
   const env = makeEnv();
@@ -915,6 +899,22 @@ test("entitlements: basic exports all but SCORM/education; education opens them"
   assert.equal(ep.entitlements.managed_minutes, 1800);
   assert.equal(ep.entitlements.screen_guide, true);
   assert.equal(bp.entitlements.screen_guide, false);
+});
+
+
+test("free plan: monthly ensure resets to target once per month", async () => {
+  const wallet = new Wallet({ storage: new FakeStorage() });
+  const call = async (body) => (await wallet.fetch(new Request("https://x/", {
+    method: "POST", body: JSON.stringify(body),
+  }))).json();
+  let r = await call({ op: "free_ensure", month: "2026-12", target_units: 3000 });
+  assert.equal(r.units, 3000);
+  r = await call({ op: "reserve", want: 1000, max_concurrent: 3 });
+  assert.equal(r.units, 2000);
+  r = await call({ op: "free_ensure", month: "2026-12", target_units: 3000 });
+  assert.equal(r.units, 2000);
+  r = await call({ op: "free_ensure", month: "2027-01", target_units: 3000 });
+  assert.equal(r.units, 3000);
 });
 
 // ══ أمان: تجاوز الرصيد، كتل المحتوى، الحدّ الساعي، الكود المخصّص، المعدّل ══
