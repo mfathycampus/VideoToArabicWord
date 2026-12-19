@@ -121,7 +121,7 @@ def managed_allowed() -> bool:
     كود «مفتاحك» أو التجربة لا رصيد له عند الخادم: عرض الخيار له يقود
     المستخدم إلى رفضٍ لا يفهم سببه.
     """
-    return current_tier() in ("managed", "free")
+    return current_tier() in ("managed", "free", "education")
 
 
 def is_trial() -> bool:
@@ -133,16 +133,33 @@ def is_free() -> bool:
 
 
 def entitlements() -> dict:
-    """صلاحيات العقد الموقّع: watermark/managed_remaining/reset_date."""
+    """صلاحيات العقد الموقّع كاملة (انظر ``licensing.entitlements``)."""
+    from licensing.entitlements import resolve
+
     lease = current_lease()
     extra = (getattr(lease, "extra", None) or {}) if lease else {}
     tier = current_tier()
-    return {
-        "tier": tier,
-        "watermark": bool(extra.get("watermark")) or tier in ("trial", "free"),
-        "managed_remaining": extra.get("managed_remaining"),
-        "reset_date": extra.get("reset_date"),
-    }
+    return {"tier": tier, **resolve(tier, extra),
+            "managed_remaining": extra.get("managed_remaining"),
+            "reset_date": extra.get("reset_date")}
+
+
+def export_allowed(fmt: str) -> bool:
+    from licensing.entitlements import can_export
+
+    return can_export(entitlements(), fmt)
+
+
+def feature_allowed(feature: str) -> bool:
+    from licensing.entitlements import feature_allowed as _allowed
+
+    return _allowed(entitlements(), feature)
+
+
+def upgrade_message(feature: str) -> str:
+    from licensing.entitlements import upgrade_message as _message
+
+    return _message(feature)
 
 
 def watermarked() -> bool:
@@ -235,3 +252,4 @@ def _install(lease_text: str, app_version: str) -> Verdict:
     verdict = evaluate(store(), device_id())
     logger.info(f"الترخيص: {verdict.status.value} — {verdict.message}")
     return verdict
+
