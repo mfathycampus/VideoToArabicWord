@@ -53,3 +53,9 @@ node --test test/worker.test.mjs
 
 ## صفحات العميل
 `/privacy` و`/terms` — مسودّتان عمليتان تحتاجان مراجعة قانونية قبل الاعتماد.
+
+## النشر التلقائي والنطاق
+
+من 2026-12-19 الـWorker مربوط بـ Cloudflare Workers Builds على هذا المستودع:
+كل دمج إلى `main` ينشر تلقائيًا (الجذر `server`، أمر النشر `npx wrangler deploy`).
+لوحة الإدارة على https://license.getmaeen.com/admin
