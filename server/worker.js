@@ -119,6 +119,7 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:14px}
         <option value="solo|2" selected>مفتاحك – فرد</option>
         <option value="team|5">مفتاحك – فريق</option>
         <option value="managed|1">مُدار – فرد (رصيد دقائق)</option>
+        <option value="free|1">مجاني – 30 دقيقة مُدارة شهريًا (علامة مائية)</option>
       </select>
     </div>
     <div>
@@ -245,10 +246,11 @@ let planTouched = false;
 function tierChanged() {
   const [kind, devices] = document.getElementById("tier").value.split("|");
   document.getElementById("devices").value = devices;
-  document.getElementById("creditBox").style.display = kind === "managed" ? "" : "none";
+  document.getElementById("creditBox").style.display = (kind === "managed" || kind === "free") ? "" : "none";
+  if (kind === "free") document.getElementById("credit").value = 30;
   // الرصيد هو الحدّ، فالكود المُدار طويل الصلاحية افتراضيًا — لكن إن اختار
   // المشرف مدةً بنفسه (تجربة أسبوع مثلًا) فلا نُغيّرها عليه.
-  if (kind === "managed" && !planTouched) {
+  if ((kind === "managed" || kind === "free") && !planTouched) {
     document.getElementById("plan").value = "365";
     planChanged();
   }
@@ -296,7 +298,7 @@ async function createCodes() {
       days, max_days: days, count: +document.getElementById("count").value || 1,
       plan: tierName() + " · " + planLabel(days),
       max_devices: Math.max(1, +document.getElementById("devices").value || 1),
-      managed: document.getElementById("tier").value.startsWith("managed"),
+      managed: ["managed","free"].includes(document.getElementById("tier").value.split("|")[0]),
       tier: document.getElementById("tier").value.split("|")[0],
       credit_minutes: +document.getElementById("credit").value || 0,
       note: document.getElementById("note").value.trim(),
@@ -689,6 +691,18 @@ async function signingKey(env) {
   }
 }
 
+const FREE_MONTHLY_MINUTES = 30;
+function nextResetEpoch(now = Date.now()) {
+  const d = new Date(now);
+  return Math.floor(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / 1000);
+}
+async function ensureFreeMonthly(env, code, stored) {
+  if (!env.WALLET || stored.tier !== "free") return null;
+  const cfg = await globalConfig(env);
+  return wallet(env, code, { op: "free_ensure", month: monthKey(),
+    target_units: Math.round((stored.free_monthly_minutes || FREE_MONTHLY_MINUTES) * cfg.units_per_minute) });
+}
+
 async function makeLease(env, fields) {
   // ترتيب المفاتيح أبجديٌّ إلزامًا: البرنامج يتحقّق من البايتات نفسها.
   const payload = JSON.stringify({
@@ -696,9 +710,14 @@ async function makeLease(env, fields) {
     grace_days: fields.grace_days, issued_at: fields.issued_at,
     max_days: fields.max_days, plan: fields.plan, recheck_at: fields.recheck_at,
     ...(fields.tier ? { tier: fields.tier } : {}),
+    ...(fields.watermark !== undefined ? { watermark: fields.watermark } : {}),
+    ...(fields.managed_remaining !== undefined
+      ? { managed_remaining: fields.managed_remaining } : {}),
+    ...(fields.reset_date !== undefined ? { reset_date: fields.reset_date } : {}),
   }, Object.keys({
     code: 0, device: 0, expires_at: 0, grace_days: 0, issued_at: 0,
-    max_days: 0, plan: 0, recheck_at: 0, tier: 0,
+    managed_remaining: 0, max_days: 0, plan: 0, recheck_at: 0,
+    reset_date: 0, tier: 0, watermark: 0,
   }).sort());
   const bytes = new TextEncoder().encode(payload);
   const key = await signingKey(env);
@@ -884,6 +903,7 @@ async function activate(request, env, renew) {
     await env.LICENSES.put(code, JSON.stringify(
       { ...withLicenseState(stored, state), last_seen: now }));
   }
+  await ensureFreeMonthly(env, code, stored);
   const expires = state.activated_at + (stored.days || 7) * 86400;
 
   const recheckDays = stored.recheck_days ?? 7;
@@ -896,6 +916,11 @@ async function activate(request, env, renew) {
       // «تجربة» تحمل علامة مائية في التطبيق أيًّا كانت مدّتها.
       tier: stored.tier || (stored.managed ? "managed"
         : (stored.plan || "").startsWith("تجربة") ? "trial" : ""),
+      ...(stored.tier === "free" ? {
+        watermark: true,
+        managed_remaining: FREE_MONTHLY_MINUTES,
+        reset_date: nextResetEpoch(),
+      } : {}),
     }),
     // عناوين الخادم الحالية (SERVER_ALIASES، مفصولة بفواصل): يحفظها التطبيق
     // سرًّا وينتقل إليها إن تغيّر العنوان، دون أن يراها العميل.
@@ -1048,7 +1073,16 @@ export class Wallet {
         { headers: { "content-type": "application/json" } });
     }
 
-    if (body.op === "get") {
+    if (body.op === "free_ensure") {
+      const swept = await this.sweep(now);
+      const month = await store.get("free_month");
+      let units = swept.units;
+      if (month !== body.month) {
+        units = Math.max(0, Math.round(body.target_units || 0));
+        await store.put({ units, free_month: body.month });
+      }
+      result = { units, month: body.month };
+    } else if (body.op === "get") {
       const swept = await this.sweep(now);
       const values = await store.get(["calls", "in", "out"]);
       result = {
@@ -1320,9 +1354,15 @@ async function managedBalance(request, env) {
   const auth = await managedAuth(request, env);
   if (auth.error) return auth.error;
   const cfg = await globalConfig(env);
+  await ensureFreeMonthly(env, auth.code, auth.stored);
   const info = await wallet(env, auth.code, { op: "get" });
+  const remaining = Math.max(0, toMinutes(info.units, cfg.units_per_minute));
   return json({
-    credit_minutes: Math.max(0, toMinutes(info.units, cfg.units_per_minute)),
+    credit_minutes: remaining,
+    managed_remaining: remaining,
+    watermark: auth.stored.tier === "free",
+    tier: auth.stored.tier || "managed",
+    reset_date: auth.stored.tier === "free" ? nextResetEpoch() : null,
     enabled: cfg.enabled,
     expires_at: auth.stored.activated_at + (auth.stored.days || 7) * 86400,
   });
@@ -1414,6 +1454,7 @@ async function managedMessages(request, env, ctx) {
     num(env.MAX_OUTPUT_TOKENS, 16000),
     Math.max(1, Math.floor(Number(input.max_tokens) || 1024)));
 
+  await ensureFreeMonthly(env, code, auth.stored);
   const hold = await wallet(env, code, {
     op: "reserve", want: estimateUnits(outgoing, outgoing.max_tokens),
     max_concurrent: num(env.MAX_CONCURRENT, 3),
@@ -1424,7 +1465,11 @@ async function managedMessages(request, env, ctx) {
           "طلبات متزامنة كثيرة لهذا الكود. أعد المحاولة بعد لحظات.",
           { "retry-after": "5" })
       : managedError(402, "billing_error",
-          "نفد رصيد الدقائق. اشحن رصيدك ثم أعد المحاولة.");
+          auth.stored.tier === "free"
+            ? "نفدت دقائق الخطة المجانية هذا الشهر. تتجدد في "
+              + new Date(nextResetEpoch() * 1000).toISOString().slice(0, 10)
+              + "، ويمكنك المتابعة بالمعالجة المحلية الآن."
+            : "نفد رصيد الدقائق. اشحن رصيدك ثم أعد المحاولة.");
   }
   const settle = (extra) =>
     wallet(env, code, { op: "settle", id: hold.id, take: hold.take, ...extra });
@@ -1717,16 +1762,18 @@ async function route(request, env, ctx) {
           grace_days: clampInt(body.grace_days, 0, 90, 3),
           plan: String(body.plan || "").slice(0, 80),
           note: String(body.note || "").slice(0, 120),
-          ...(["trial", "solo", "team", "managed"].includes(body.tier)
+          ...(["trial", "solo", "team", "managed", "free"].includes(body.tier)
               ? { tier: body.tier } : {}),
-          max_devices: clampInt(body.max_devices, 1, 50, 1),
-          ...(body.managed ? { managed: true } : {}),
+          max_devices: body.tier === "free" ? 1 : clampInt(body.max_devices, 1, 50, 1),
+          ...((body.managed || body.tier === "free") ? { managed: true } : {}),
+          ...(body.tier === "free" ? { free_monthly_minutes: FREE_MONTHLY_MINUTES } : {}),
           created_at: Math.floor(Date.now() / 1000),
         };
         for (const code of codes) {
           await env.LICENSES.put(code, JSON.stringify(record));
-          const credit = Number(body.credit_minutes) || 0;
-          if (body.managed && credit > 0) {
+          const credit = body.tier === "free" ? FREE_MONTHLY_MINUTES
+            : Number(body.credit_minutes) || 0;
+          if ((body.managed || body.tier === "free") && credit > 0) {
             await wallet(env, code, {
               op: "add",
               units: Math.round(credit * (await globalConfig(env)).units_per_minute),
