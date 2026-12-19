@@ -26,6 +26,7 @@ MANAGED_MODEL = "claude-sonnet-5"   # النموذج مفروض من الخاد�
 UNITS_PER_MINUTE = "8000"           # «نقطة» لكل دقيقة — تُعايَر بعد القياس
 MAX_OUTPUT_TOKENS = "16000"         # سقف الخرج للنداء الواحد
 MAX_CONCURRENT = "3"                # نداءات متزامنة لكل كود
+HOURLY_LIMIT_MINUTES = "60"         # حدّ صلب لاستهلاك كود واحد في الساعة (يُغيَّر من اللوحة)
 
 # أسرار الخدمة المُدارة (تُضبط بالأمر):
 #   wrangler secret put ANTHROPIC_API_KEY
