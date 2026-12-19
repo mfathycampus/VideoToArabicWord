@@ -146,7 +146,7 @@ const upstreamOk = (usage = { input_tokens: 1000, output_tokens: 200 }) =>
   new Response(JSON.stringify({ content: [{ type: "text", text: "تم" }], usage }), { status: 200 });
 
 // ══ ① المحفظة: الحجز العالق يُردّ، ومرّة واحدة ═══════════════════════
-test("حجزٌ لم يُسوَّ يعود إلى الرصيد بعد أن يُعدّ عالقًا", async () => {
+test("حجزٌ عالق يبقى مخصومًا بالتقدير ولا يُردّ تلقائيًّا", async () => {
   const env = makeEnv();
   await walletOp(env, "C", { op: "add", units: 10000 });
   const hold = await walletOp(env, "C", { op: "reserve", want: 4000 });
@@ -156,27 +156,28 @@ test("حجزٌ لم يُسوَّ يعود إلى الرصيد بعد أن يُع
   now += 9 * 60 * 1000;                               // ما زال ضمن المهلة
   assert.equal((await walletOp(env, "C", { op: "get" })).units, 6000);
 
-  now += 2 * 60 * 1000;                               // 11 دقيقة: النداء مات
-  assert.equal((await walletOp(env, "C", { op: "get" })).units, 10000);
+  now += 2 * 60 * 1000;                               // 11 دقيقة: عالق
+  // لا ردّ تلقائي: النداء قد يكون خُصم عند المزوّد ثم انقطع الطريق.
+  assert.equal((await walletOp(env, "C", { op: "get" })).units, 6000);
 });
 
-test("الحجز العالق لا يحجب نداءات الكود التالية ولا يترك الرصيد «نافدًا»", async () => {
+test("الحجز العالق لا يحجب التزامن لكنه لا يحرّر الرصيد", async () => {
   const env = makeEnv();
   await walletOp(env, "C", { op: "add", units: 3000 });
   await walletOp(env, "C", { op: "reserve", want: 3000 });       // أخذ الرصيد كله ومات
   assert.equal((await walletOp(env, "C", { op: "reserve", want: 100 })).reason, "empty");
   now += 11 * 60 * 1000;
-  const next = await walletOp(env, "C", { op: "reserve", want: 100 });
-  assert.equal(next.ok, true);
-  assert.equal(next.units, 2900);
+  // خانة التزامن تحرّرت، لكن الرصيد بقي مخصومًا بالتقدير.
+  assert.equal((await walletOp(env, "C", { op: "reserve", want: 100 })).reason, "empty");
+  assert.equal((await walletOp(env, "C", { op: "get" })).units, 0);
 });
 
-test("تسويةٌ تصل بعد ردّ الحجز العالق تخصم الفعلي ولا تردّ المحجوز مرّتين", async () => {
+test("تسويةٌ متأخرة بعد العالق تردّ الفرق بين التقدير والفعلي فقط", async () => {
   const env = makeEnv();
   await walletOp(env, "C", { op: "add", units: 10000 });
   const hold = await walletOp(env, "C", { op: "reserve", want: 4000 });
   now += 11 * 60 * 1000;
-  assert.equal((await walletOp(env, "C", { op: "get" })).units, 10000);
+  assert.equal((await walletOp(env, "C", { op: "get" })).units, 6000);
   const settled = await walletOp(env, "C", {
     op: "settle", id: hold.id, take: hold.take, actual: 1500, counted: true });
   assert.equal(settled.units, 8500);
@@ -223,13 +224,14 @@ test("نداءٌ ناجح يخصم الاستهلاك الفعلي ويعيد ا
   assert.equal(reply.headers.get("x-maeen-credit-minutes"), "9.8");
 });
 
-test("فشل الوصول إلى Claude لا يخصم شيئًا", async () => {
+test("انقطاع بعد إرسال الطلب يُسوّى بالتقدير لا بصفر", async () => {
   const env = makeEnv();
   const code = await managedCode(env, 10);
   globalThis.fetch = async () => { throw new Error("network down"); };
   const reply = await messages(env, code);
   assert.equal(reply.status, 502);
-  assert.equal((await walletOp(env, code, { op: "get" })).units, 80000);
+  // التقدير: دخل «مرحبا» (3) + 5×1000 خرج = 5003 خُصمت، لا صفر.
+  assert.equal((await walletOp(env, code, { op: "get" })).units, 80000 - 5003);
 });
 
 test("لا إعادة محاولة حين لا يبقى من الميزانية ما يكفي — يعود الخطأ العابر فورًا", async () => {
@@ -875,4 +877,93 @@ test("free plan: monthly ensure resets to target once per month", async () => {
   assert.equal(r.units, 2000);
   r = await call({ op: "free_ensure", month: "2027-01", target_units: 3000 });
   assert.equal(r.units, 3000);
+});
+
+// ══ أمان: تجاوز الرصيد، كتل المحتوى، الحدّ الساعي، الكود المخصّص، المعدّل ══
+test("حجزٌ أكبر من الرصيد يُرفض ولا يصير الرصيد سالبًا", async () => {
+  const env = makeEnv();
+  await walletOp(env, "C", { op: "add", units: 1000 });
+  const hold = await walletOp(env, "C", { op: "reserve", want: 5000 });
+  assert.equal(hold.ok, false);
+  assert.equal(hold.reason, "empty");
+  assert.equal((await walletOp(env, "C", { op: "get" })).units, 1000);
+});
+
+test("رصيدٌ صغير يقلّص max_tokens على قدره بدل فتح نداء ضخم", async () => {
+  const env = makeEnv();
+  const code = await managedCode(env, 1);                        // 8000 نقطة
+  let sent = null;
+  globalThis.fetch = async (url, init) => { sent = JSON.parse(init.body); return upstreamOk(); };
+  const reply = await call(env, "POST", "/v1/messages", {
+    headers: { "x-api-key": code, "x-device": DEVICE },
+    body: { max_tokens: 16000, messages: [{ role: "user", content: "مرحبا" }] },
+  });
+  assert.equal(reply.status, 200, reply.text);
+  assert.ok(sent.max_tokens < 16000, String(sent.max_tokens));
+  assert.ok(sent.max_tokens * 5 <= 8000, String(sent.max_tokens));
+});
+
+test("دخلٌ وحده أكبر من الرصيد يُرفض قبل النداء", async () => {
+  const env = makeEnv();
+  const code = await managedCode(env, 1);
+  let called = false;
+  globalThis.fetch = async () => { called = true; return upstreamOk(); };
+  const reply = await call(env, "POST", "/v1/messages", {
+    headers: { "x-api-key": code, "x-device": DEVICE },
+    body: { max_tokens: 100, messages: [{ role: "user", content: "x".repeat(40000) }] },
+  });
+  assert.equal(reply.status, 402);
+  assert.equal(called, false);
+});
+
+test("كتل document وtool_result وروابط الصور تُرفض، وtext/image تمرّ", async () => {
+  const env = makeEnv();
+  const code = await managedCode(env, 10);
+  globalThis.fetch = async () => upstreamOk();
+  const send = (content) => call(env, "POST", "/v1/messages", {
+    headers: { "x-api-key": code, "x-device": DEVICE },
+    body: { max_tokens: 100, messages: [{ role: "user", content }] },
+  });
+  assert.equal((await send([{ type: "document",
+    source: { type: "base64", media_type: "application/pdf", data: "AA" } }])).status, 400);
+  assert.equal((await send([{ type: "tool_result", content: "x" }])).status, 400);
+  assert.equal((await send([{ type: "image",
+    source: { type: "url", url: "https://example.com/a.jpg" } }])).status, 400);
+  assert.equal((await send([{ type: "text", text: "مرحبا" },
+    { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "AA" } }])).status, 200);
+});
+
+test("الحدّ الساعي لكل كود يرفض ما فوقه بـ429", async () => {
+  const env = makeEnv();
+  await walletOp(env, "C", { op: "add", units: 100000 });
+  const first = await walletOp(env, "C",
+    { op: "reserve", want: 4000, hour_limit_units: 5000 });
+  assert.equal(first.ok, true);
+  const second = await walletOp(env, "C",
+    { op: "reserve", want: 4000, hour_limit_units: 5000 });
+  assert.equal(second.ok, false);
+  assert.equal(second.reason, "hourly");
+  assert.ok(second.retry_after > 0);
+});
+
+test("كودٌ مخصّص قصير يُرفض عند الإصدار", async () => {
+  const env = makeEnv();
+  const short = await call(env, "POST", "/admin/codes",
+    { admin: true, body: { code: "VTAW-AAAA", days: 7 } });
+  assert.equal(short.status, 400);
+  const ok = await call(env, "POST", "/admin/codes",
+    { admin: true, body: { code: "VTAW-AAAA-BBBB-CCCC", days: 7 } });
+  assert.equal(ok.status, 200, ok.text);
+});
+
+test("rate limiting داخلي: إغراق /activate من IP واحد يُرفض بـ429", async () => {
+  const env = makeEnv();
+  let last = null;
+  for (let i = 0; i < 25; i += 1) {
+    last = await call(env, "POST", "/activate", {
+      headers: { "cf-connecting-ip": "203.0.113.9" },
+      body: { code: "VTAW-AAAA-BBBB-CCCC-DDDD", device: DEVICE },
+    });
+  }
+  assert.equal(last.status, 429);
 });
