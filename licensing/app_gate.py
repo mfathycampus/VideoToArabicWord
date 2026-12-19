@@ -144,16 +144,24 @@ def entitlements() -> dict:
             "reset_date": extra.get("reset_date")}
 
 
+def _resolved():
+    from licensing.entitlements import resolve
+
+    lease = current_lease()
+    extra = (getattr(lease, "extra", None) or {}) if lease else {}
+    return resolve(current_tier(), extra)
+
+
 def export_allowed(fmt: str) -> bool:
     from licensing.entitlements import can_export
 
-    return can_export(entitlements(), fmt)
+    return can_export(_resolved(), fmt)
 
 
 def feature_allowed(feature: str) -> bool:
     from licensing.entitlements import feature_allowed as _allowed
 
-    return _allowed(entitlements(), feature)
+    return _allowed(_resolved(), feature)
 
 
 def upgrade_message(feature: str) -> str:
