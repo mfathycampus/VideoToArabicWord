@@ -68,13 +68,14 @@ def resolve(tier: str, extra: dict | None = None) -> Entitlements:
         exports = signed.get("exports")
         if isinstance(exports, list):
             base["exports"] = [str(e) for e in exports]
+        target = cast("dict[str, object]", cast(object, base))
         for key in _BOOL_KEYS:
             if isinstance(signed.get(key), bool):
-                base[key] = signed[key]  # type: ignore[literal-required]
+                target[key] = signed[key]
         for key in _INT_KEYS:
             value = signed.get(key)
             if isinstance(value, int) and not isinstance(value, bool):
-                base[key] = value  # type: ignore[literal-required]
+                target[key] = value
     if (extra or {}).get("watermark") is not None:
         base["watermark"] = bool((extra or {})["watermark"]) or base["watermark"]
     return base
