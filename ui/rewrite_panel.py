@@ -33,6 +33,9 @@ def format_usage_rows(info: dict) -> str:
     from datetime import datetime
 
     lines = [f"الرصيد المتبقي: {float(info.get('credit_minutes') or 0):g} دقيقة"]
+    if info.get("reset_date"):
+        lines.append("يتجدد رصيد الخطة المجانية في: " + datetime.fromtimestamp(
+            int(info["reset_date"])).strftime("%Y-%m-%d"))
     calls = list(info.get("calls") or [])
     total = sum(float(c.get("minutes") or 0) for c in calls)
     lines.append(f"عدد العمليات المسجّلة: {len(calls)} · "
