@@ -121,11 +121,32 @@ def managed_allowed() -> bool:
     كود «مفتاحك» أو التجربة لا رصيد له عند الخادم: عرض الخيار له يقود
     المستخدم إلى رفضٍ لا يفهم سببه.
     """
-    return current_tier() == "managed"
+    return current_tier() in ("managed", "free")
 
 
 def is_trial() -> bool:
     return current_tier() == "trial"
+
+
+def is_free() -> bool:
+    return current_tier() == "free"
+
+
+def entitlements() -> dict:
+    """صلاحيات العقد الموقّع: watermark/managed_remaining/reset_date."""
+    lease = current_lease()
+    extra = (getattr(lease, "extra", None) or {}) if lease else {}
+    tier = current_tier()
+    return {
+        "tier": tier,
+        "watermark": bool(extra.get("watermark")) or tier in ("trial", "free"),
+        "managed_remaining": extra.get("managed_remaining"),
+        "reset_date": extra.get("reset_date"),
+    }
+
+
+def watermarked() -> bool:
+    return bool(entitlements()["watermark"])
 
 
 def refresh_online(app_version: str = "") -> Verdict:

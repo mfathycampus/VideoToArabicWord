@@ -1147,6 +1147,8 @@ class MaeenManagedProvider(AnthropicProvider):
         if code == 400:
             return None
         if code == 402:
+            # الخطة المجانية: النفاد لا يوقف المهمة عند الواجهة؛ الرسالة
+            # تدعو للمتابعة بالمعالجة المحلية حتى تاريخ التجديد.
             return CreditExhaustedError(_friendly_error(detail))
         blocked = re.search(r"error code:\s*(1\d{3})", detail or "")
         if blocked:

@@ -861,3 +861,18 @@ test("صفحة الإدارة تعرض السجلّ مهرّبًا", async () =>
   assert.ok(html.includes("شحن") && html.includes("&lt;img src=x&gt;"));
   assert.ok(!html.includes("<img"));
 });
+
+test("free plan: monthly ensure resets to target once per month", async () => {
+  const wallet = new Wallet({ storage: new FakeStorage() });
+  const call = async (body) => (await wallet.fetch(new Request("https://x/", {
+    method: "POST", body: JSON.stringify(body),
+  }))).json();
+  let r = await call({ op: "free_ensure", month: "2026-12", target_units: 3000 });
+  assert.equal(r.units, 3000);
+  r = await call({ op: "reserve", want: 1000, max_concurrent: 3 });
+  assert.equal(r.units, 2000);
+  r = await call({ op: "free_ensure", month: "2026-12", target_units: 3000 });
+  assert.equal(r.units, 2000);
+  r = await call({ op: "free_ensure", month: "2027-01", target_units: 3000 });
+  assert.equal(r.units, 3000);
+});
