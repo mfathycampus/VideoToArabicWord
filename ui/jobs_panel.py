@@ -36,6 +36,7 @@ class JobsPanelMixin:
     progress: Any
     rebuild_button: Any
     start: Any
+    _show_upgrade: Any
     start_button: Any
     status_label: Any
     transcript_only_check: Any
@@ -46,6 +47,10 @@ class JobsPanelMixin:
     # ------------------------------------------------------------------
     def choose_folder(self) -> None:
         """يعالج كل ملفات الوسائط في مجلد، واحدًا تلو الآخر."""
+        from licensing import app_gate
+        if not app_gate.feature_allowed("batch"):
+            self._show_upgrade("batch")
+            return
         from core.batch import iter_media
 
         folder = QFileDialog.getExistingDirectory(
@@ -72,6 +77,10 @@ class JobsPanelMixin:
         self._start_batch(sources)
 
     def _start_batch(self, sources) -> None:
+        from licensing import app_gate
+        if not app_gate.feature_allowed("batch"):
+            self._show_upgrade("batch")
+            return
         if not self._license_allows_processing():
             return
         from ui.worker import BatchWorker

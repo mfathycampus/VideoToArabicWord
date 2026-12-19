@@ -46,3 +46,32 @@ def test_legacy_lease_stays_open():
 def test_upgrade_message_names_plan():
     assert "التعليمية والفرق" in upgrade_message("scorm")
     assert "الأساسية" in upgrade_message("pdf")
+
+
+def test_screen_guide_education_only_free_trial_once():
+    free = resolve("free")
+    assert not feature_allowed(free, "screen_guide")
+    assert free["screen_guide_trial_uses"] == 1
+    for tier in ("solo", "managed"):
+        ent = resolve(tier)
+        assert not feature_allowed(ent, "screen_guide")
+        assert ent["screen_guide_trial_uses"] == 0
+    assert feature_allowed(resolve("education"), "screen_guide")
+
+
+def test_old_codes_stay_full_until_expiry():
+    # أكواد التجربة/الفريق القديمة والعقود بلا طبقة: كل شيء مفتوح كما كان.
+    for tier in ("trial", "team", ""):
+        ent = resolve(tier)
+        for feature in ("scorm", "education", "batch", "translation",
+                        "screen_guide"):
+            assert feature_allowed(ent, feature), (tier, feature)
+        assert can_export(ent, "scorm")
+
+
+def test_upgrade_message_screen_guide_and_url():
+    msg = upgrade_message("screen_guide")
+    assert "سجّلني" in msg and "التعليمية والفرق" in msg
+    assert "https://getmaeen.com" in msg
+    assert "الأساسية" in upgrade_message("batch")
+    assert "الأساسية" in upgrade_message("translation")

@@ -226,6 +226,12 @@ class OutputsMixin:
                              or []) if str(t).strip()]
         if not targets or not transcript.segments:
             return
+        from licensing import app_gate
+        if not app_gate.feature_allowed("translation"):
+            logger.info("الترجمة خارج الباقة الحالية — تُخطّى.")
+            self._note_output_failure(
+                "output: " + app_gate.upgrade_message("translation"))
+            return
         try:
             from ai.providers import provider_from_settings
             from ai.translator import TranslationConfig, translate_subtitles

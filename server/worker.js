@@ -616,7 +616,7 @@ const TERMS_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 <li>باقة «تجربة» تضيف علامة مائية على المخرجات، أيًّا كانت مدّتها.</li></ul>
 <h2>رصيد «المُدار»</h2>
 <ul><li>يُخصم الرصيد بحسب الاستهلاك الفعلي، ويُعرض لك داخل التطبيق وفي سجلّ الاستهلاك.</li>
-<li>الطلب الفاشل لا يُخصم. ويُحفظ ما أُنجز من المعالجة لتكمله بعد شحن الرصيد.</li>
+<li>الطلب الذي يرفضه المزوّد لا يُخصم؛ وإن انقطع الاتصال بعد إرسال الطلب فقد يُخصم بالتقدير لأن الاستهلاك قد يكون تمّ. ويُحفظ ما أُنجز من المعالجة لتكمله بعد شحن الرصيد.</li>
 <li>الرصيد صالح ما دام الكود ساريًا، ويُرحَّل مع تجديد الاشتراك، وينتهي بانتهائه.</li>
 <li>الرصيد المستهلك لا يُسترد. ولا يُصرف نقدًا.</li></ul>
 <h2>الاستخدام المقبول</h2>
@@ -711,17 +711,17 @@ const BASIC_EXPORTS = ALL_EXPORTS.filter((e) => !["scorm","study","flashcards"].
 function entitlementsFor(tier, stored = {}) {
   const table = {
     free: { exports: ["docx"], scorm: false, education: false, batch: false,
-      translation: false, watermark: true, devices: 1, managed_minutes: 30 },
+      translation: false, screen_guide: false, screen_guide_trial_uses: 1, watermark: true, devices: 1, managed_minutes: 30 },
     solo: { exports: BASIC_EXPORTS, scorm: false, education: false, batch: true,
-      translation: true, watermark: false, devices: 2, managed_minutes: 0 },
+      translation: true, screen_guide: false, screen_guide_trial_uses: 0, watermark: false, devices: 2, managed_minutes: 0 },
     managed: { exports: BASIC_EXPORTS, scorm: false, education: false, batch: true,
-      translation: true, watermark: false, devices: 1, managed_minutes: 600 },
+      translation: true, screen_guide: false, screen_guide_trial_uses: 0, watermark: false, devices: 1, managed_minutes: 600 },
     education: { exports: ALL_EXPORTS, scorm: true, education: true, batch: true,
-      translation: true, watermark: false, devices: 5, managed_minutes: 1800 },
+      translation: true, screen_guide: true, screen_guide_trial_uses: 0, watermark: false, devices: 5, managed_minutes: 1800 },
     trial: { exports: ALL_EXPORTS, scorm: true, education: true, batch: true,
-      translation: true, watermark: true, devices: 1, managed_minutes: 0 },
+      translation: true, screen_guide: true, screen_guide_trial_uses: 0, watermark: true, devices: 1, managed_minutes: 0 },
     team: { exports: ALL_EXPORTS, scorm: true, education: true, batch: true,
-      translation: true, watermark: false, devices: 5, managed_minutes: 0 },
+      translation: true, screen_guide: true, screen_guide_trial_uses: 0, watermark: false, devices: 5, managed_minutes: 0 },
   };
   const ent = table[tier];
   if (!ent) return undefined;   // عقد قديم بلا طبقة: يبقى مفتوحًا كما كان
@@ -745,6 +745,7 @@ async function makeLease(env, fields) {
     managed_remaining: 0, max_days: 0, plan: 0, recheck_at: 0,
     reset_date: 0, tier: 0, watermark: 0, entitlements: 0,
     exports: 0, scorm: 0, education: 0, batch: 0, translation: 0,
+    screen_guide: 0, screen_guide_trial_uses: 0,
     devices: 0, managed_minutes: 0,
   }).sort());
   const bytes = new TextEncoder().encode(payload);
@@ -940,7 +941,7 @@ async function activate(request, env, renew) {
       code, device, issued_at: now, expires_at: expires,
       max_days: stored.max_days || stored.days || 7,
       recheck_at: Math.min(expires, now + recheckDays * 86400),
-      grace_days: stored.grace_days ?? 3, plan: stored.plan || "",
+      grace_days: Math.max(7, stored.grace_days ?? 7), plan: stored.plan || "",
       // «تجربة» تحمل علامة مائية في التطبيق أيًّا كانت مدّتها.
       tier: stored.tier || (stored.managed ? "managed"
         : (stored.plan || "").startsWith("تجربة") ? "trial" : ""),
@@ -1009,6 +1010,9 @@ function resolveConfig(env, stored) {
     balance_alert_usd: nonneg(saved.balance_alert_usd, nonneg(env.BALANCE_ALERT_USD, 5)),
     anomaly_minutes_per_hour: nonneg(saved.anomaly_minutes_per_hour,
                                      nonneg(env.ANOMALY_MINUTES_PER_HOUR, 150)),
+    // حدّ صلب لاستهلاك كود واحد في الساعة (0 = معطّل صراحةً من اللوحة).
+    hourly_limit_minutes: nonneg(saved.hourly_limit_minutes,
+                                 nonneg(env.HOURLY_LIMIT_MINUTES, 60)),
   };
 }
 const usdCost = (inTokens, outTokens, cfg) =>
@@ -1039,22 +1043,28 @@ export class Wallet {
     this.state = state;
   }
 
-  // يردّ إلى الرصيد كل حجزٍ عالق ثم يعيد الحالة. «الطلب الفاشل لا يُخصم»
-  // وعدٌ في شروط الاستخدام؛ هنا يُوفى به حين يموت النداء دون أن يُسوّى.
+  // حجزٌ عالق: النداء قد يكون اكتمل وخُصم عند المزوّد ثم انقطع الطريق
+  // إلينا، فلا يُردّ كاملًا تلقائيًّا (وإلا صار القطع المتعمّد استهلاكًا
+  // مجانيًّا). يبقى مخصومًا بالتقدير، ويُحفظ شاهدٌ (tombstone) يومًا:
+  // إن وصلت تسويته متأخرة رُدّ الفرق بين التقدير والفعلي فقط.
   async sweep(now) {
     const store = this.state.storage;
-    const values = await store.get(["units", "inflight"]);
-    let units = values.get("units") || 0;
+    const values = await store.get(["units", "inflight", "stale"]);
+    const units = values.get("units") || 0;
     const inflight = values.get("inflight") || {};
-    let removed = 0;
+    const stale = values.get("stale") || {};
+    let changed = false;
     for (const [id, entry] of Object.entries(inflight)) {
       if (now - holdStarted(entry) > STALE_HOLD_MS) {
-        units += holdAmount(entry);
+        if (holdAmount(entry) > 0) stale[id] = { t: now, take: holdAmount(entry) };
         delete inflight[id];
-        removed += 1;
+        changed = true;
       }
     }
-    if (removed) await store.put({ units, inflight });
+    for (const [id, entry] of Object.entries(stale)) {
+      if (now - (entry.t || 0) > 86400000) { delete stale[id]; changed = true; }
+    }
+    if (changed) await store.put({ inflight, stale });
     return { units, inflight };
   }
 
@@ -1125,35 +1135,50 @@ export class Wallet {
       await store.put("units", units);
       result = { units };
     } else if (body.op === "reserve") {
-      // يحجز من الرصيد قبل النداء: يحدّ التجاوز حين تتزامن نداءات كثيرة.
-      const swept = await this.sweep(now);                   // يردّ العالق أولًا
+      // يحجز من الرصيد قبل النداء. تقديرٌ أكبر من الرصيد يُرفض كاملًا:
+      // حجزُ جزءٍ منه كان يسمح بنداءٍ واحد يتجاوز الرصيد ثم يصير سالبًا.
+      const swept = await this.sweep(now);
       let units = swept.units;
       const inflight = swept.inflight;
+      const want = Math.max(1, Math.ceil(body.want || 0));
+      // الحدّ الساعي: المُسوّى في النافذة + الحجوزات الجارية + هذا النداء.
+      const hour = (await store.get("hour")) || { start: now, units: 0 };
+      const hourUsed = now - hour.start > 3600000 ? 0 : (hour.units || 0);
+      const inflightUnits = Object.values(inflight)
+        .reduce((sum, entry) => sum + holdAmount(entry), 0);
       if (Object.keys(inflight).length >= (body.max_concurrent || 3)) {
         result = { ok: false, reason: "busy" };
-      } else if (units <= 0) {
+      } else if (units <= 0 || want > units) {
         result = { ok: false, reason: "empty", units };
+      } else if (body.hour_limit_units > 0
+                 && hourUsed + inflightUnits + want > body.hour_limit_units) {
+        result = { ok: false, reason: "hourly", units,
+                   retry_after: Math.max(60,
+                     Math.ceil((hour.start + 3600000 - now) / 1000)) };
       } else {
-        const take = Math.min(Math.max(1, Math.ceil(body.want)), units);
         const id = crypto.randomUUID();
-        units -= take;
-        inflight[id] = { t: now, take };
+        units -= want;
+        inflight[id] = { t: now, take: want };
         await store.put({ units, inflight });
-        result = { ok: true, id, take, units };
+        result = { ok: true, id, take: want, units };
       }
     } else if (body.op === "settle") {
       // يردّ الفرق بين المحجوز والمستهلك فعلًا. ``actual`` = 0 عند الفشل.
       const values = await store.get(
-        ["units", "inflight", "calls", "in", "out", "log", "hour"]);
+        ["units", "inflight", "stale", "calls", "in", "out", "log", "hour"]);
       const inflight = values.get("inflight") || {};
-      // المحجوز يُردّ **من السجلّ** لا من قول المنادي، ومرّة واحدة: حجزٌ عُدّ
-      // عالقًا ورُدّ ثم وصلت تسويته متأخرةً يُخصم منه الفعلي فقط.
+      const stale = values.get("stale") || {};
+      // المحجوز يُردّ **من السجلّ** لا من قول المنادي، ومرّة واحدة. حجزٌ
+      // عُدّ عالقًا وبقي مخصومًا بالتقدير: تسويته المتأخرة تردّ الفرق فقط.
       const entry = inflight[body.id];
-      const held = entry === undefined ? 0
-        : (typeof entry === "object" ? holdAmount(entry) : (body.take || 0));
+      const held = entry !== undefined
+        ? (typeof entry === "object" ? holdAmount(entry) : (body.take || 0))
+        : (stale[body.id] ? stale[body.id].take || 0 : 0);
       delete inflight[body.id];
-      const units = Math.round((values.get("units") || 0)
-                               + held - (body.actual || 0));
+      delete stale[body.id];
+      // لا رصيد سالب: تجاوز الفعلي للتقدير (خطأ تقدير صغير) لا يُرحَّل دينًا.
+      const units = Math.max(0, Math.round((values.get("units") || 0)
+                               + held - (body.actual || 0)));
       // سجلّ استهلاك مختصر (بلا أي محتوى): وقت وعدد نقاط فقط، آخر 150 نداء.
       const log = values.get("log") || [];
       const hour = values.get("hour") || { start: now, units: 0 };
@@ -1164,7 +1189,7 @@ export class Wallet {
         hour.units += body.actual || 0;
       }
       await store.put({
-        units, inflight, log, hour,
+        units, inflight, stale, log, hour,
         calls: (values.get("calls") || 0) + (body.counted ? 1 : 0),
         in: (values.get("in") || 0) + (body.in_tokens || 0),
         out: (values.get("out") || 0) + (body.out_tokens || 0),
@@ -1235,6 +1260,25 @@ export class Wallet {
       await store.put("balance_usd", body.balance_usd === null ? null : Number(body.balance_usd));
       await store.delete("alerts_sent");
       result = { balance_usd: body.balance_usd };
+    } else if (body.op === "rate") {
+      // حدّ معدّل لكل مفتاح (IP+مسار مهشّم) في نافذة دقيقة. دفاعٌ داخل
+      // الكود؛ قواعد Cloudflare WAF تبقى الطبقة الأولى (انظر DEPLOY.md).
+      const rates = (await store.get("rates")) || {};
+      for (const [key, entry] of Object.entries(rates)) {
+        if (now - entry.start > 120000) delete rates[key];
+      }
+      const entry = rates[body.key];
+      if (!entry || now - entry.start >= 60000) {
+        rates[body.key] = { start: now, count: 1 };
+        result = { ok: true };
+      } else if (entry.count >= (body.limit || 60)) {
+        result = { ok: false,
+                   retry_after: Math.max(1, Math.ceil((entry.start + 60000 - now) / 1000)) };
+      } else {
+        entry.count += 1;
+        result = { ok: true };
+      }
+      await store.put("rates", rates);
     } else if (body.op === "audit_add") {
       // 1.22.7: سجلّ عمليات الإدارة — آخر 500، بلا أي محتوى من العملاء.
       const log = (await store.get("audit")) || [];
@@ -1318,7 +1362,7 @@ async function globalConfig(env) {
   return { enabled: state.enabled, ...resolveConfig(env, state.config) };
 }
 
-function estimateUnits(body, maxTokens) {
+function estimateInputUnits(body) {
   // تقدير متحفّظ للحجز فقط — الخصم النهائي من usage الفعلي.
   let inputTokens = 0;
   const addText = (text) => { inputTokens += Math.ceil(String(text || "").length / 2); };
@@ -1329,12 +1373,34 @@ function estimateUnits(body, maxTokens) {
     if (typeof content === "string") addText(content);
     else if (Array.isArray(content)) {
       for (const part of content) {
-        if (part && part.type === "image") inputTokens += 1600;
+        if (part && part.type === "image") inputTokens += 2000;
         else addText(part && part.text);
       }
     }
   }
-  return inputTokens + OUTPUT_WEIGHT * maxTokens;
+  return inputTokens;
+}
+const estimateUnits = (body, maxTokens) =>
+  estimateInputUnits(body) + OUTPUT_WEIGHT * maxTokens;
+
+// كتل text/image فقط: document وtool_result وغيرها محتوى لا يعدّه التقدير
+// وخصمه الفعلي كبير. الصور base64 فقط (لا روابط يجلبها المزوّد بلا حساب).
+function validManagedContent(input) {
+  const textBlock = (b) => b && typeof b === "object" && b.type === "text"
+    && typeof b.text === "string";
+  if (input.system !== undefined && typeof input.system !== "string"
+      && !(Array.isArray(input.system) && input.system.every(textBlock))) return false;
+  return input.messages.every((message) => {
+    if (!message || typeof message !== "object") return false;
+    if (!["user", "assistant"].includes(message.role)) return false;
+    if (typeof message.content === "string") return true;
+    if (!Array.isArray(message.content) || !message.content.length) return false;
+    return message.content.every((part) => textBlock(part)
+      || (part && part.type === "image" && part.source
+          && part.source.type === "base64"
+          && typeof part.source.data === "string"
+          && /^image\/(jpeg|png|gif|webp)$/.test(part.source.media_type || "")));
+  });
 }
 
 async function managedAuth(request, env) {
@@ -1476,6 +1542,10 @@ async function managedMessages(request, env, ctx) {
   if (!Array.isArray(input.messages) || !input.messages.length) {
     return managedError(400, "invalid_request_error", "الرسائل ناقصة.");
   }
+  if (!validManagedContent(input)) {
+    return managedError(400, "invalid_request_error",
+      "محتوى غير مدعوم في الخدمة المُدارة: نصوص وصور فقط.");
+  }
   // قائمة بيضاء: لا أدوات ولا ميزات أخرى تُستهلك على حسابنا، والنموذج مفروض.
   const outgoing = { model: env.MANAGED_MODEL || "claude-sonnet-5" };
   for (const key of MANAGED_KEYS) {
@@ -1486,11 +1556,32 @@ async function managedMessages(request, env, ctx) {
     Math.max(1, Math.floor(Number(input.max_tokens) || 1024)));
 
   await ensureFreeMonthly(env, code, auth.stored);
+  // تقليص الخرج بما يسعه الرصيد: رصيدٌ صغير لا يفتح نداءً ضخمًا، بل
+  // نداءً على قدره. دخلٌ وحده أكبر من الرصيد يُرفض قبل أي خصم.
+  const balance = await wallet(env, code, { op: "get" });
+  const inputUnits = estimateInputUnits(outgoing);
+  const affordable = Math.floor((balance.units - inputUnits) / OUTPUT_WEIGHT);
+  if (affordable < 1) {
+    return managedError(402, "billing_error",
+      auth.stored.tier === "free"
+        ? "نفدت دقائق الخطة المجانية هذا الشهر. تتجدد في "
+          + new Date(nextResetEpoch() * 1000).toISOString().slice(0, 10)
+          + "، ويمكنك المتابعة بالمعالجة المحلية الآن."
+        : "رصيد الدقائق لا يكفي هذا الطلب. اشحن رصيدك ثم أعد المحاولة.");
+  }
+  outgoing.max_tokens = Math.min(outgoing.max_tokens, affordable);
   const hold = await wallet(env, code, {
     op: "reserve", want: estimateUnits(outgoing, outgoing.max_tokens),
     max_concurrent: num(env.MAX_CONCURRENT, 3),
+    hour_limit_units: Math.round(
+      (flag.hourly_limit_minutes || 0) * flag.units_per_minute),
   });
   if (!hold.ok) {
+    if (hold.reason === "hourly") {
+      return managedError(429, "rate_limit_error",
+        "بلغ هذا الكود حدّ الاستهلاك الساعي. أعد المحاولة لاحقًا أو راسل المزوّد.",
+        { "retry-after": String(hold.retry_after || 3600) });
+    }
     return hold.reason === "busy"
       ? managedError(429, "rate_limit_error",
           "طلبات متزامنة كثيرة لهذا الكود. أعد المحاولة بعد لحظات.",
@@ -1534,7 +1625,9 @@ async function managedMessages(request, env, ctx) {
       await new Promise((resolve) => setTimeout(resolve, wait * 1000));
     }
   } catch (err) {
-    await settle({ actual: 0 });                  // لم يُستهلك شيء: يُردّ كله
+    // الطلب أُرسل: المهلة/الانقطاع لا يعني أن المزوّد لم يخصم. التسوية
+    // بالتقدير المحجوز لا بصفر، وإلا صار قطع الاتصال استهلاكًا مجانيًّا.
+    await settle({ actual: hold.take, counted: true });
     return managedError(502, "api_error", "تعذّر الوصول إلى Claude. أعد المحاولة.");
   }
 
@@ -1695,9 +1788,37 @@ function usageTotals(rows) {
   return t;
 }
 
+const RATE_LIMITS = [
+  [/^\/(activate|recheck)$/, 20],
+  [/^\/admin(\/|$)/, 120],
+  [/^\/v1\/messages$/, 180],
+  [/^\/stats$/, 60],
+  [/^\/managed\//, 120],
+];
+async function rateLimited(request, env, path) {
+  if (!env.WALLET || request.method === "GET" && path === "/admin") return null;
+  const rule = RATE_LIMITS.find(([re]) => re.test(path));
+  if (!rule) return null;
+  try {
+    const ip = request.headers.get("cf-connecting-ip") || "unknown";
+    const digest = await crypto.subtle.digest(
+      "SHA-256", new TextEncoder().encode(ip + ":" + path));
+    const key = [...new Uint8Array(digest)].slice(0, 12)
+      .map((b) => b.toString(16).padStart(2, "0")).join("");
+    const verdict = await wallet(env, "__global__",
+      { op: "rate", key, limit: rule[1] });
+    if (!verdict.ok) {
+      return json({ error: "طلبات كثيرة. أعد المحاولة بعد لحظات." }, 429);
+    }
+  } catch (err) { /* فشل العدّاد لا يُوقف الخدمة؛ WAF هو الطبقة الأولى */ }
+  return null;
+}
+
 async function route(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
+    const limited = await rateLimited(request, env, path);
+    if (limited) return limited;
 
     if (request.method === "POST" && path === "/activate") {
       return activate(request, env, false);
@@ -1777,7 +1898,11 @@ async function route(request, env, ctx) {
         if (body.code) {
           // كودٌ مخصّص: شكله يُفحص، ولا يُكتب فوق كودٍ قائم (كان يمحو تفعيله بصمت).
           const custom = normCode(body.code);
-          if (!validCode(custom)) return json({ error: "صيغة الكود غير صالحة." }, 400);
+          // حدّ أدنى للكود المخصّص عند الإصدار فقط (الأكواد القائمة لا
+          // تتأثر): كودٌ قصير يُخمَّن على /activate بلا كلفة.
+          if (!validCode(custom) || custom.replace(/-/g, "").length < 16) {
+            return json({ error: "الكود المخصّص قصير: 16 حرفًا على الأقل." }, 400);
+          }
           if (await env.LICENSES.get(custom)) {
             return json({ error: "هذا الكود موجود من قبل." }, 409);
           }
@@ -1790,7 +1915,7 @@ async function route(request, env, ctx) {
         const record = {
           days, max_days: clampInt(body.max_days, 1, 36500, days),
           recheck_days: clampInt(body.recheck_days, 0, 365, 7),
-          grace_days: clampInt(body.grace_days, 0, 90, 3),
+          grace_days: clampInt(body.grace_days, 7, 90, 7),
           plan: String(body.plan || "").slice(0, 80),
           note: String(body.note || "").slice(0, 120),
           ...(["trial", "solo", "team", "managed", "free", "education"].includes(body.tier)
@@ -1846,7 +1971,7 @@ async function route(request, env, ctx) {
           patch[key] = value;
         }
         for (const key of ["monthly_cap_usd", "balance_alert_usd",
-                           "anomaly_minutes_per_hour"]) {
+                           "anomaly_minutes_per_hour", "hourly_limit_minutes"]) {
           if (!(key in body)) continue;
           const value = Number(body[key]);
           if (!Number.isFinite(value) || value < 0 || value > 1e9) {

@@ -143,6 +143,8 @@ class StateStore:
         merged = dict(newest)
         merged["last_seen"] = max(int(s.get("last_seen") or 0) for s in states)
         merged["days"] = sorted(days)
+        merged["screen_guide_trial_used"] = max(
+            int(s.get("screen_guide_trial_used") or 0) for s in states)
         return merged
 
     def write(self, state: dict) -> None:

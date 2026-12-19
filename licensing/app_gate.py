@@ -164,6 +164,27 @@ def feature_allowed(feature: str) -> bool:
     return _allowed(_resolved(), feature)
 
 
+def screen_guide_status() -> tuple[bool, bool]:
+    """(مسموح الآن، هل هذه تجربة مجانية) — التعليمية دائمًا، والمجانية مرة."""
+    ent = _resolved()
+    if ent["screen_guide"]:
+        return True, False
+    if ent["screen_guide_trial_uses"] > int(
+            store().read().get("screen_guide_trial_used") or 0):
+        return True, True
+    return False, False
+
+
+def consume_screen_guide_trial() -> None:
+    """يستهلك التجربة المجانية بعد نجاح تسجيل فعلي، لا عند فتح النافذة."""
+    allowed, trial = screen_guide_status()
+    if allowed and trial:
+        state = store().read()
+        state["screen_guide_trial_used"] = int(
+            state.get("screen_guide_trial_used") or 0) + 1
+        store().write(state)
+
+
 def upgrade_message(feature: str) -> str:
     from licensing.entitlements import upgrade_message as _message
 
