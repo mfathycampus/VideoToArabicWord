@@ -42,10 +42,10 @@ from ui import theme
 from ui.jobs_panel import JobsPanelMixin
 from ui.rewrite_panel import RewritePanelMixin
 from ui.worker import (
+    AutoUpdateWorker,
     PipelineWorker,
     ProviderTestWorker,
     ScreenTermsWorker,
-    UpdateCheckWorker,
 )
 from utils.cancellation import CancellationToken
 from utils.error_reporting import format_error_for_user
@@ -112,8 +112,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._terms_thread: Optional[QThread] = None
         self._terms_worker: Optional[ScreenTermsWorker] = None
         self._update_thread: Optional[QThread] = None
-        self._update_worker: Optional[UpdateCheckWorker] = None
+        self._update_worker: Optional[AutoUpdateWorker] = None
         self._build_ui()
+        self._refresh_entitlement_locks()
         self._apply_accessibility()
         self._refresh_profile_notice()
         self._warn_if_config_failed_to_load()
@@ -122,6 +123,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # شيء إن عطّله أو منعته السياسة. السؤال بعد ظهور النافذة.
         from PyQt6.QtCore import QTimer
         QTimer.singleShot(0, self._ask_usage_stats_then_report)
+        # تحديث تلقائي عند الفتح (قرار محمد): فحص GitHub في الخلفية بعد
+        # ظهور النافذة، بلا زر يدوي وبلا تعطيل الفتح عند فشل الشبكة.
+        QTimer.singleShot(1500, self._auto_update_check)
 
     # ------------------------------------------------------------------
     #: 1.22.5 — الاسم الذي ينطقه قارئ الشاشة لكل حقل بلا نصّ عليه. تسميةٌ
@@ -286,6 +290,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "يعالج كل ملفات الوسائط في مجلد، واحدًا تلو الآخر.\n"
             "فشل ملف لا يوقف البقية.")
         browse_folder.clicked.connect(self.choose_folder)
+        self.batch_button = browse_folder
         # تسجيل الشاشة (شرح أو Teams/Zoom/Meet…) عبر OBS المحمول؛ الأداة تُنزَّل
         # بإذن المستخدم عند أول استعمال. السياسة قد تعطّله فيظهر مع سببه.
         self.record_button = QPushButton("تسجيل الشاشة…")
@@ -667,7 +672,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.transcript_only_check = QCheckBox("تفريغ فقط (بلا مستند Word)")
         self.transcript_only_check.setToolTip(
             "يقف عند التفريغ ويُخرج txt و md و srt و vtt — أسرع بكثير.")
-        self.transcript_only_check.stateChanged.connect(self._refresh_estimate)
+        self.transcript_only_check.toggled.connect(
+            self._on_transcript_only_toggled)
         toggles.addWidget(self.transcript_only_check)
 
         # 1.28.0: تمييز المتحدّثين — انظر ``audio/diarization``.
@@ -735,7 +741,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         toggles.addStretch(1)
         advanced_layout.addLayout(toggles)
 
-        advanced_layout.addWidget(QLabel("صيغ إضافية بجوار مستند Word:"))
+        self.export_section_label = QLabel("صيغ إضافية بجوار مستند Word:")
+        advanced_layout.addWidget(self.export_section_label)
         advanced_layout.addLayout(self._build_export_toggles())
         advanced_layout.addLayout(self._build_study_row())
         settings_layout.addWidget(self._build_logo_box())
@@ -861,6 +868,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         """
         row = QHBoxLayout()
         self.export_checks = {}
+        self._export_base = {}
         active = {str(f).lower()
                   for f in (self.config.document.export_formats or [])}
         locked = self._policy_reason("lock_export_formats")
@@ -873,13 +881,15 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 label = f"{label} ⚠"
                 tip = f"{tip}\n\n⚠ غير متاح على هذا الجهاز الآن:\n{missing}"
             box = QCheckBox(label)
+            self._export_base[key] = (label, tip)
             box.setToolTip(tip if not locked else f"{tip}\n\n🔒 {locked}")
             box.setChecked(key in active)
             # المقفل يظهر **معطَّلًا مع سببه** لا مخفيًّا: المستخدم الذي
             # لا يجد الخيار يفتح بلاغًا، والذي يراه معطَّلًا يعرف أن
             # جهة عمله قرّرت ذلك.
             box.setEnabled(not locked)
-            box.stateChanged.connect(self._on_exports_changed)
+            box.toggled.connect(
+                lambda checked, k=key: self._on_export_toggled(k, checked))
             self.export_checks[key] = box
             row.addWidget(box)
         row.addStretch(1)
@@ -904,6 +914,132 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             key for key, _, _ in self.EXPORT_CHOICES
             if self.export_checks[key].isChecked()]
         self._save_config()
+
+    def _on_export_toggled(self, key: str, checked: bool) -> None:
+        """محاولة تفعيل صيغة خارج الباقة: تُرفض برسالة ترقية واضحة."""
+        if checked and not getattr(self, "_applying_entitlement_locks", False):
+            from licensing import app_gate
+
+            if not app_gate.export_allowed(key):
+                self._applying_entitlement_locks = True
+                try:
+                    self.export_checks[key].setChecked(False)
+                finally:
+                    self._applying_entitlement_locks = False
+                self._show_upgrade(key)
+                return
+        self._on_exports_changed()
+
+    def _on_transcript_only_toggled(self, checked: bool) -> None:
+        if checked and not getattr(self, "_applying_entitlement_locks", False):
+            from licensing import app_gate
+
+            if not app_gate.export_allowed("txt"):
+                self._applying_entitlement_locks = True
+                try:
+                    self.transcript_only_check.setChecked(False)
+                finally:
+                    self._applying_entitlement_locks = False
+                self._show_upgrade("txt")
+                return
+        self._refresh_estimate()
+
+    def _refresh_entitlement_locks(self) -> None:
+        """يلزم الواجهة بصلاحيات العقد: ما خارج الباقة مقفل ومُعلَّم.
+
+        كانت المربّعات تُبنى من الإعداد المحفوظ وسياسة الجهاز فقط، فظهرت
+        كل المخرجات مفعّلة للمجانية رغم أن العقد PDF فقط. يُستدعى عند
+        البناء وعند كل تغيّر ترخيص، فيُطفأ ما لا تفتحه الباقة ويُحذف من
+        الإعداد، ومحاولة تفعيله تعرض رسالة الترقية.
+        """
+        try:
+            from licensing import app_gate
+
+            self._applying_entitlement_locks = True
+            try:
+                changed = False
+                pdf_only = (app_gate.export_allowed("pdf")
+                            and not app_gate.export_allowed("docx"))
+                section = getattr(self, "export_section_label", None)
+                if section is not None:
+                    section.setText(
+                        "المخرج: PDF فقط بعلامة مائية — باقي الصيغ مقفلة:"
+                        if pdf_only else "صيغ إضافية بجوار مستند Word:")
+                for key, box in getattr(self, "export_checks", {}).items():
+                    label, tip = self._export_base.get(key, (box.text(), ""))
+                    if pdf_only and key == "pdf":
+                        # المخرج الوحيد للمجانية: مفعّل دائمًا ولا يُطفأ.
+                        box.setChecked(True)
+                        box.setText("ملف PDF فقط (بعلامة مائية)")
+                        box.setToolTip(
+                            "مخرج الخطة المجانية الوحيد: PDF بعلامة مائية، "
+                            "بلا مستند Word قابل للتحرير. يحتاج LibreOffice "
+                            "أو Microsoft Word للتحويل.")
+                        box.setEnabled(False)
+                    elif app_gate.export_allowed(key):
+                        box.setText(label)
+                        locked = self._policy_reason("lock_export_formats")
+                        box.setToolTip(
+                            tip if not locked else f"{tip}\n\n🔒 {locked}")
+                        box.setEnabled(not locked)
+                    else:
+                        if box.isChecked():
+                            box.setChecked(False)
+                            changed = True
+                        box.setText(f"🔒 {label}")
+                        box.setToolTip(
+                            f"{tip}\n\n🔒 {app_gate.upgrade_message(key)}")
+                        box.setEnabled(True)  # المحاولة تعرض رسالة الترقية
+                if changed:
+                    self._on_exports_changed()
+                study = getattr(self, "study_check", None)
+                if study is not None:
+                    allowed = app_gate.feature_allowed("education")
+                    if not allowed and study.isChecked():
+                        study.setChecked(False)
+                        self.config.study.enabled = False
+                        self._save_config()
+                    study.setText(
+                        "الحزمة التعليمية (أهداف · مسرد · أسئلة · بطاقات)"
+                        if allowed else
+                        "🔒 الحزمة التعليمية (أهداف · مسرد · أسئلة · بطاقات)")
+                    if hasattr(self, "_refresh_study_row"):
+                        self._refresh_study_row()
+                transcript_only = getattr(self, "transcript_only_check", None)
+                if transcript_only is not None:
+                    allowed = app_gate.export_allowed("txt")
+                    if not allowed and transcript_only.isChecked():
+                        transcript_only.setChecked(False)
+                    transcript_only.setText(
+                        "تفريغ فقط (بلا مستند Word)" if allowed
+                        else "🔒 تفريغ فقط (بلا مستند Word)")
+                batch = getattr(self, "batch_button", None)
+                if batch is not None:
+                    allowed = app_gate.feature_allowed("batch")
+                    batch.setText("مجلد كامل…" if allowed
+                                  else "🔒 مجلد كامل…")
+                    if not allowed:
+                        batch.setToolTip(app_gate.upgrade_message("batch"))
+                guide = getattr(self, "screen_guide_button", None)
+                if guide is not None:
+                    allowed, trial = app_gate.screen_guide_status()
+                    if allowed and trial:
+                        guide.setText("سجّلني — تجربة مرة واحدة…")
+                    elif allowed:
+                        guide.setText("سجّلني — دليل خطوة بخطوة…")
+                    else:
+                        guide.setText("🔒 سجّلني — دليل خطوة بخطوة…")
+                        if guide.isEnabled():
+                            guide.setToolTip(
+                                app_gate.upgrade_message("screen_guide"))
+            finally:
+                self._applying_entitlement_locks = False
+        except Exception:                              # noqa: BLE001
+            self._applying_entitlement_locks = False
+        if hasattr(self, "_sync_managed_choice"):
+            self._sync_managed_choice()
+        if hasattr(self, "_sync_credit_tracking"):
+            self._sync_credit_tracking()
 
 
     #: حدود «مهلة انتظار ردّ النموذج» بالثواني.
@@ -1255,10 +1391,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             return
         # الباقة تغيّرت: الشريط، و«معين المُدار» (يظهر/يختفي)، والرصيد.
         self._credit_for = None
+        self._credit_minutes = None
         self.license_verdict = app_gate.check(APP_VERSION)
         tier = app_gate.current_tier()
-        if tier == "managed":
-            note = "الباقة مُدارة: «معين المُدار» متاح في قائمة المزوّدين."
+        if tier in ("managed", "free", "education"):
+            note = ("«معين المُدار» متاح في قائمة المزوّدين، والدقائق "
+                    "المتبقية أعلى النافذة.")
         else:
             note = "الباقة ليست مُدارة: أُزيل «معين المُدار» من قائمة المزوّدين."
         self.append_log(f"تغيّر كود التفعيل — {self.license_verdict.message} {note}")
@@ -1359,24 +1497,14 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         version.setStyleSheet(f"color: {theme.ON_INK_FAINT}; font-size: 11px;")
         row.addWidget(version)
 
-        # زرّ لا فحصٌ تلقائي. الإصلاحات كانت تصل إلى المستخدم الجديد
-        # وحده لأن القديم لا وسيلة له يعلم بها أن إصدارًا صدر — وهذا
-        # أرخص ما يسدّ الفجوة بلا أن يُخلف وعد الواجهة فوقه مباشرة:
-        # «يعمل على جهازك بالكامل — بلا إنترنت» يبقى صحيحًا ما دام
-        # الاتصال لا يقع إلا حين يطلبه المستخدم بيده (ADR-014).
-        self.update_button = QPushButton("تحقّق من التحديثات")
-        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.update_button.setToolTip(
-            "يسأل GitHub عن أحدث إصدار — ولا يُرسل أي شيء عن جهازك "
-            "أو ملفاتك.")
-        self.update_button.setStyleSheet(
-            f"QPushButton {{ background: transparent; border: none;"
-            f" color: {theme.ON_INK_MUTED}; font-size: 11px;"
-            f" text-decoration: underline; padding: 0 4px; }}"
-            f"QPushButton:hover {{ color: {theme.ON_INK}; }}"
-            f"QPushButton:disabled {{ color: {theme.ON_INK_FAINT}; }}")
-        self.update_button.clicked.connect(self.check_for_updates)
-        row.addWidget(self.update_button)
+        # لا زر تحقق يدوي: التحديث تلقائي عند الفتح، وهذه حالته فقط.
+        self.update_status = QLabel("")
+        self.update_status.setStyleSheet(
+            f"color: {theme.ON_INK_MUTED}; font-size: 11px;")
+        self.update_status.setToolTip(
+            "يتحقق البرنامج عند فتحه من أحدث إصدار على GitHub ويثبّته "
+            "تلقائيًا إن وُجد، مع إشعارك قبل التثبيت.")
+        row.addWidget(self.update_status)
         return bar
 
     # ------------------------------------------------------------------
@@ -1391,7 +1519,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # الشريط تلقائيًّا بلا استدعاء إضافي يُنسى.
         self._license_verdict = verdict
         self._refresh_license_badge()
-        self._sync_managed_choice()
+        self._refresh_entitlement_locks()
 
     def _refresh_license_badge(self) -> None:
         """يعرض تاريخ انتهاء الترخيص أعلى النافذة، لا داخل حوار التفعيل وحده.
@@ -1433,9 +1561,14 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             else:
                 text = "الترخيص: فعّال"
             credit = getattr(self, "_credit_minutes", None)
+            if credit is None:
+                # قبل أول قراءة من الخادم: رصيد العقد الفعلي كما وقّعه.
+                extra = getattr(lease, "extra", None) or {}
+                if isinstance(extra.get("managed_remaining"), (int, float)):
+                    credit = float(extra["managed_remaining"])
             if credit is not None:
-                text += (f"  ·  الرصيد: {credit:g} دقيقة"
-                         + (" ⚠" if credit < 30 else ""))
+                text += (f"  ·  الدقائق المتبقية: {credit:g} دقيقة"
+                         + (" ⚠" if credit < 5 else ""))
             if urgent:
                 text = f"⚠ {text} (على وشك الانتهاء)"
             color = theme.ACCENT_LIGHT if urgent else theme.ON_INK_MUTED
@@ -1450,54 +1583,71 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         badge.setVisible(True)
 
     # ------------------------------------------------------------------
-    def check_for_updates(self) -> None:
-        """يسأل عن أحدث إصدار على خيط خلفي — بطلب المستخدم وحده."""
+    def _auto_update_check(self) -> None:
+        """فحص وتنزيل تلقائي عند الفتح — نسخة Windows المثبَّتة وحدها."""
+        import sys
+
+        from utils.bundle import is_frozen
+
         if self._update_thread is not None and self._update_thread.isRunning():
             return
-
-        self.update_button.setEnabled(False)
-        self.update_button.setText("جارٍ التحقّق…")
-
+        if not (sys.platform.startswith("win") and is_frozen()):
+            return
+        state_path = self.config_path.parent / "update_state.json"
+        download_dir = self.config_path.parent / "updates"
         self._update_thread = QThread(self)
-        self._update_worker = UpdateCheckWorker()
+        self._update_worker = AutoUpdateWorker(state_path, download_dir)
         self._update_worker.moveToThread(self._update_thread)
         self._update_thread.started.connect(self._update_worker.run)
-        self._update_worker.done.connect(self._on_update_checked)
+        self._update_worker.found.connect(self._on_auto_update_found)
+        self._update_worker.progress.connect(self._on_auto_update_progress)
+        self._update_worker.ready.connect(self._on_auto_update_ready)
+        self._update_worker.failed.connect(self._on_auto_update_failed)
         self._update_worker.finished.connect(self._update_thread.quit)
         self._update_worker.finished.connect(self._update_worker.deleteLater)
         self._update_thread.finished.connect(self._update_thread.deleteLater)
-        self._update_thread.finished.connect(self._reset_update_button)
+        self._update_thread.finished.connect(self._reset_auto_update)
         self._update_thread.start()
 
-    def _on_update_checked(self, result) -> None:
-        """يعرض النتيجة — ولا ينزّل ولا يثبّت شيئًا من تلقائه."""
-        from PyQt6.QtCore import QUrl
-        from PyQt6.QtGui import QDesktopServices
+    def _on_auto_update_found(self, result) -> None:
+        self.update_status.setText(f"تحديث {result.latest}: جارٍ التنزيل…")
+        self.append_log(
+            f"وُجد إصدار أحدث ({result.latest}) — يُنزَّل ويُثبَّت تلقائيًا.")
+        QMessageBox.information(
+            self, "تحديث تلقائي",
+            f"صدر الإصدار {result.latest} وأنت على {result.current}.\n\n"
+            "جارٍ تنزيل المثبِّت الآن، وسيُثبَّت تلقائيًا عند اكتماله. "
+            "إعداداتك والنماذج المنزَّلة تبقى كما هي.")
 
-        if not result.available and not result.error:
-            QMessageBox.information(self, "التحديثات", result.message)
+    def _on_auto_update_progress(self, percent: int) -> None:
+        self.update_status.setText(f"تنزيل التحديث… {percent}%")
+
+    def _on_auto_update_ready(self, result, installer) -> None:
+        from utils.updater import launch_installer, record_attempt
+
+        self.update_status.setText(f"تثبيت التحديث {result.latest}…")
+        QMessageBox.information(
+            self, "تحديث تلقائي",
+            f"اكتمل تنزيل الإصدار {result.latest}. سيُثبَّت الآن: "
+            "سيُغلق البرنامج ثم يعيد فتح نفسه بالإصدار الجديد.")
+        record_attempt(
+            self.config_path.parent / "update_state.json", result.latest)
+        try:
+            launch_installer(installer)
+        except Exception as exc:                    # noqa: BLE001
+            self.append_log(f"تعذّر تشغيل مثبِّت التحديث: {exc}")
+            self.update_status.setText("تعذّر تثبيت التحديث تلقائيًا")
             return
+        self.append_log(f"بدأ تثبيت التحديث {result.latest} تلقائيًا.")
 
-        # الفشل يبقى معه طريق: زرٌّ يفتح الصفحة يدويًّا. رسالةٌ تقول
-        # «تعذّر» بلا بديل تترك المستخدم حيث كان — لا يعرف ولا يستطيع.
-        box = QMessageBox(self)
-        box.setWindowTitle("يوجد إصدار أحدث" if result.available
-                           else "تعذّر التحقّق")
-        box.setIcon(QMessageBox.Icon.Information if result.available
-                    else QMessageBox.Icon.Warning)
-        box.setText(result.message)
-        open_page = box.addButton("افتح صفحة التنزيل",
-                                  QMessageBox.ButtonRole.ActionRole)
-        box.addButton("لاحقًا", QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        if box.clickedButton() is open_page:
-            QDesktopServices.openUrl(QUrl(result.page_url))
+    def _on_auto_update_failed(self, error: str) -> None:
+        # صامت في الواجهة: فشل الشبكة لا يعطّل الفتح ولا يزعج المستخدم.
+        self.update_status.setText("")
+        self.append_log(f"التحديث التلقائي لم يكتمل: {error}")
 
-    def _reset_update_button(self) -> None:
+    def _reset_auto_update(self) -> None:
         self._update_thread = None
         self._update_worker = None
-        self.update_button.setEnabled(True)
-        self.update_button.setText("تحقّق من التحديثات")
 
     def _cloud_study_label(self):
         """اسم مزوّد الحزمة التعليمية إن كانت مفعّلة وسحابية — وإلا ``None``."""
@@ -2201,6 +2351,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
     def on_cancelled(self) -> None:
         self.status_label.setText("أُلغيت المعالجة. يمكن استئنافها لاحقًا.")
         self.append_log("أُلغيت المعالجة — المراحل المكتملة محفوظة.")
+        self.report_job_usage()
         self._after_job()
 
 
@@ -2255,4 +2406,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 and self._update_thread.isRunning()):
             self._update_thread.quit()
             self._update_thread.wait(3000)
+        credit_thread = getattr(self, "_credit_thread", None)
+        if credit_thread is not None and credit_thread.isRunning():
+            credit_thread.quit()
+            credit_thread.wait(16000)
         event.accept()

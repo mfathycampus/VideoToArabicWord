@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PyQt6.QtCore import QThread
+from PyQt6.QtCore import Qt, QThread
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -25,7 +25,7 @@ from ui.worker import (
 )
 
 #: دقائق أقل من هذا تُنبّه المستخدم أن الرصيد يوشك على النفاد.
-LOW_CREDIT_MINUTES = 30
+LOW_CREDIT_MINUTES = 5  # المجانية سقفها 30 فلا تحذير دائم
 
 
 def format_usage_rows(info: dict) -> str:
@@ -270,9 +270,11 @@ class RewritePanelMixin:
         self._job_credit_start = getattr(self, "_credit_minutes", None)
 
     def report_job_usage(self) -> None:
-        if getattr(self, "_job_credit_start", None) is None:
+        """بعد كل مهمة: قراءة رصيد جديدة من الخادم وتحديث أعلى النافذة."""
+        if not self._managed_allowed():
             return
-        self._job_report_pending = True
+        self._job_report_pending = (
+            getattr(self, "_job_credit_start", None) is not None)
         self._credit_busy = False
         self._fetch_credit()
 
@@ -384,6 +386,20 @@ class RewritePanelMixin:
         return row
 
     def _on_study_toggled(self) -> None:
+        if (self.study_check.isChecked()
+                and not getattr(self, "_applying_entitlement_locks", False)):
+            from licensing import app_gate
+
+            if not app_gate.feature_allowed("education"):
+                self._applying_entitlement_locks = True
+                try:
+                    self.study_check.setChecked(False)
+                finally:
+                    self._applying_entitlement_locks = False
+                show = getattr(self, "_show_upgrade", None)
+                if show:
+                    show("education")
+                return
         self.config.study.enabled = self.study_check.isChecked()
         self.config.study.provider = (
             self.study_provider.currentData() or "ollama")
@@ -391,7 +407,13 @@ class RewritePanelMixin:
         self._save_config()
 
     def _refresh_study_row(self) -> None:
-        self.study_provider.setEnabled(self.study_check.isChecked())
+        from licensing import app_gate
+
+        allowed = app_gate.feature_allowed("education")
+        self.study_provider.setEnabled(
+            allowed and self.study_check.isChecked())
+        if not allowed:
+            self.study_check.setToolTip(app_gate.upgrade_message("education"))
 
     def _on_rewrite_toggled(self) -> None:
         enabled = self.rewrite_check.isChecked()
@@ -540,6 +562,7 @@ class RewritePanelMixin:
             return
         thread = QThread(self)
         worker = BalanceWorker()
+        self._probe_worker = worker  # مرجع قوي حتى ينتهي (انظر _fetch_credit)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.succeeded.connect(self._select_managed)
@@ -607,9 +630,15 @@ class RewritePanelMixin:
         text = getattr(self, "_credit_text", "")
         return f"\n{text}" if text else ""
 
+    def _sync_credit_tracking(self) -> None:
+        """تتبّع الدقائق لباقة لها رصيد (مجانية/مُدارة/تعليمية) أيًّا كان
+        المزوّد المختار: كانت الدقائق تختفي من أعلى النافذة ما لم يُختَر
+        «معين المُدار» وتُفعَّل إعادة الصياغة."""
+        self._sync_credit("maeen_managed", self._managed_allowed())
+
     def _sync_credit(self, provider_name: str, available: bool) -> None:
-        """يبدأ تتبّع الرصيد حين يُختار المزوّد المُدار، ويوقفه عند تركه."""
-        if provider_name != "maeen_managed" or not available:
+        """يبدأ تتبّع الرصيد لباقة مُدارة الرصيد، ويوقفه لغيرها."""
+        if not self._managed_allowed():
             self._credit_text = ""
             self._credit_for = None
             self._credit_minutes = None
@@ -624,16 +653,18 @@ class RewritePanelMixin:
             self._credit_timer.start()
             self._credit_ticks = 0
             self._credit_seen = 0.0
-        if getattr(self, "_credit_for", None) != provider_name:
-            self._credit_for = provider_name
+        from licensing import app_gate
+
+        code = app_gate.current_code()
+        if getattr(self, "_credit_for", None) != code:
+            self._credit_for = code
             self._fetch_credit()
 
     def _credit_tick(self) -> None:
         """كل 4 ثوانٍ: آخر رصيد التقطه المزوّد بعد نداء، وكل دقيقة قراءة من الخادم."""
         from ai.providers import managed_credit_state
 
-        if (not self.rewrite_check.isChecked()
-                or self.provider_combo.currentData() != "maeen_managed"):
+        if not self._managed_allowed():
             return
         state = managed_credit_state()
         if state and state.get("at") != self._credit_seen:
@@ -644,15 +675,24 @@ class RewritePanelMixin:
             self._fetch_credit()
 
     def _fetch_credit(self) -> None:
-        if getattr(self, "_credit_busy", False):
+        if getattr(self, "_credit_busy", False) or not self._managed_allowed():
             return
         self._credit_busy = True
         thread = QThread(self)
         worker = BalanceWorker()
+        # مرجع قوي في النافذة: عاملٌ محلي يُجمع قبل أن يعمل فلا يصل رصيد.
+        self._credit_worker_ref = worker
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.succeeded.connect(self._set_credit)
-        worker.failed.connect(self._credit_failed)
+        # رقم تسلسل: قراءة قديمة تصل متأخرة لا تطغى على أحدث منها.
+        self._credit_seq = getattr(self, "_credit_seq", 0) + 1
+        seq = self._credit_seq
+        worker.succeeded.connect(
+            lambda minutes, seq=seq: self._set_credit_latest(minutes, seq),
+            Qt.ConnectionType.QueuedConnection)
+        worker.failed.connect(
+            lambda error, seq=seq: self._credit_failed_latest(error, seq),
+            Qt.ConnectionType.QueuedConnection)
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
@@ -669,17 +709,26 @@ class RewritePanelMixin:
         if refresh:
             refresh()
 
+    def _set_credit_latest(self, minutes: float, seq: int) -> None:
+        """قراءة رصيد قديمة لا تطغى على قراءة أحدث بدأت بعدها."""
+        if seq == getattr(self, "_credit_seq", None):
+            self._set_credit(minutes)
+
+    def _credit_failed_latest(self, error: str, seq: int) -> None:
+        if seq == getattr(self, "_credit_seq", None):
+            self._credit_failed(error)
+
     def _set_credit(self, minutes: float) -> None:
         self._credit_minutes = minutes
         self._emit_job_usage(minutes)
         self._refresh_header_credit()
         if minutes <= 0:
-            text = ("الرصيد المتبقي: نفد ✗ — اشحن الرصيد (يظهر زرّ «شحن الرصيد» "
+            text = ("الدقائق المتبقية: نفدت ✗ — اشحن الرصيد (يظهر زرّ «شحن الرصيد» "
                     "عند بدء معالجة بلا رصيد).")
         elif minutes < LOW_CREDIT_MINUTES:
-            text = f"الرصيد المتبقي: {minutes:g} دقيقة ⚠ يوشك على النفاد."
+            text = f"الدقائق المتبقية: {minutes:g} دقيقة ⚠ توشك على النفاد."
         else:
-            text = f"الرصيد المتبقي: {minutes:g} دقيقة"
+            text = f"الدقائق المتبقية: {minutes:g} دقيقة"
         self._apply_credit_text(text)
 
     def _credit_failed(self, error: str) -> None:

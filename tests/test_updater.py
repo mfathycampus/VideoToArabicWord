@@ -1,9 +1,8 @@
-"""فحص التحديث: أن يعمل، وألّا يعمل من تلقاء نفسه.
+"""التحديث التلقائي عند الفتح: أن يعمل بأمان، وألّا يعطّل الفتح.
 
-الشقّ الثاني هو الأهمّ. الواجهة تَعِد المستخدم بأن البرنامج «يعمل على
-جهازك بالكامل — بلا إنترنت»، و‏ADR-014 يشترط إذنًا صريحًا لكل اتصال.
-ففحصٌ يجري عند الإقلاع يُخلف الوعد المكتوب على الشاشة نفسها. وهذا صنف
-عطلٍ لا يمسك نفسه: الميزة تعمل، والاختبارات تخضرّ، والوعد يُنقض بصمت.
+بقرار محمد: فحص GitHub عند الإقلاع، وتنزيل المثبِّت بالاسم الثابت
+وتثبيته تلقائيًا مع إشعار، بلا زر يدوي. الحارس هنا على الأمان: رابط
+GitHub الرسمي وحده، بصمة وحجم، ولا حلقة تحديث، وفشل الشبكة صامت.
 """
 from __future__ import annotations
 
@@ -15,8 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from utils.updater import (RELEASES_PAGE, UpdateCheck, check_for_update,
-                           is_newer, parse_version)
+from utils.updater import (INSTALLER_NAME, RELEASES_PAGE, UpdateCheck,
+                           UpdateError, check_for_update,
+                           download_installer, is_newer, parse_version,
+                           record_attempt, should_attempt)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,7 +69,7 @@ def test_a_newer_release_is_reported_with_its_page():
                           "html_url": "https://example.invalid/r/1.6.0"}))
     assert result.available
     assert result.latest == "1.6.0"
-    assert result.page_url == "https://example.invalid/r/1.6.0"
+    assert result.page_url == RELEASES_PAGE  # نطاق غير رسمي يُرفض
 
 
 def test_the_current_version_reports_no_update():
@@ -160,8 +161,7 @@ def test_the_request_carries_nothing_about_the_user():
     assert str(Path.home()) not in blob
 
 
-# ── الحدّ: لا فحص بلا طلب ─────────────────────────────────────────────
-
+# ── الحدّ: تلقائي عند الفتح، بلا زر يدوي ─────────────────────────────
 def test_the_module_does_nothing_when_imported(monkeypatch):
     import importlib
 
@@ -174,37 +174,15 @@ def test_the_module_does_nothing_when_imported(monkeypatch):
     importlib.reload(importlib.import_module("utils.updater"))
 
 
-def test_nothing_schedules_the_check_by_itself():
-    """لا مؤقّت ولا خيط يستدعي الفحص — الاستدعاء بيد المستخدم."""
-    source = (ROOT / "utils" / "updater.py").read_text(encoding="utf-8")
-    for scheduler in ("QTimer", "threading.Timer", "singleShot"):
-        assert scheduler not in source, f"{scheduler} يجدول فحصًا تلقائيًّا"
-
-
-def test_the_check_starts_from_a_click_and_nowhere_else():
-    """الحارس الحقيقي: ما يبدأ الفحص في الواجهة مربوطٌ بضغطة زرّ.
-
-    ميزةٌ تعمل واختباراتٌ تخضرّ لا تمنع أن يُنقَل الاستدعاء يومًا إلى
-    ``__init__`` أو إلى مؤقّت، فيصير الفحص تلقائيًّا — وهو ما يُخلف وعد
-    الواجهة بلا أن يسقط أي اختبار آخر.
-    """
+def test_auto_update_starts_on_open_without_a_manual_button():
     window = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
-    assert "UpdateCheckWorker(" in window, "الفحص غير مربوط بالواجهة أصلًا"
-
-    before = window[:window.index("UpdateCheckWorker(")]
-    method = re.findall(r"^    def (\w+)\(", before, re.M)[-1]
-
-    assert re.search(rf"clicked\.connect\(self\.{method}\b", window), (
-        f"‏{method} تبدأ الفحص ولا زرّ يستدعيها — "
-        "أي أن الفحص صار يجري بلا طلب المستخدم")
+    assert "AutoUpdateWorker(" in window
+    assert "singleShot(1500, self._auto_update_check)" in window
+    assert "تحقّق من التحديثات" not in window
+    assert "update_button" not in window
 
 
 def test_the_fetch_itself_lives_in_one_place_only():
-    """الاستدعاء الشبكي في ``UpdateCheckWorker.run`` وحده.
-
-    كل موضعٍ إضافيّ يستدعي ``check_for_update`` هو موضعٌ يمكن أن يصير
-    تلقائيًّا بلا أن يمرّ بالحارس أعلاه.
-    """
     callers = set()
     for path in ROOT.rglob("*.py"):
         parts = path.relative_to(ROOT).parts
@@ -214,5 +192,80 @@ def test_the_fetch_itself_lives_in_one_place_only():
             continue
         if "check_for_update(" in path.read_text(encoding="utf-8"):
             callers.add("/".join(parts))
-
     assert callers == {"utils/updater.py", "ui/worker.py"}, callers
+
+
+# ── المثبِّت الثابت: رابط رسمي وبصمة وحجم ────────────────────────────
+def _release_payload(url, size=2_000_000, digest=""):
+    return {"tag_name": "v1.6.0",
+            "html_url": "https://github.com/mfathycampus/VideoToArabicWord"
+                        "/releases/tag/v1.6.0",
+            "assets": [{"name": INSTALLER_NAME,
+                        "browser_download_url": url,
+                        "size": size, "digest": digest}]}
+
+
+_GOOD_URL = ("https://github.com/mfathycampus/VideoToArabicWord/releases/"
+             "download/v1.6.0/" + INSTALLER_NAME)
+
+
+def test_installer_asset_only_from_official_github_url():
+    good = check_for_update(current="1.5.0",
+                            opener=_response(_release_payload(_GOOD_URL)))
+    assert good.installer_url == _GOOD_URL
+    for bad in ("https://example.invalid/" + INSTALLER_NAME,
+                "http://github.com/mfathycampus/VideoToArabicWord/releases/"
+                "download/v1.6.0/" + INSTALLER_NAME,
+                "https://github.com/other/repo/releases/download/v1.6.0/"
+                + INSTALLER_NAME):
+        result = check_for_update(
+            current="1.5.0", opener=_response(_release_payload(bad)))
+        assert result.available and not result.installer_url, bad
+
+
+def _download_opener(data: bytes, final_url=_GOOD_URL):
+    class _Fake(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+            return False
+
+        def geturl(self):
+            return final_url
+
+    return lambda request, timeout=None: _Fake(data)
+
+
+def test_download_verifies_size_digest_and_magic(tmp_path):
+    import hashlib
+
+    import utils.updater as updater_module  # بعد إعادة تحميل محتملة أعلاه
+
+    data = b"MZ" + b"\0" * (1024 * 1024)
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    check = UpdateCheck(current="1.5.0", latest="1.6.0",
+                        installer_url=_GOOD_URL, installer_size=len(data),
+                        installer_digest=digest)
+    path = download_installer(check, tmp_path, opener=_download_opener(data))
+    assert path.name == INSTALLER_NAME and path.read_bytes() == data
+
+    bad_digest = UpdateCheck(current="1.5.0", latest="1.6.0",
+                             installer_url=_GOOD_URL,
+                             installer_size=len(data),
+                             installer_digest="sha256:" + "0" * 64)
+    with pytest.raises(updater_module.UpdateError):
+        download_installer(bad_digest, tmp_path,
+                           opener=_download_opener(data))
+    with pytest.raises(updater_module.UpdateError):  # تحويل لنطاق غير رسمي
+        download_installer(check, tmp_path, opener=_download_opener(
+            data, final_url="https://example.invalid/x.exe"))
+
+
+def test_attempted_version_is_not_retried_automatically(tmp_path):
+    state = tmp_path / "update_state.json"
+    assert should_attempt(state, "1.6.0")
+    record_attempt(state, "1.6.0")
+    assert not should_attempt(state, "1.6.0")   # لا حلقة تحديث
+    assert should_attempt(state, "1.6.1")

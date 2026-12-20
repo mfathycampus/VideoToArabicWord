@@ -71,6 +71,8 @@ def _window(tmp_path, monkeypatch):
 
     # يسأل الخادم عن الرصيد في خيط — لا شبكة في الاختبار
     monkeypatch.setattr(MainWindow, "_auto_pick_managed", lambda self: None)
+    monkeypatch.setattr(client, "managed_balance",
+                        lambda code, device, timeout=0: {"credit_minutes": 42})
     window = MainWindow(AppConfig(), tmp_path / "c.yaml")
     window.license_verdict = app_gate.check()
     return window

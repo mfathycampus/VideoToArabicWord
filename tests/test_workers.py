@@ -234,27 +234,48 @@ def test_managed_check_reports_a_hung_step(managed, monkeypatch):
     assert "لا ردّ خلال 20 ثانية" in lines[0]
 
 
-# ── UpdateCheckWorker ────────────────────────────────────────────────
-def test_update_check_emits_the_result(monkeypatch):
+# ── AutoUpdateWorker ─────────────────────────────────────────────────
+def test_auto_update_network_failure_is_silent(monkeypatch, tmp_path):
     import utils.updater
+    from utils.updater import UpdateCheck
 
-    sentinel = object()
-    monkeypatch.setattr(utils.updater, "check_for_update", lambda: sentinel)
-    worker = w.UpdateCheckWorker()
-    got = _record(worker, "done", "finished")
+    monkeypatch.setattr(utils.updater, "check_for_update",
+                        lambda: UpdateCheck(current="1.0.0", error="بلا إنترنت"))
+    worker = w.AutoUpdateWorker(tmp_path / "s.json", tmp_path)
+    got = _record(worker, "found", "ready", "failed", "finished")
+    worker.run()  # فشل الشبكة لا يعطّل الفتح ولا يزعج
+    assert _kinds(got) == ["finished"]
+
+
+def test_auto_update_downloads_newer_installer(monkeypatch, tmp_path):
+    import utils.updater
+    from utils.updater import UpdateCheck
+
+    check = UpdateCheck(current="1.0.0", latest="1.1.0",
+                        installer_url="https://github.com/x/y.exe")
+    monkeypatch.setattr(utils.updater, "check_for_update", lambda: check)
+    monkeypatch.setattr(utils.updater, "download_installer",
+                        lambda c, d, progress=None: tmp_path / "setup.exe")
+    worker = w.AutoUpdateWorker(tmp_path / "s.json", tmp_path)
+    got = _record(worker, "found", "ready", "failed", "finished")
     worker.run()
-    assert got == [("done", (sentinel,)), ("finished", ())]
+    assert _kinds(got) == ["found", "ready", "finished"]
 
 
-def test_update_check_swallows_surprises_but_finishes(monkeypatch):
+def test_auto_update_skips_attempted_version(monkeypatch, tmp_path):
     import utils.updater
+    from utils.updater import UpdateCheck, record_attempt
 
-    def boom():
-        raise OSError("بلا إنترنت")
-
-    monkeypatch.setattr(utils.updater, "check_for_update", boom)
-    worker = w.UpdateCheckWorker()
-    got = _record(worker, "done", "finished")
+    state = tmp_path / "s.json"
+    record_attempt(state, "1.1.0")
+    check = UpdateCheck(current="1.0.0", latest="1.1.0",
+                        installer_url="https://github.com/x/y.exe")
+    monkeypatch.setattr(utils.updater, "check_for_update", lambda: check)
+    monkeypatch.setattr(utils.updater, "download_installer",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("لا تنزيل لنسخة حُوولت")))
+    worker = w.AutoUpdateWorker(state, tmp_path)
+    got = _record(worker, "found", "ready", "finished")
     worker.run()
     assert _kinds(got) == ["finished"]
 

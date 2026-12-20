@@ -314,3 +314,47 @@ def _unavailable_reason() -> str:
 
 export.unavailable_reason = _unavailable_reason  # type: ignore[attr-defined]
 register("pdf", export)
+
+
+class PdfOnlyError(RuntimeError):
+    """تعذّر إنتاج PDF وحده — بلا بديل Word قابل للتحرير."""
+
+
+def generate_pdf_only(plan, metadata, images_dir: Path, target_docx: Path,
+                      document_config, generator=None) -> Path:
+    """مخرج الخطة المجانية: PDF موسوم فقط، ولا DOCX في مجلد المخرجات.
+
+    يُبنى Word الموسوم بالعلامة المائية في مجلد مؤقت خارج مجلد المخرجات،
+    يُحوَّل إلى PDF، ثم يُحذف المؤقت. غياب LibreOffice/Word أو فشل التحويل
+    خطأٌ واضح يوقف التسليم — لا يُسلَّم Word بديلًا لأنه يسهل إزالة العلامة
+    منه. أي DOCX سابق بنفس الاسم في مجلد المخرجات يُزال أيضًا.
+    """
+    target_docx = Path(target_docx)
+    target_pdf = target_docx.with_suffix(".pdf")
+    reason = _unavailable_reason()
+    if reason:
+        target_docx.unlink(missing_ok=True)
+        raise PdfOnlyError(
+            "الخطة المجانية مخرجها PDF فقط بعلامة مائية، وتحويل PDF يحتاج "
+            "LibreOffice (مجاني: https://www.libreoffice.org/download) أو "
+            "Microsoft Word على هذا الجهاز — ولم يُوجد أيٌّ منهما، فلن "
+            "يُسلَّم مستند Word بديلًا. ثبّت LibreOffice ثم أعد المعالجة، "
+            "أو رقِّ باقتك من https://getmaeen.com.")
+    if generator is None:
+        from document.word_generator import DocumentGenerator
+
+        generator = DocumentGenerator(document_config)
+    target_pdf.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="vtad_pdf_only_") as scratch:
+        temp_docx = Path(scratch) / target_docx.name
+        generator.generate(plan, metadata, images_dir, temp_docx)
+        produced = convert(temp_docx, target_pdf.parent)
+    target_docx.unlink(missing_ok=True)
+    if produced is None or not Path(produced).is_file():
+        raise PdfOnlyError(
+            "تعذّر تحويل المستند إلى PDF (LibreOffice/Word لم يُنتج ملفًا)، "
+            "فلن يُسلَّم مستند Word بديلًا لأن الخطة المجانية مخرجها PDF "
+            "فقط بعلامة مائية. تحقّق من تثبيت LibreOffice ثم أعد المعالجة، "
+            "أو رقِّ باقتك من https://getmaeen.com.")
+    logger.info(f"مخرج PDF فقط بعلامة مائية: {produced}")
+    return Path(produced)

@@ -1,12 +1,13 @@
-"""صلاحيات الباقات: المجانية Word فقط، والتعليمية وحدها SCORM."""
+"""صلاحيات الباقات: المجانية PDF فقط، والتعليمية وحدها SCORM."""
 from licensing.entitlements import (can_export, feature_allowed, resolve,
                                     upgrade_message)
 
 
-def test_free_is_word_only_watermarked():
+def test_free_is_pdf_only_watermarked():
     ent = resolve("free")
-    assert can_export(ent, "docx") and can_export(ent, "word")
-    for fmt in ("pdf", "html", "pptx", "scorm", "study", "flashcards"):
+    assert can_export(ent, "pdf")
+    assert not can_export(ent, "docx") and not can_export(ent, "word")
+    for fmt in ("html", "pptx", "scorm", "study", "flashcards"):
         assert not can_export(ent, fmt), fmt
     assert ent["watermark"] and ent["devices"] == 1
     assert ent["managed_minutes"] == 30
@@ -32,10 +33,24 @@ def test_managed_and_education():
 
 
 def test_signed_entitlements_override_defaults():
-    ent = resolve("free", {"entitlements": {"exports": ["docx", "pdf"],
+    ent = resolve("solo", {"entitlements": {"exports": ["docx"],
                                             "devices": 3}})
-    assert can_export(ent, "pdf") and ent["devices"] == 3
-    assert ent["watermark"]  # ما لم يوقّعه الخادم يبقى على افتراضي الطبقة
+    assert not can_export(ent, "pdf") and ent["devices"] == 3
+    assert not ent["watermark"]  # ما لم يوقّعه الخادم يبقى على افتراضي الطبقة
+
+
+def test_free_cap_cannot_be_widened_by_signed_entitlements():
+    # عقد مجاني قديم/واسع لا يفتح غير PDF مهما حمل من صلاحيات.
+    ent = resolve("free", {"entitlements": {
+        "exports": ["docx", "pdf", "scorm"], "scorm": True,
+        "education": True, "batch": True, "translation": True,
+        "screen_guide": True, "watermark": False, "devices": 9},
+        "watermark": False})
+    assert ent["exports"] == ["pdf"] and ent["watermark"]
+    assert ent["devices"] == 1 and ent["screen_guide_trial_uses"] == 0
+    for feature in ("scorm", "education", "batch", "translation",
+                    "screen_guide"):
+        assert not feature_allowed(ent, feature), feature
 
 
 def test_legacy_lease_stays_open():
@@ -48,10 +63,10 @@ def test_upgrade_message_names_plan():
     assert "الأساسية" in upgrade_message("pdf")
 
 
-def test_screen_guide_education_only_free_trial_once():
+def test_screen_guide_education_only_no_free_trial():
     free = resolve("free")
     assert not feature_allowed(free, "screen_guide")
-    assert free["screen_guide_trial_uses"] == 1
+    assert free["screen_guide_trial_uses"] == 0
     for tier in ("solo", "managed"):
         ent = resolve(tier)
         assert not feature_allowed(ent, "screen_guide")

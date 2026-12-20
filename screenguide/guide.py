@@ -323,12 +323,18 @@ def build_plan(guide: Guide, images_dir: Path):
 
 def write_guide(guide: Guide, config, *, formats: Optional[List[str]] = None,
                 infographics: bool = True, log: Optional[Log] = None) -> GuideOutputs:
-    """يكتب الدليل كاملًا: Word أولًا، ثم الصيغ الأخرى والإنفوجرافيك."""
+    """يكتب الدليل كاملًا بحسب الباقة: Word وصيغه، أو PDF موسوم فقط للمجانية."""
     from config.schemas import VideoMetadata
     from document.exporters import ExportContext, write_exports
     from document.word_generator import DocumentGenerator
 
     say = log or (lambda _msg: None)
+    from licensing import app_gate
+
+    allowed, _trial = app_gate.screen_guide_status()
+    if not allowed:
+        # «سجّلني» للتعليمية والفرق فقط — المجانية مقفلة تمامًا بلا تجربة.
+        raise ValueError(app_gate.upgrade_message("screen_guide"))
     guide.folder.mkdir(parents=True, exist_ok=True)
     images_dir = guide.folder / "keyframes"
     plan, steps = build_plan(guide, images_dir)
@@ -347,19 +353,37 @@ def write_guide(guide: Guide, config, *, formats: Optional[List[str]] = None,
         path=guide.folder, duration_seconds=max(1.0, duration),
         width=0, height=0, fps=0.0, codec="screen", has_audio=False, has_video=False)
     document_config = config.document
-    outputs.docx = DocumentGenerator(document_config).generate(
-        plan, metadata, images_dir, base)
-    say(f"كُتب الدليل: {base.name}")
+    from licensing import app_gate
+
+    if app_gate.export_allowed("docx"):
+        outputs.docx = DocumentGenerator(document_config).generate(
+            plan, metadata, images_dir, base)
+    elif app_gate.export_allowed("pdf"):
+        # باقة PDF فقط: بلا DOCX قابل للتحرير.
+        from document.exporters.pdf_export import generate_pdf_only
+
+        outputs.docx = generate_pdf_only(
+            plan, metadata, images_dir, base, document_config,
+            generator=DocumentGenerator(document_config))
+    else:
+        raise ValueError(app_gate.upgrade_message("docx"))
+    say(f"كُتب الدليل: {outputs.docx.name}")
 
     wanted = [f for f in (formats if formats is not None else GUIDE_FORMATS)
               if f in GUIDE_FORMATS]
-    if wanted:
+    if wanted and outputs.docx.suffix.lower() == ".docx":
         ctx = ExportContext(plan=plan, metadata=metadata, images_dir=images_dir,
                             base_path=base, docx_path=outputs.docx,
                             document_config=document_config,
                             options={"procedures": len(plan.sections), "steps": steps})
         outputs.others = write_exports(ctx, wanted)
     if infographics:
+        from licensing import app_gate
+
+        if not app_gate.feature_allowed("education"):
+            # خارج التعليمية: بلا إنفوجرافيك.
+            say(app_gate.upgrade_message("education"))
+            return outputs
         from screenguide.infographic import write_infographics
 
         outputs.infographics = write_infographics(guide, log=say)

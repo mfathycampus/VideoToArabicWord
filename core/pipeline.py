@@ -304,9 +304,12 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             **json.loads(metadata_path.read_text(encoding="utf-8")))
         target = output_path or (job_dir / f"{Path(metadata.filename).stem}.docx")
 
-        # القالب يُبنى من الإعداد الحالي — وهذا بيت القصيد
+        # القالب يُبنى من الإعداد الحالي — وهذا بيت القصيد. المجانية:
+        # PDF موسوم فقط ولا DOCX في مجلد المخرجات.
         generator = DocumentGenerator(self.config.document)
-        generator.generate(plan, metadata, job_dir / "keyframes", target)
+        target = self._generate_document(
+            plan, metadata, job_dir / "keyframes", target,
+            generator=generator)
         logger.info(f"أُعيد بناء المستند: {target}")
 
         transcript = None
@@ -316,17 +319,19 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 transcript = TranscriptionResult(**json.loads(
                     transcription_path.read_text(encoding="utf-8")))
                 from document.subtitles import write_subtitles
-                if self.config.document.export_subtitles:
-                    write_subtitles(transcript, target,
-                                    self.config.document.subtitle_formats)
+                formats = self._allowed_formats(
+                    self.config.document.subtitle_formats)
+                if self.config.document.export_subtitles and formats:
+                    write_subtitles(transcript, target, formats)
             except Exception as exc:
                 logger.warning(f"تعذّرت إعادة كتابة الترجمات: {exc}")
 
         # وهذا بيت القصيد من المُصيِّرات: صفحة HTML وشرائح وفصول
         # وPDF كلّها تُبنى من الخطة المحفوظة في ثوانٍ — بلا تفريغ ولا
         # كشف مشاهد. من ملك ``plan.json`` ملك كل الصيغ.
-        self._write_exports(plan, metadata, job_dir / "keyframes", target,
-                            None, docx_path=target, transcript=transcript)
+        if target.suffix.lower() == ".docx":
+            self._write_exports(plan, metadata, job_dir / "keyframes", target,
+                                None, docx_path=target, transcript=transcript)
         return target
 
     def merge_documents(self, job_dirs: List[Path], output_path: Path,
@@ -361,10 +366,11 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             width=0, height=0, fps=0.0, codec="merged",
             has_audio=True, has_video=False)
 
-        DocumentGenerator(self.config.document).generate(
-            plan, metadata, images_dir, output_path)
-        logger.info(f"مستند مدموج من {len(parts)} أجزاء: {output_path}")
-        return output_path
+        final = self._generate_document(
+            plan, metadata, images_dir, output_path,
+            generator=DocumentGenerator(self.config.document))
+        logger.info(f"مستند مدموج من {len(parts)} أجزاء: {final}")
+        return final
 
     def run(
         self,
@@ -779,8 +785,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         study_pack = self._build_study_pack(
             plan, transcript, keyframes, job, emit)
 
-        emit(Stage.DOCUMENT, 0.5, "كتابة مستند Word…")
-        self.document_generator.generate(plan, metadata, images_dir, output_docx)
+        emit(Stage.DOCUMENT, 0.5, "كتابة المستند…")
+        output_docx = self._generate_document(
+            plan, metadata, images_dir, output_docx)
         document_fp = self._stage_fp(
             Stage.DOCUMENT, video_path, clip,
             job.state.artifacts.get("plan").processing_fingerprint
@@ -788,16 +795,20 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             self.config.document.subtitle_formats if self.config.document.export_subtitles else None)
         job.register_artifact("document", output_docx, document_fp)
 
-        # مخرج إضافي لا شرط نجاح: فشله لا يُفشل المهمة
-        emit(Stage.DOCUMENT, 0.85, "كتابة ملفات الترجمة…")
-        self._write_subtitles(transcript, output_docx, job)
+        if output_docx.suffix.lower() == ".docx":
+            # مخرج إضافي لا شرط نجاح: فشله لا يُفشل المهمة
+            emit(Stage.DOCUMENT, 0.85, "كتابة ملفات الترجمة…")
+            self._write_subtitles(transcript, output_docx, job)
 
-        self._write_translations(transcript, output_docx, job)
+            self._write_translations(transcript, output_docx, job)
 
-        emit(Stage.DOCUMENT, 0.93, "تصيير الصيغ الإضافية…")
-        self._write_exports(plan, metadata, images_dir, output_docx, job,
-                            docx_path=output_docx, transcript=transcript,
-                            source_media=video_path, study_pack=study_pack)
+            emit(Stage.DOCUMENT, 0.93, "تصيير الصيغ الإضافية…")
+            self._write_exports(plan, metadata, images_dir, output_docx, job,
+                                docx_path=output_docx, transcript=transcript,
+                                source_media=video_path, study_pack=study_pack)
+        else:
+            # PDF فقط (المجانية): لا ترجمات ولا صيغ إضافية بجوارها.
+            emit(Stage.DOCUMENT, 0.93, "كُتب PDF بعلامة مائية…")
 
         job.complete_stage(Stage.DOCUMENT)
         return output_docx

@@ -253,7 +253,7 @@ function tierChanged() {
   if (kind === "education") document.getElementById("credit").value = 1800;
   // الرصيد هو الحدّ، فالكود المُدار طويل الصلاحية افتراضيًا — لكن إن اختار
   // المشرف مدةً بنفسه (تجربة أسبوع مثلًا) فلا نُغيّرها عليه.
-  if ((kind === "managed" || kind === "free") && !planTouched) {
+  if (kind === "free" || (kind === "managed" && !planTouched)) {
     document.getElementById("plan").value = "365";
     planChanged();
   }
@@ -695,6 +695,11 @@ async function signingKey(env) {
 }
 
 const FREE_MONTHLY_MINUTES = 30;
+// الخطة المجانية سنة كاملة دائمًا: لا يختار العميل مدّتها. طلبٌ أرسل 7
+// (إعداد Marketing OS القديم) كان يُصدر كودًا ينتهي بعد أسبوع.
+const FREE_PLAN_DAYS = 365;
+const effectiveDays = (stored) =>
+  stored && stored.tier === "free" ? FREE_PLAN_DAYS : ((stored && stored.days) || 7);
 function nextResetEpoch(now = Date.now()) {
   const d = new Date(now);
   return Math.floor(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / 1000);
@@ -711,8 +716,8 @@ const BASIC_EXPORTS = ALL_EXPORTS.filter((e) => !["scorm","study","flashcards"].
 // صلاحيات كل باقة — تُوقَّع داخل العقد فيقرؤها البرنامج منه لا من إعداد محلي.
 function entitlementsFor(tier, stored = {}) {
   const table = {
-    free: { exports: ["docx"], scorm: false, education: false, batch: false,
-      translation: false, screen_guide: false, screen_guide_trial_uses: 1, watermark: true, devices: 1, managed_minutes: 30 },
+    free: { exports: ["pdf"], scorm: false, education: false, batch: false,
+      translation: false, screen_guide: false, screen_guide_trial_uses: 0, watermark: true, devices: 1, managed_minutes: 30 },
     solo: { exports: BASIC_EXPORTS, scorm: false, education: false, batch: true,
       translation: true, screen_guide: false, screen_guide_trial_uses: 0, watermark: false, devices: 2, managed_minutes: 0 },
     managed: { exports: BASIC_EXPORTS, scorm: false, education: false, batch: true,
@@ -927,7 +932,7 @@ async function activate(request, env, renew) {
   const now = Math.floor(Date.now() / 1000);
   const previous = body && validDevice(body.previous) ? body.previous : "";
   const asked = { device, previous, max_devices: stored.max_devices, renew,
-                  days: stored.days, now };
+                  days: effectiveDays(stored), now };
   // مع المحفظة: القرار داخل كائن الكود (ذرّي). ``seed`` حالة السجلّ القديم،
   // تُؤخذ مرّة واحدة لكودٍ لم يُرَ هناك بعد. بلا محفظة: KV وحده كما كان.
   const outcome = env.WALLET
@@ -943,15 +948,25 @@ async function activate(request, env, renew) {
       { ...withLicenseState(stored, state), last_seen: now }));
   }
   await ensureFreeMonthly(env, code, stored);
-  const expires = state.activated_at + (stored.days || 7) * 86400;
+  const days = effectiveDays(stored);
+  const expires = state.activated_at + days * 86400;
+  // الرصيد الفعلي من المحفظة، لا رقم الباقة الثابت: عقدٌ يقول 30 دائمًا
+  // يجعل الواجهة تعرض 30 ولو استُهلكت كلها.
+  let managedRemaining;
+  if (env.WALLET && stored.managed) {
+    const cfg = await globalConfig(env);
+    const info = await wallet(env, code, { op: "get" });
+    managedRemaining = Math.max(0, toMinutes(info.units, cfg.units_per_minute));
+  }
 
   const recheckDays = stored.recheck_days ?? 7;
   return json({
     lease: await makeLease(env, {
       code, device, issued_at: now, expires_at: expires,
-      max_days: stored.max_days || stored.days || 7,
+      max_days: stored.tier === "free" ? FREE_PLAN_DAYS : (stored.max_days || days),
       recheck_at: Math.min(expires, now + recheckDays * 86400),
-      grace_days: Math.max(7, stored.grace_days ?? 7), plan: stored.plan || "",
+      grace_days: Math.max(7, stored.grace_days ?? 7),
+      plan: stored.tier === "free" ? "مجاني · 30 دقيقة شهريًا" : (stored.plan || ""),
       // «تجربة» تحمل علامة مائية في التطبيق أيًّا كانت مدّتها.
       tier: stored.tier || (stored.managed ? "managed"
         : (stored.plan || "").startsWith("تجربة") ? "trial" : ""),
@@ -960,9 +975,10 @@ async function activate(request, env, renew) {
           : (stored.plan || "").startsWith("تجربة") ? "trial" : ""), stored),
       ...(stored.tier === "free" ? {
         watermark: true,
-        managed_remaining: FREE_MONTHLY_MINUTES,
         reset_date: nextResetEpoch(),
       } : {}),
+      ...(managedRemaining !== undefined
+        ? { managed_remaining: managedRemaining } : {}),
     }),
     // عناوين الخادم الحالية (SERVER_ALIASES، مفصولة بفواصل): يحفظها التطبيق
     // سرًّا وينتقل إليها إن تغيّر العنوان، دون أن يراها العميل.
@@ -1471,7 +1487,7 @@ async function managedAuth(request, env) {
     return fail(403, "permission_error", "فعّل الكود أولًا من نافذة التفعيل.");
   }
   const now = Math.floor(Date.now() / 1000);
-  if (now > state.activated_at + (stored.days || 7) * 86400) {
+  if (now > state.activated_at + effectiveDays(stored) * 86400) {
     return fail(403, "permission_error", "انتهت مدّة هذا الكود.");
   }
   if (!state.devices.includes(device)) {
@@ -1499,7 +1515,7 @@ async function managedBalance(request, env) {
     tier: auth.stored.tier || "managed",
     reset_date: auth.stored.tier === "free" ? nextResetEpoch() : null,
     enabled: cfg.enabled,
-    expires_at: auth.stored.activated_at + (auth.stored.days || 7) * 86400,
+    expires_at: auth.stored.activated_at + effectiveDays(auth.stored) * 86400,
   });
 }
 
@@ -1540,7 +1556,7 @@ async function managedUsage(request, env) {
   }));
   return json({
     credit_minutes: Math.max(0, toMinutes(info.units, cfg.units_per_minute)),
-    expires_at: auth.stored.activated_at + (auth.stored.days || 7) * 86400,
+    expires_at: auth.stored.activated_at + effectiveDays(auth.stored) * 86400,
     calls,
   });
 }
@@ -1949,8 +1965,8 @@ async function route(request, env, ctx) {
           }
           if (!claim.ok) return json({ error: "طلب إصدار بنفس request_id جارٍ، أعد المحاولة." }, 409);
           body = { count: 1, tier: "free", managed: true, max_devices: 1,
-                   days: clampInt(body.days, 1, 366, 365),
-                   max_days: clampInt(body.days, 1, 366, 365),
+                   // مدّة المجانية ثابتة خادميًا ولو أرسل العميل 7.
+                   days: FREE_PLAN_DAYS, max_days: FREE_PLAN_DAYS,
                    plan: "مجاني · 30 دقيقة شهريًا",
                    note: String(body.note || "تعليق «تجربة»").slice(0, 120),
                    request_id: requestId };
@@ -1976,12 +1992,16 @@ async function route(request, env, ctx) {
         } else {
           codes = newCodes(count);
         }
-        const days = clampInt(body.days, 1, 36500, 7);
+        // المجانية 365 يومًا مهما أرسل العميل (7 أو غيرها) — في كل مسار.
+        const days = body.tier === "free" ? FREE_PLAN_DAYS
+          : clampInt(body.days, 1, 36500, 7);
         const record = {
-          days, max_days: clampInt(body.max_days, 1, 36500, days),
+          days, max_days: body.tier === "free" ? FREE_PLAN_DAYS
+            : clampInt(body.max_days, 1, 36500, days),
           recheck_days: clampInt(body.recheck_days, 0, 365, 7),
           grace_days: clampInt(body.grace_days, 7, 90, 7),
-          plan: String(body.plan || "").slice(0, 80),
+          plan: body.tier === "free" ? "مجاني · 30 دقيقة شهريًا"
+            : String(body.plan || "").slice(0, 80),
           note: String(body.note || "").slice(0, 120),
           ...(["trial", "solo", "team", "managed", "free", "education"].includes(body.tier)
               ? { tier: body.tier } : {}),
@@ -2149,7 +2169,9 @@ async function route(request, env, ctx) {
         const rows = (await mapInBatches(
           names.filter((name) => !name.startsWith("usage:")), 40, read))
           .filter(([, record]) => record)
-          .map(([name, record]) => ({ code: name, ...record }));
+          .map(([name, record]) => ({ code: name, ...record,
+            ...(record.tier === "free"
+              ? { days: FREE_PLAN_DAYS, max_days: FREE_PLAN_DAYS } : {}) }));
         const usage = {};
         for (const [name, record] of await mapInBatches(
           names.filter((name) => name.startsWith("usage:")), 40, read)) {

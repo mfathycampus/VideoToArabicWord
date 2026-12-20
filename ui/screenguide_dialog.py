@@ -423,7 +423,8 @@ class ScreenGuideDialog(QDialog):
         guide = self.guide
         if guide is None:
             return ""
-        docs = sorted(p.name for p in guide.folder.glob("*.docx"))
+        docs = sorted(p.name for pattern in ("*.docx", "*.pdf")
+                      for p in guide.folder.glob(pattern))
         return f"المجلد: {guide.folder}" + (f" · {docs[0]}" if docs else "")
 
     def _journey_id(self, row: int) -> Optional[str]:
@@ -513,7 +514,9 @@ class ScreenGuideDialog(QDialog):
             button.setEnabled(idle and has)
         self.another_button.setEnabled(idle and screen_guide_supported()
                                        and self.config.screen_guide.enabled)
-        docs = list(self.guide.folder.glob("*.docx")) if self.guide else []
+        docs = ([p for pattern in ("*.docx", "*.pdf")
+                 for p in self.guide.folder.glob(pattern)]
+                if self.guide else [])
         self.open_doc_button.setEnabled(bool(docs))
         self.open_folder_button.setEnabled(bool(self.guide and self.guide.folder.exists()))
 
@@ -577,7 +580,8 @@ class ScreenGuideDialog(QDialog):
 
         if self.guide is None:
             return
-        docs = sorted(self.guide.folder.glob("*.docx"))
+        docs = sorted(p for pattern in ("*.docx", "*.pdf")
+                      for p in self.guide.folder.glob(pattern))
         if docs:
             open_path(docs[0])
 

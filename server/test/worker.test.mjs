@@ -865,13 +865,13 @@ test("صفحة الإدارة تعرض السجلّ مهرّبًا", async () =>
 });
 
 // ══ صلاحيات الباقات في العقد الموقّع ═══════════════════════════════
-test("entitlements: free lease is Word-only, watermarked, 30 managed minutes", async () => {
+test("entitlements: free lease is PDF-only, watermarked, 30 managed minutes", async () => {
   const env = makeEnv();
   const code = await newCode(env, { tier: "free" });
   const reply = await activate(env, code, DEVICE);
   assert.equal(reply.status, 200, reply.text);
   const payload = JSON.parse(Buffer.from(reply.data.lease.split(".")[1], "base64url").toString());
-  assert.deepEqual(payload.entitlements.exports, ["docx"]);
+  assert.deepEqual(payload.entitlements.exports, ["pdf"]);
   assert.equal(payload.entitlements.watermark, true);
   assert.equal(payload.entitlements.devices, 1);
   assert.equal(payload.entitlements.managed_minutes, 30);
@@ -880,7 +880,7 @@ test("entitlements: free lease is Word-only, watermarked, 30 managed minutes", a
   assert.equal(payload.entitlements.batch, false);
   assert.equal(payload.entitlements.translation, false);
   assert.equal(payload.entitlements.screen_guide, false);
-  assert.equal(payload.entitlements.screen_guide_trial_uses, 1);
+  assert.equal(payload.entitlements.screen_guide_trial_uses, 0);
   assert.equal(payload.grace_days, 7); // 7 إعادة تحقق + 7 سماح = 14 دون اتصال
 });
 
@@ -1023,7 +1023,8 @@ test("رمز الإصدار المحدود: كود مجاني واحد فقط، 
   const rec = env.LICENSES.record(made.data.codes[0]);
   assert.equal(rec.tier, "free");
   assert.equal(rec.max_devices, 1);
-  assert.ok(rec.days <= 366);
+  assert.equal(rec.days, 365);
+  assert.equal(rec.max_days, 365);
   // نفس request_id يعيد نفس الكود بلا إصدار جديد
   const dup = await issue({ request_id: "mos-req-1" });
   assert.equal(dup.data.codes[0], made.data.codes[0]);
@@ -1034,4 +1035,55 @@ test("رمز الإصدار المحدود: كود مجاني واحد فقط، 
   // رمز الإدارة الكامل لا يتأثر بالحد
   assert.equal((await call(env, "POST", "/admin/codes",
     { admin: true, body: { days: 30 } })).status, 200);
+});
+
+test("الخطة المجانية 365 يومًا ولو أرسل العميل 7 (رمز محدود وإدارة)", async () => {
+  const env = makeEnv({ ISSUE_TOKEN: "issue-token-for-tests" });
+  const issued = await call(env, "POST", "/admin/codes", {
+    headers: { authorization: "Bearer issue-token-for-tests" },
+    body: { request_id: "mos-days-7", days: 7, max_days: 7 },
+  });
+  assert.equal(issued.status, 200, issued.text);
+  let rec = env.LICENSES.record(issued.data.codes[0]);
+  assert.equal(rec.days, 365);
+  assert.equal(rec.max_days, 365);
+  const admin = await call(env, "POST", "/admin/codes",
+    { admin: true, body: { tier: "free", days: 7, max_days: 7 } });
+  rec = env.LICENSES.record(admin.data.codes[0]);
+  assert.equal(rec.days, 365);
+  assert.equal(rec.max_days, 365);
+  assert.equal(rec.plan, "مجاني · 30 دقيقة شهريًا");
+  // العقد نفسه ينتهي بعد سنة لا أسبوع
+  const reply = await activate(env, admin.data.codes[0], DEVICE);
+  const payload = JSON.parse(
+    Buffer.from(reply.data.lease.split(".")[1], "base64url").toString());
+  assert.equal(payload.expires_at - payload.issued_at, 365 * 86400);
+  assert.equal(payload.max_days, 365);
+});
+
+test("كود مجاني قائم بـ7 أيام يُصحَّح عند إعادة التحقق والرصيد فعلي", async () => {
+  const env = makeEnv();
+  const code = await newCode(env, { tier: "free", days: 7 });
+  // محاكاة سجلّ قديم صدر قبل الفرض الخادمي
+  const rec = env.LICENSES.record(code);
+  rec.days = 7; rec.max_days = 7;
+  await env.LICENSES.put(code, JSON.stringify(rec));
+  const first = await activate(env, code, DEVICE);
+  assert.equal(first.status, 200, first.text);
+  let payload = JSON.parse(
+    Buffer.from(first.data.lease.split(".")[1], "base64url").toString());
+  assert.equal(payload.expires_at - payload.issued_at, 365 * 86400);
+  assert.equal(payload.managed_remaining, 30);
+  // استهلاك جزء من الرصيد: العقد التالي يعكس الفعلي لا 30 ثابتة
+  await walletOp(env, code, { op: "add", units: -8000 * 12 });
+  const again = await call(env, "POST", "/recheck",
+    { body: { code, device: DEVICE } });
+  assert.equal(again.status, 200, again.text);
+  payload = JSON.parse(
+    Buffer.from(again.data.lease.split(".")[1], "base64url").toString());
+  assert.equal(payload.managed_remaining, 18);
+  const balance = await call(env, "GET", "/managed/balance",
+    { headers: { "x-api-key": code, "x-device": DEVICE } });
+  assert.equal(balance.data.managed_remaining, 18);
+  assert.equal(balance.data.expires_at - payload.issued_at >= 364 * 86400, true);
 });

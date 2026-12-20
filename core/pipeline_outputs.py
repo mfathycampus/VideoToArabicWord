@@ -23,23 +23,72 @@ class OutputsMixin:
 
     # ------------------------------------------------------------------
     @staticmethod
+    def _allowed_formats(formats) -> List[str]:
+        """الصيغ التي تفتحها الباقة الحالية فقط (المجانية: PDF وحده)."""
+        from licensing import app_gate
+
+        return [f for f in (formats or []) if app_gate.export_allowed(str(f))]
+
+    @staticmethod
     def _write_transcript_files(transcript, base_path: Path,
                                 title: str) -> List[Path]:
-        """يكتب النص وMarkdown والترجمات — بلا مستند Word."""
+        """يكتب النص وMarkdown والترجمات — بلا مستند Word.
+
+        كلّها صيغ تصدير تخضع للباقة: المجانية PDF فقط فلا txt/md/srt/vtt.
+        """
         from document.transcript_export import write_transcript
 
-        return write_transcript(transcript, base_path, title)
+        formats = OutputsMixin._allowed_formats(("txt", "md", "srt", "vtt"))
+        if not formats:
+            from licensing import app_gate
+
+            raise ValueError(app_gate.upgrade_message("txt"))
+        return write_transcript(transcript, base_path, title, formats=formats)
+
+    def _generate_document(self, plan, metadata, images_dir: Path,
+                           target_docx: Path, generator=None) -> Path:
+        """المستند الرئيسي بحسب الباقة: Word، أو PDF فقط للمجانية.
+
+        المجانية لا تترك DOCX قابلًا للتحرير في مجلد المخرجات (يسهل إزالة
+        العلامة منه): يُبنى موسومًا في مجلد مؤقت ويُحوَّل، وغياب المحوّل
+        خطأ واضح بلا بديل Word.
+        """
+        from licensing import app_gate
+
+        if app_gate.export_allowed("docx"):
+            gen = generator or self.document_generator
+            gen.generate(plan, metadata, images_dir, target_docx)
+            return Path(target_docx)
+        if not app_gate.export_allowed("pdf"):
+            from core.exceptions import DocumentGenerationError
+
+            raise DocumentGenerationError(app_gate.upgrade_message("docx"))
+        from core.exceptions import DocumentGenerationError
+        from document.exporters.pdf_export import PdfOnlyError, generate_pdf_only
+
+        try:
+            return generate_pdf_only(
+                plan, metadata, images_dir, Path(target_docx),
+                self.config.document, generator=generator)
+        except PdfOnlyError as exc:
+            raise DocumentGenerationError(str(exc)) from exc
 
     def _write_subtitles(self, transcript, output_docx: Path, job) -> None:
         """يكتب SRT/VTT بجوار المستند من توقيت الكلمات المحفوظ."""
         if not self.config.document.export_subtitles or not transcript.segments:
             return
+        formats = self._allowed_formats(
+            self.config.document.subtitle_formats)
+        if not formats:
+            from licensing import app_gate
+
+            self._note_output_failure(
+                "output: " + app_gate.upgrade_message("srt"))
+            return
         try:
             from document.subtitles import write_subtitles
 
-            written = write_subtitles(
-                transcript, output_docx,
-                self.config.document.subtitle_formats)
+            written = write_subtitles(transcript, output_docx, formats)
             for path in written:
                 job.register_artifact(f"subtitles_{path.suffix.lstrip('.')}",
                                       path)
@@ -61,6 +110,13 @@ class OutputsMixin:
         """
         settings = self.config.study
         if not settings.enabled or not transcript.segments:
+            return None
+        from licensing import app_gate
+
+        if not app_gate.feature_allowed("education"):
+            # لا تُبنى الحزمة ولا يُستدعى نموذجها خارج «التعليمية والفرق».
+            self._note_output_failure(
+                "output: " + app_gate.upgrade_message("education"))
             return None
 
         from config.schemas import StudyPack
