@@ -17,6 +17,11 @@ on:
 jobs:
   windows:
     runs-on: windows-latest
+    # دمجتان متتاليتان بسرعة: الثانية تنتظر الأولى حتى لا تتنافسا على
+    # رقم النسخة أو على دفع التزام رفعها إلى main.
+    concurrency:
+      group: build-${{ github.ref }}
+      cancel-in-progress: false
     # مطلوبة لإنشاء الإصدار ورفع المثبِّت إليه. بدونها تفشل
     # الخطوة الأخيرة بـ 403 بعد بناءٍ ناجح كامل.
     permissions:
@@ -29,6 +34,85 @@ jobs:
       HAS_SIGNING_CERT: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 != '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # الإصدار التلقائي يحتاج الوسوم وسجلّ الدمج لحساب النسخة التالية
+          # وملفات التغيير؛ النسخة الضحلة لا تحمل أيًّا منهما.
+          fetch-depth: 0
+      - name: قرار الإصدار التلقائي
+        # الدمج إلى main يُصدر وحده: نسخة patch تالية، وسم، ومثبّت على
+        # صفحة الإصدارات — بلا خطوة يدوية. الوسم اليدوي v* يبقى يعمل
+        # كما كان. طلبات الدمج والتشغيل اليدوي بناءٌ وفحص فقط.
+        #
+        # لا حلقة: التزام رفع النسخة يُدفع بـ GITHUB_TOKEN، ودفعات هذا
+        # الرمز لا تُشغّل workflows أصلًا، وفوقها [skip ci] في الرسالة.
+        # ولهذا السبب نفسه يجري كل شيء في هذا التشغيل الواحد: وسمٌ يُدفع
+        # بالرمز لن يُشغّل بناء الوسوم، فلا نعتمد عليه.
+        #
+        # تغييرات التوثيق والخادم وحدها لا تُصدر مثبّتًا: الخادم يُنشر
+        # وحده عند الدمج، والتوثيق لا يصل المستخدم. أي ملف آخر في الدمج
+        # يُصدر. الدمج بالضغط (squash) والدمج العادي كلاهما يُقاس ضد
+        # الأب الأول.
+        id: rel
+        shell: pwsh
+        run: |
+          $release = "false"; $version = ""
+          if ("${{ github.ref }}" -like "refs/tags/v*") {
+            $release = "true"; $version = "${{ github.ref_name }}".TrimStart("v")
+          } elseif ("${{ github.event_name }}" -eq "push" -and "${{ github.ref }}" -eq "refs/heads/main") {
+            $changed = @(git diff --name-only HEAD^1 HEAD)
+            $code = @($changed | Where-Object {
+              $_ -notmatch '\.md$' -and $_ -notmatch '^docs/' -and
+              $_ -notmatch '^server/' -and $_ -notmatch '^\.github/'
+            })
+            if ($code.Count -eq 0) {
+              Write-Host "تغييرات توثيق/خادم فقط — لا إصدار: $($changed -join ', ')"
+            } else {
+              $app = (python -c "import version; print(version.APP_VERSION)").Trim()
+              $tag = git tag --list "v*" --sort=-v:refname | Select-Object -First 1
+              $latest = if ($tag) { $tag.TrimStart("v") } else { "0.0.0" }
+              if ([version]$app -gt [version]$latest) {
+                # نسخة رُفعت يدويًا في الدمج (minor مثلًا) ولم تُوسم بعد: تُصدر كما هي.
+                $version = $app
+              } else {
+                $p = $latest.Split(".")
+                $version = "$($p[0]).$($p[1]).$([int]$p[2] + 1)"
+              }
+              $release = "true"
+              Write-Host "إصدار تلقائي: v$version (version.py=$app، آخر وسم=$latest)"
+            }
+          }
+          "release=$release" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: رفع النسخة في version.py ودفعها
+        # المثبّت والبرنامج والوسم يجب أن يقولوا الرقم نفسه. يُحدَّث
+        # version.py قبل البناء فيُبنى البرنامج برقمه الجديد، ويُدفع
+        # الالتزام إلى main فيشير الوسم إلى مصدرٍ يطابق المثبّت.
+        # إن فشل البناء بعدها بقيت النسخة مرفوعة بلا إصدار؛ الدمج
+        # التالي يراها أكبر من آخر وسم فيُصدرها كما هي — إعادة محاولة
+        # طبيعية لا رقم محروق.
+        if: steps.rel.outputs.release == 'true' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $version = "${{ steps.rel.outputs.version }}"
+          $text = Get-Content version.py -Raw
+          $new = $text -replace 'APP_VERSION = "[^"]+"', "APP_VERSION = `"$version`""
+          if ($new -eq $text -and $text -notmatch [regex]::Escape("APP_VERSION = `"$version`"")) {
+            throw "لم أجد APP_VERSION في version.py لتحديثه."
+          }
+          Set-Content version.py $new -NoNewline -Encoding utf8
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.py
+          if (git diff --cached --quiet) {
+            Write-Host "version.py على $version أصلًا — لا التزام رفع."
+          } else {
+            git commit -m "إصدار تلقائي v$version [skip ci]"
+            git push origin HEAD:main
+          }
+          "sha=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+        id: bump
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -112,28 +196,28 @@ jobs:
           path: dist/VideoToArabicWord
           retention-days: 3
 
-      # ── المثبِّت: على الوسوم فقط ───────────────────────────────────
-      # بناؤه في كل دفعة يضيف دقائق بلا فائدة؛ ما يُسلَّم للمعلّمين هو
-      # الإصدار الموسوم.
+      # ── المثبِّت: عند الإصدار (دمج إلى main أو وسم) ───────────────────────────────────
+      # بناؤه في كل دفعة يضيف دقائق بلا فائدة؛ يُبنى حين يُصدر فعلًا:
+      # دمجٌ إلى main فيه تغيير كود، أو وسم يدوي.
       - name: تطابق الوسم مع version.py
         # وسمٌ لا يطابق ``version.py`` يُنتج مثبِّتًا اسمه 1.5.0 لبرنامجٍ
         # يعرض 1.4.0 في ترويسته — وهو ما حدث فعلًا في أوّل إصدار موسوم،
         # ولاحظه المستخدم لا أنا. رقمان لشيء واحد يفترقان بصمت، وهذا
         # الحارس يُسقط البناء بدل أن يُسلّم التناقض.
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.rel.outputs.release == 'true'
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $tag = "${{ steps.rel.outputs.version }}"
           $app = (python -c "import version; print(version.APP_VERSION)").Trim()
           if ($tag -ne $app) {
-            throw "الوسم v$tag لا يطابق version.py ($app). حدّث version.py ثم أعد الوسم."
+            throw "نسخة الإصدار $tag لا تطابق version.py ($app)."
           }
-          Write-Host "الوسم و version.py متطابقان: $app"
+          Write-Host "نسخة الإصدار و version.py متطابقان: $app"
 
       - name: بناء المثبِّت
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.rel.outputs.release == 'true'
         run: |
-          $version = "${{ github.ref_name }}".TrimStart("v")
+          $version = "${{ steps.rel.outputs.version }}"
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
             /DAppVersion=$version packaging\installer.iss
         shell: pwsh
@@ -143,7 +227,7 @@ jobs:
       #   WINDOWS_SIGNING_PFX_PASSWORD. بلاهما تُتخطّى الخطوة ويبقى المثبِّت
       #   غير موقَّع كما كان. يجري قبل البصمة والشهادة: كلتاهما للملف الموقَّع.
       - name: توقيع المثبِّت (Authenticode)
-        if: startsWith(github.ref, 'refs/tags/v') && env.HAS_SIGNING_CERT == 'true'
+        if: steps.rel.outputs.release == 'true' && env.HAS_SIGNING_CERT == 'true'
         shell: pwsh
         env:
           PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
@@ -169,7 +253,7 @@ jobs:
       # 1.22.3: المثبِّت غير موقَّع، فبصمته المنشورة هي ما يتحقّق به المعلّم
       # أن الملف الذي نزّله هو نفسه الذي بُني هنا.
       - name: بصمة SHA-256 للمثبِّت
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.rel.outputs.release == 'true'
         shell: pwsh
         run: |
           $lines = Get-ChildItem dist\*-setup.exe | ForEach-Object {
@@ -184,7 +268,7 @@ jobs:
       # المستودع وهذا الالتزام وهذا التشغيل. التحقّق:
       #   gh attestation verify <المثبِّت> --repo mfathycampus/VideoToArabicWord
       - name: شهادة المصدر
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.rel.outputs.release == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*-setup.exe
@@ -197,7 +281,7 @@ jobs:
       # خطوتا الرفع والنشر التاليتان تلتقطان ``dist/*-setup.exe`` فيصل
       # الاسمان معًا إلى صفحة الإصدار.
       - name: نسخة المثبّت بالاسم الثابت
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.rel.outputs.release == 'true'
         shell: pwsh
         run: |
           $versioned = @(Get-ChildItem dist\VideoToArabicWord-*-setup.exe |
@@ -213,7 +297,7 @@ jobs:
           Write-Host "الاسم الثابت جاهز: $fixed (نسخة من $($versioned[0].Name))"
 
       - name: رفع المثبِّت
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.rel.outputs.release == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         # المثبِّت يُرفق بالإصدار نفسه في الخطوة التالية؛ هذه نسخة إضافية
         continue-on-error: true
@@ -232,13 +316,17 @@ jobs:
       # للمعلّم كما هو، ويقرؤه فحص التحديث داخل البرنامج
       # (‏``utils/updater.py``).
       - name: نشر الإصدار
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.rel.outputs.release == 'true'
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           files: |
             dist/*-setup.exe
             dist/SHA256SUMS.txt
-          name: ${{ github.ref_name }}
+          # الوسم يُنشأ هنا إن لم يوجد (الإصدار التلقائي) ويشير إلى التزام
+          # رفع النسخة؛ في الوسم اليدوي هو الوسم نفسه القائم.
+          tag_name: v${{ steps.rel.outputs.version }}
+          target_commitish: ${{ steps.bump.outputs.sha || github.sha }}
+          name: v${{ steps.rel.outputs.version }}
           # ``make_latest`` هو ما يجعل ``/releases/latest`` يشير إليه.
           make_latest: true
           generate_release_notes: true
