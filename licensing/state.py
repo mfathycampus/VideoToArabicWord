@@ -125,21 +125,29 @@ class StateStore:
             pass
 
     # ------------------------------------------------------------------
-    def read(self) -> dict:
-        """يدمج ما وجد: أحدث وقت، واتحاد أيام الاستخدام، وأحدث عقد."""
+    def _states(self) -> list[dict]:
         found = [self._read_registry()]
         for path in self.paths:
             try:
                 found.append(self._open_any(path.read_text(encoding="utf-8")))
             except Exception:                          # noqa: BLE001
                 found.append(None)
-        states = [s for s in found if isinstance(s, dict)]
+        return [s for s in found if isinstance(s, dict)]
+
+    @staticmethod
+    def _order(state: dict) -> tuple[int, int]:
+        return (int(state.get("seq") or 0), int(state.get("saved_at") or 0))
+
+    def read(self) -> dict:
+        """يدمج ما وجد: الأحدث برقم تسلسلي رتيب، وأيام عقدِه وحده."""
+        states = self._states()
         if not states:
             return {}
+        newest = max(states, key=self._order)
         days: set[str] = set()
         for state in states:
-            days.update(state.get("days") or [])
-        newest = max(states, key=lambda s: int(s.get("saved_at") or 0))
+            if state.get("lease") == newest.get("lease"):
+                days.update(state.get("days") or [])
         merged = dict(newest)
         merged["last_seen"] = max(int(s.get("last_seen") or 0) for s in states)
         merged["days"] = sorted(days)
@@ -148,6 +156,9 @@ class StateStore:
         return merged
 
     def write(self, state: dict) -> None:
+        state = dict(state)
+        existing = [int(s.get("seq") or 0) for s in self._states()]
+        state["seq"] = max([int(state.get("seq") or 0), *existing]) + 1
         sealed = _seal(state, self.device)
         for path in self.paths:
             try:

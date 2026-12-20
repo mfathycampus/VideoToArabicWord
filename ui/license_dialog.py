@@ -195,7 +195,7 @@ class LicenseDialog(QDialog):
                 f"الكود الجديد ينتهي في {_date(new.expires_at)}، والحالي في "
                 f"{_date(old.expires_at)}.\nاستبدال الحالي به على أي حال؟",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No)
+                QMessageBox.StandardButton.Yes)
             if answer != QMessageBox.StandardButton.Yes:
                 self.status.setText("أُبقي الكود الحالي.")
                 return

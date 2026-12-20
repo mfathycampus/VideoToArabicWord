@@ -218,6 +218,13 @@ def refresh_online(app_version: str = "") -> Verdict:
             except client.ActivationError as retry:
                 exc = retry
         logger.info(f"تعذّر تجديد الترخيص: {exc}")
+        if not exc.offline:
+            # رفضٌ صريح من الخادم (تصفير/إلغاء/انتهاء): لا يعود العقد
+            # المحلي القديم بعد إعادة التحقق.
+            state = store().read()
+            state.update({"lease": "", "days": []})
+            store().write(state)
+            return Verdict(Status.NEEDS_ACTIVATION, str(exc))
         return check(app_version)
     return _install(renewed, app_version)
 
@@ -278,6 +285,10 @@ def _install(lease_text: str, app_version: str) -> Verdict:
     if lease.device and lease.device not in machine_ids():
         raise LeaseError("هذا الترخيص صادر لجهاز آخر.")
     record_use(store(), time.time(), lease_text)
+    if store().read().get("lease") != lease_text:
+        record_use(store(), time.time(), lease_text)
+    if store().read().get("lease") != lease_text:
+        raise LeaseError("تعذّر تثبيت كود التفعيل الجديد على هذا الجهاز.")
     verdict = evaluate(store(), device_id())
     logger.info(f"الترخيص: {verdict.status.value} — {verdict.message}")
     return verdict

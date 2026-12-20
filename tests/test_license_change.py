@@ -142,3 +142,32 @@ def test_same_code_changes_nothing(qapp, licensed, monkeypatch, tmp_path):
     dialog.code_input.setText("VTAW-TRIAL")
     dialog._activate()
     assert "المفعّل حاليًا" in dialog.status.text()
+
+
+def test_switching_code_resets_usage_days_and_beats_stale_state(licensed, tmp_path):
+    store = app_gate.store()
+    state = store.read()
+    state["days"] = ["2020-01-01", "2020-01-02"]
+    store.write(state)
+    stale = (tmp_path / "a.json").read_text(encoding="utf-8")
+    app_gate.install_lease(app_gate.fetch_lease("VTAW-SHORT"))
+    assert app_gate.current_code() == "VTAW-SHORT"
+    assert len(store.read()["days"]) == 1
+    # موضع قديم لم يُكتب لا يعيد الكود السابق
+    (tmp_path / "b.json").write_text(stale, encoding="utf-8")
+    assert app_gate.current_code() == "VTAW-SHORT"
+    assert len(store.read()["days"]) == 1
+
+
+def test_panel_reset_reflected_on_recheck_and_old_code_does_not_return(
+        licensed, monkeypatch):
+    def reject(code, device, app_version="", **kw):
+        raise client.ActivationError(
+            "أُعيد ضبط أجهزة هذا الكود. فعِّله من جديد على هذا الجهاز.")
+    monkeypatch.setattr(client, "recheck", reject)
+    verdict = app_gate.refresh_online()
+    assert verdict.status.value == "needs_activation"
+    assert app_gate.current_code() is None
+    # وبعدها يقدر يفعّل كودًا آخر على نفس الجهاز
+    app_gate.activate("VTAW-SOLO")
+    assert app_gate.current_code() == "VTAW-SOLO"
