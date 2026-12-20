@@ -865,13 +865,13 @@ test("صفحة الإدارة تعرض السجلّ مهرّبًا", async () =>
 });
 
 // ══ صلاحيات الباقات في العقد الموقّع ═══════════════════════════════
-test("entitlements: free lease is Word-only, watermarked, 30 managed minutes", async () => {
+test("entitlements: free lease is PDF-only, watermarked, 30 managed minutes", async () => {
   const env = makeEnv();
   const code = await newCode(env, { tier: "free" });
   const reply = await activate(env, code, DEVICE);
   assert.equal(reply.status, 200, reply.text);
   const payload = JSON.parse(Buffer.from(reply.data.lease.split(".")[1], "base64url").toString());
-  assert.deepEqual(payload.entitlements.exports, ["docx"]);
+  assert.deepEqual(payload.entitlements.exports, ["pdf"]);
   assert.equal(payload.entitlements.watermark, true);
   assert.equal(payload.entitlements.devices, 1);
   assert.equal(payload.entitlements.managed_minutes, 30);
@@ -880,7 +880,7 @@ test("entitlements: free lease is Word-only, watermarked, 30 managed minutes", a
   assert.equal(payload.entitlements.batch, false);
   assert.equal(payload.entitlements.translation, false);
   assert.equal(payload.entitlements.screen_guide, false);
-  assert.equal(payload.entitlements.screen_guide_trial_uses, 1);
+  assert.equal(payload.entitlements.screen_guide_trial_uses, 0);
   assert.equal(payload.grace_days, 7); // 7 إعادة تحقق + 7 سماح = 14 دون اتصال
 });
 

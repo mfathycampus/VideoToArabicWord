@@ -711,8 +711,8 @@ const BASIC_EXPORTS = ALL_EXPORTS.filter((e) => !["scorm","study","flashcards"].
 // صلاحيات كل باقة — تُوقَّع داخل العقد فيقرؤها البرنامج منه لا من إعداد محلي.
 function entitlementsFor(tier, stored = {}) {
   const table = {
-    free: { exports: ["docx"], scorm: false, education: false, batch: false,
-      translation: false, screen_guide: false, screen_guide_trial_uses: 1, watermark: true, devices: 1, managed_minutes: 30 },
+    free: { exports: ["pdf"], scorm: false, education: false, batch: false,
+      translation: false, screen_guide: false, screen_guide_trial_uses: 0, watermark: true, devices: 1, managed_minutes: 30 },
     solo: { exports: BASIC_EXPORTS, scorm: false, education: false, batch: true,
       translation: true, screen_guide: false, screen_guide_trial_uses: 0, watermark: false, devices: 2, managed_minutes: 0 },
     managed: { exports: BASIC_EXPORTS, scorm: false, education: false, batch: true,
