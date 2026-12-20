@@ -10,6 +10,7 @@
  *   wrangler kv namespace create LICENSES      # ثم ضع المعرّف في wrangler.toml
  *   wrangler secret put LICENSE_PRIVATE_KEY    # محتوى license_private.key
  *   wrangler secret put ADMIN_TOKEN            # كلمة سرّ لأوامر الإدارة
+ *   wrangler secret put ISSUE_TOKEN            # رمز محدود: إصدار كود مجاني واحد فقط (Marketing OS)
  *   wrangler deploy
  *
  * المسارات:
@@ -817,6 +818,15 @@ const isAdmin = (request, env) => {
   return safeEqual(header.replace(/^Bearer\s+/i, "").trim(), secret);
 };
 
+// رمز إصدار محدود لMarketing OS: لا يفتح الإدارة، فقط POST /admin/codes
+// مقيّدًا في المسار نفسه بكود خطة مجانية واحد وجهاز واحد وحدّ يومي.
+const isIssuer = (request, env) => {
+  const secret = (env.ISSUE_TOKEN || "").trim();
+  if (!secret || secret === (env.ADMIN_TOKEN || "").trim()) return false;
+  const header = (request.headers.get("authorization") || "").trim();
+  return safeEqual(header.replace(/^Bearer\s+/i, "").trim(), secret);
+};
+
 const deviceListOf = (stored) =>
   Array.isArray(stored.devices) ? [...stored.devices]
     : (stored.device ? [stored.device] : []);
@@ -1279,6 +1289,34 @@ export class Wallet {
         result = { ok: true };
       }
       await store.put("rates", rates);
+    } else if (body.op === "free_issue_claim") {
+      // إصدار تلقائي: حدّ يومي + منع تكرار بنفس request_id، ذرّيًا هنا.
+      const reqs = (await store.get("free_issue_reqs")) || {};
+      for (const [k, v] of Object.entries(reqs)) {
+        if (now - (v.t || 0) > 7 * 86400000) delete reqs[k];
+      }
+      const prev = reqs[body.request_id];
+      if (prev && prev.code) {
+        result = { ok: true, duplicate: true, code: prev.code };
+      } else if (prev && now - prev.t < 300000) {
+        result = { ok: false, reason: "pending" };
+      } else {
+        const key = "free_issue:" + body.day;
+        const count = (await store.get(key)) || 0;
+        if (count >= (body.cap || 20)) {
+          result = { ok: false, reason: "cap", count };
+        } else {
+          reqs[body.request_id] = { t: now };
+          await store.put({ [key]: count + 1, free_issue_reqs: reqs });
+          result = { ok: true, count: count + 1 };
+        }
+      }
+      if (result.duplicate) await store.put("free_issue_reqs", reqs);
+    } else if (body.op === "free_issue_record") {
+      const reqs = (await store.get("free_issue_reqs")) || {};
+      reqs[body.request_id] = { t: now, code: body.code };
+      await store.put("free_issue_reqs", reqs);
+      result = { ok: true };
     } else if (body.op === "audit_add") {
       // 1.22.7: سجلّ عمليات الإدارة — آخر 500، بلا أي محتوى من العملاء.
       const log = (await store.get("audit")) || [];
@@ -1880,7 +1918,8 @@ async function route(request, env, ctx) {
     }
 
     if (path.startsWith("/admin")) {
-      if (!isAdmin(request, env)) {
+      const issuer = request.method === "POST" && path === "/admin/codes" && isIssuer(request, env);
+      if (!isAdmin(request, env) && !issuer) {
         return json({
           error: (env.ADMIN_TOKEN || "").trim()
             ? "رمز الإدارة غير صحيح."
@@ -1889,7 +1928,33 @@ async function route(request, env, ctx) {
       }
 
       if (request.method === "POST" && path === "/admin/codes") {
-        const body = (await readJson(request)) || {};
+        let body = (await readJson(request)) || {};
+        if (issuer) {
+          // الرمز المحدود لا يختار: خطة مجانية، كود واحد، جهاز واحد،
+          // بلا كود مخصّص ولا رصيد إضافي، وrequest_id إلزامي لمنع التكرار.
+          const requestId = String(body.request_id || "").trim();
+          if (!/^[A-Za-z0-9._-]{8,128}$/.test(requestId)) {
+            return json({ error: "request_id مطلوب (8-128 حرفًا) لمنع تكرار الإصدار." }, 400);
+          }
+          if (!env.WALLET) return json({ error: "المحفظة غير مربوطة بعد." }, 500);
+          const capRaw = Number(env.FREE_CODE_DAILY_CAP);
+          const cap = Number.isFinite(capRaw) && capRaw > 0
+            ? Math.min(1000, Math.floor(capRaw)) : 20;
+          const claim = await wallet(env, "__global__", {
+            op: "free_issue_claim", request_id: requestId, cap,
+            day: new Date().toISOString().slice(0, 10) });
+          if (claim.duplicate) return json({ ok: true, codes: [claim.code], duplicate: true });
+          if (!claim.ok && claim.reason === "cap") {
+            return json({ error: `وصلنا حد أكواد الخطة المجانية اليوم (${cap}).` }, 429);
+          }
+          if (!claim.ok) return json({ error: "طلب إصدار بنفس request_id جارٍ، أعد المحاولة." }, 409);
+          body = { count: 1, tier: "free", managed: true, max_devices: 1,
+                   days: clampInt(body.days, 1, 366, 365),
+                   max_days: clampInt(body.days, 1, 366, 365),
+                   plan: "مجاني · 30 دقيقة شهريًا",
+                   note: String(body.note || "تعليق «تجربة»").slice(0, 120),
+                   request_id: requestId };
+        }
         if (body.managed && !env.WALLET) {
           return json({ error: "المحفظة غير مربوطة بعد — انشر الخادم بالإعداد الجديد." }, 500);
         }
@@ -1936,7 +2001,12 @@ async function route(request, env, ctx) {
             });
           }
         }
-        await adminLog(env, "codes", codes.length === 1 ? codes[0] : "",
+        if (issuer) {
+          await wallet(env, "__global__", { op: "free_issue_record",
+            request_id: body.request_id, code: codes[0] });
+        }
+        await adminLog(env, issuer ? "free-code-auto" : "codes",
+          codes.length === 1 ? codes[0] : "",
           `${codes.length} كود · ${record.tier || "—"} · ${record.days} يومًا · `
           + `${record.max_devices} جهاز`
           + (record.managed ? ` · رصيد ${Number(body.credit_minutes) || 0} د` : "")
