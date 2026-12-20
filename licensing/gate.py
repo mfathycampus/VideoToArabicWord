@@ -116,7 +116,9 @@ def record_use(store: StateStore, now: Optional[float] = None,
     """يسجّل «رأيت هذا الوقت، واستُعمل هذا اليوم» في كل المواضع."""
     now = time.time() if now is None else now
     state = store.read()
-    days = set(state.get("days") or [])
+    switching = bool(lease_text and state.get("lease")
+                     and state.get("lease") != lease_text)
+    days = set() if switching else set(state.get("days") or [])
     days.add(_today(now))
     state.update({
         "last_seen": max(int(state.get("last_seen") or 0), int(now)),
