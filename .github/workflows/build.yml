@@ -189,6 +189,29 @@ jobs:
         with:
           subject-path: dist/*-setup.exe
 
+      # نسخة بالاسم الثابت بجانب الاسم برقم الإصدار: رابط الموقع
+      # ``/releases/latest/download/VideoToArabicWord-setup.exe`` لا يعرف
+      # رقم الإصدار، وبدون هذا الملف يردّ GitHub بـ 404 رغم وجود المثبّت.
+      # النسخ بعد التوقيع والبصمة وشهادة المصدر: النسختان متطابقتان
+      # بايتًا ببايت، فبصمة SHA256SUMS وشهادة المصدر تسريان على الاثنتين.
+      # خطوتا الرفع والنشر التاليتان تلتقطان ``dist/*-setup.exe`` فيصل
+      # الاسمان معًا إلى صفحة الإصدار.
+      - name: نسخة المثبّت بالاسم الثابت
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $versioned = @(Get-ChildItem dist\VideoToArabicWord-*-setup.exe |
+            Where-Object { $_.Name -ne "VideoToArabicWord-setup.exe" })
+          if ($versioned.Count -ne 1) {
+            throw "توقّعت مثبّتًا واحدًا برقم الإصدار، وجدت $($versioned.Count)."
+          }
+          $fixed = "dist\VideoToArabicWord-setup.exe"
+          Copy-Item $versioned[0].FullName $fixed -Force
+          $a = (Get-FileHash $versioned[0].FullName -Algorithm SHA256).Hash
+          $b = (Get-FileHash $fixed -Algorithm SHA256).Hash
+          if ($a -ne $b) { throw "نسخة الاسم الثابت لا تطابق المثبّت الأصلي." }
+          Write-Host "الاسم الثابت جاهز: $fixed (نسخة من $($versioned[0].Name))"
+
       - name: رفع المثبِّت
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
