@@ -72,3 +72,10 @@ node --test test/worker.test.mjs
    `/admin/*` و`/activate` و`/recheck` بحدّ صارم (مثلًا 20 طلبًا/دقيقة/IP)،
    و`/v1/messages` و`/stats` بحدّ أوسع. فعّلها من لوحة Cloudflare وتحقق منها.
 4. رمز الإدارة طويل وعشوائي، والأفضل Cloudflare Access أمام `/admin`.
+
+## إصدار أكواد الخطة المجانية تلقائيًا (Marketing OS)
+- اضبط سرًّا مستقلًا: `npx wrangler secret put ISSUE_TOKEN` (طويل وعشوائي، مختلف عن `ADMIN_TOKEN`).
+- ضع نفس الرمز في قاعدة تعليق «تجربة» في Marketing OS بدل رمز الإدارة، مع خادم `https://license.getmaeen.com` ونوع «الخطة المجانية».
+- الرمز المحدود لا يستطيع إلا إصدار كود مجاني واحد لجهاز واحد (حتى 366 يومًا) عبر `POST /admin/codes`،
+  مع `request_id` إلزامي لمنع التكرار وحدّ يومي `FREE_CODE_DAILY_CAP` (افتراضي 20، متغير في wrangler.toml أو البيئة).
+- بعد الدمج ينشر Workers Builds تلقائيًا؛ تحقق بطلب إصدار تجريبي واحد ثم بنفس `request_id` (يجب أن يعيد نفس الكود).

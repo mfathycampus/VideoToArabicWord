@@ -1005,3 +1005,33 @@ test("rate limiting داخلي: إغراق /activate من IP واحد يُرفض
   }
   assert.equal(last.status, 429);
 });
+
+test("رمز الإصدار المحدود: كود مجاني واحد فقط، حد يومي، ومنع تكرار", async () => {
+  const env = makeEnv({ ISSUE_TOKEN: "issue-token-for-tests", FREE_CODE_DAILY_CAP: "2" });
+  const issue = (body, token = "issue-token-for-tests") => call(env, "POST", "/admin/codes",
+    { headers: { authorization: "Bearer " + token }, body });
+  // لا يفتح أي إدارة أخرى
+  assert.equal((await call(env, "GET", "/admin/codes",
+    { headers: { authorization: "Bearer issue-token-for-tests" } })).status, 401);
+  // request_id إلزامي
+  assert.equal((await issue({ tier: "free" })).status, 400);
+  // محاولة تجاوز: باقة تعليمية و50 كودًا و36500 يوم وكود مخصص — كلها تُفرض مجانية
+  const made = await issue({ request_id: "mos-req-1", tier: "education", count: 50,
+    days: 36500, max_devices: 50, credit_minutes: 99999, code: "VTAW-AAAA-BBBB-CCCC-DDDD" });
+  assert.equal(made.status, 200, made.text);
+  assert.equal(made.data.codes.length, 1);
+  const rec = env.LICENSES.record(made.data.codes[0]);
+  assert.equal(rec.tier, "free");
+  assert.equal(rec.max_devices, 1);
+  assert.ok(rec.days <= 366);
+  // نفس request_id يعيد نفس الكود بلا إصدار جديد
+  const dup = await issue({ request_id: "mos-req-1" });
+  assert.equal(dup.data.codes[0], made.data.codes[0]);
+  assert.equal(dup.data.duplicate, true);
+  // الحد اليومي 2
+  assert.equal((await issue({ request_id: "mos-req-2" })).status, 200);
+  assert.equal((await issue({ request_id: "mos-req-3" })).status, 429);
+  // رمز الإدارة الكامل لا يتأثر بالحد
+  assert.equal((await call(env, "POST", "/admin/codes",
+    { admin: true, body: { days: 30 } })).status, 200);
+});

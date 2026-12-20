@@ -10,6 +10,7 @@ id = "fe773c38217040b4819df0397bca38a1"
 # الأسرار تُضبط بالأمر لا في هذا الملف:
 #   wrangler secret put LICENSE_PRIVATE_KEY
 #   wrangler secret put ADMIN_TOKEN
+#   wrangler secret put ISSUE_TOKEN   # رمز محدود لإصدار أكواد مجانية (Marketing OS)
 
 # ── الخدمة المُدارة (معين المُدار) ───────────────────────────────────
 # محفظة لكل كود: خصم ذرّي من الرصيد. يُنشأ الصنف تلقائيًّا عند النشر.
@@ -31,3 +32,4 @@ HOURLY_LIMIT_MINUTES = "60"         # حدّ صلب لاستهلاك كود وا
 # أسرار الخدمة المُدارة (تُضبط بالأمر):
 #   wrangler secret put ANTHROPIC_API_KEY
 #   wrangler secret put ANTHROPIC_WORKSPACE_ID   # فقط لمفتاح مرتبط بهوية
+FREE_CODE_DAILY_CAP = "20"          # حدّ يومي لإصدار أكواد الخطة المجانية بالرمز المحدود
