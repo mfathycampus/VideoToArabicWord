@@ -1,37 +1,35 @@
-"""فحص وجود إصدار أحدث — **بطلب المستخدم وحده**.
+"""التحديث التلقائي عند فتح البرنامج — بقرار محمد (2026-12-20).
 
-سبب وجود هذا الملف أن التحديث لم يكن يصل. البرنامج يُبنى ويُوسم ويُنتج
-مثبِّتًا، ثم يقف: مَن يملك نسخةً قديمة لا يملك وسيلةً يعلم بها أن أحدث
-منها صدرت. وكل إصلاحٍ في هذا المستودع — بما فيه إصلاحات تُفسد المستند
-إن غابت — كان يصل إلى المستخدم **الجديد** وحده. وهو معكوس الترتيب
-الصحيح، والدرس نفسه الذي أنتج ``drop_superseded_defaults``.
+عند الإقلاع يُسأل GitHub عن أحدث إصدار منشور؛ إن كان أحدث من الحالي
+نُزِّل المثبِّت بالاسم الثابت وثُبِّت تلقائيًا مع إشعار المستخدم، بلا
+زر تحقق يدوي. هذا يستبدل سياسة «بطلب المستخدم وحده» السابقة.
 
-**وحدود هذا الملف أهمّ من وظيفته.** ‏ADR-014 يقول إن الاتصال الشبكي
-الوحيد في البرنامج يشترط إذنًا صريحًا، والصفحة الأولى تَعِد المستخدم
-بأنه «يعمل على جهازك بالكامل — بلا إنترنت». ففحصٌ تلقائي عند الإقلاع
-كان سيخالف الوعد المكتوب في الواجهة نفسها، ويرسل أثرًا (‏IP ووقت
-التشغيل) إلى خادم في كل مرّة يفتح فيها معلّمٌ برنامجَه.
+الأمان والحدود:
 
-لذلك:
-
-* لا شيء هنا يعمل عند الاستيراد. ``check_for_update`` دالّةٌ تُستدعى،
-  ولا مؤقّت ولا خيط يستدعيها من تلقائه.
-* الطلب مجهول: لا معرّف جهاز ولا إصدار ولا أي شيء عن المستخدم في
-  الطلب. ما يُرسَل هو ``GET`` على عنوانٍ عامّ، والمقارنة تقع **هنا**
-  على الجهاز لا هناك.
-* لا تنزيل ولا تثبيت تلقائيّ. أقصى ما يفعله البرنامج أن يقول «صدر
-  1.6.0» ويفتح الصفحة في المتصفّح. ما يُثبَّت على جهاز المستخدم
-  يقرّره المستخدم.
-* لا يرفع استثناءً أبدًا. جهازٌ بلا إنترنت — وهو الحال الطبيعي
-  المقصود لهذا البرنامج — يجب أن يُنتج رسالةً هادئة لا انهيارًا.
+* لا يُقبل إلا أصلٌ اسمه الثابت ``VideoToArabicWord-setup.exe`` ورابطه
+  على ``github.com`` داخل مستودعنا ووسم الإصدار نفسه؛ والتحويلات أثناء
+  التنزيل لا تخرج عن نطاقات GitHub الرسمية.
+* الحجم وبصمة SHA-256 (إن نشرها GitHub في ``digest``) يُتحقق منهما،
+  والملف يجب أن يبدأ بتوقيع MZ التنفيذي.
+* مقارنة النسخ رقمية صارمة: لا تثبيت إلا لأحدث فعلًا، ومحاولة تثبيت
+  النسخة نفسها لا تتكرر تلقائيًا (منع حلقة تحديث إن فشل التثبيت).
+* فشل الشبكة أو التنزيل لا يعطّل الفتح ولا يرفع استثناءً للواجهة.
+* الطلب مجهول: لا معرّف جهاز ولا بيانات مستخدم.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
+import subprocess
+import sys
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 
 from utils.logger import logger
 from version import APP_VERSION
@@ -39,6 +37,11 @@ from version import APP_VERSION
 REPO = "mfathycampus/VideoToArabicWord"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
+INSTALLER_NAME = "VideoToArabicWord-setup.exe"
+_ALLOWED_DOWNLOAD_HOSTS = {
+    "github.com", "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+}
 
 #: ثوانٍ. قصيرٌ عمدًا: المستخدم ضغط زرًّا وينتظر، وجهازٌ بلا إنترنت
 #: يجب أن يقول ذلك سريعًا لا أن يجمّد الواجهة.
@@ -75,6 +78,9 @@ class UpdateCheck:
     latest: str = ""
     page_url: str = RELEASES_PAGE
     error: str = ""
+    installer_url: str = ""
+    installer_size: int = 0
+    installer_digest: str = ""
 
     @property
     def available(self) -> bool:
@@ -146,7 +152,147 @@ def check_for_update(current: str = APP_VERSION,
                   "المعالجة كلها تجري على جهازك.")
 
     tag = str(payload.get("tag_name") or "").strip()
-    page = str(payload.get("html_url") or "").strip() or RELEASES_PAGE
+    page = _valid_page_url(str(payload.get("html_url") or "").strip())
     if not tag:
         return UpdateCheck(current=current, page_url=page)
-    return UpdateCheck(current=current, latest=tag.lstrip("vV"), page_url=page)
+    latest = tag.lstrip("vV")
+    asset = _installer_asset(payload.get("assets"), tag)
+    return UpdateCheck(
+        current=current, latest=latest, page_url=page,
+        installer_url=asset.get("url", ""),
+        installer_size=asset.get("size", 0),
+        installer_digest=asset.get("digest", ""))
+
+
+def _valid_page_url(url: str) -> str:
+    """صفحة الإصدار لا تُقبل إلا على github.com داخل مستودعنا."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return RELEASES_PAGE
+    if (parsed.scheme == "https" and parsed.hostname == "github.com"
+            and parsed.path.startswith(f"/{REPO}/releases/")):
+        return url
+    return RELEASES_PAGE
+
+
+def _installer_asset(assets, tag: str) -> dict:
+    """أصل المثبِّت بالاسم الثابت ورابط GitHub الرسمي لهذا الوسم وحده."""
+    expected_path = f"/{REPO}/releases/download/{tag}/{INSTALLER_NAME}"
+    for asset in assets or []:
+        if not isinstance(asset, dict) or asset.get("name") != INSTALLER_NAME:
+            continue
+        url = str(asset.get("browser_download_url") or "").strip()
+        parsed = urllib.parse.urlparse(url)
+        if (parsed.scheme != "https" or parsed.hostname != "github.com"
+                or urllib.parse.unquote(parsed.path) != expected_path):
+            logger.info("رُفض رابط مثبِّت خارج GitHub الرسمي: %s", url[:120])
+            return {}
+        try:
+            size = int(asset.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        digest = str(asset.get("digest") or "").strip().lower()
+        if digest and not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            digest = ""
+        return {"url": url, "size": size, "digest": digest}
+    return {}
+
+
+class UpdateError(RuntimeError):
+    """تعذّر تنزيل المثبِّت أو التحقق منه — يُسجَّل ولا يعطّل البرنامج."""
+
+
+def download_installer(check: UpdateCheck, dest_dir: Path,
+                       opener=None, progress=None,
+                       timeout: float = 120.0) -> Path:
+    """ينزّل المثبِّت الثابت ويتحقق من النطاق والحجم والبصمة والتوقيع."""
+    if not check.available or not check.installer_url:
+        raise UpdateError("لا مثبِّت صالحًا في أحدث إصدار.")
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target = dest_dir / INSTALLER_NAME
+    partial = dest_dir / (INSTALLER_NAME + ".part")
+    fetch = opener or urllib.request.urlopen
+    request = urllib.request.Request(
+        check.installer_url,
+        headers={"User-Agent": f"VideoToArabicWord/{check.current}"})
+    digest = hashlib.sha256()
+    written = 0
+    try:
+        with fetch(request, timeout=timeout) as response:
+            final_url = ""
+            geturl = getattr(response, "geturl", None)
+            if callable(geturl):
+                final_url = str(geturl() or "")
+            if final_url:
+                parsed = urllib.parse.urlparse(final_url)
+                if (parsed.scheme != "https"
+                        or parsed.hostname not in _ALLOWED_DOWNLOAD_HOSTS):
+                    raise UpdateError(
+                        f"رُفض تحويل التنزيل إلى نطاق غير رسمي: {parsed.hostname}")
+            with partial.open("wb") as handle:
+                while True:
+                    chunk = response.read(1024 * 256)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    digest.update(chunk)
+                    written += len(chunk)
+                    if progress and check.installer_size:
+                        progress(min(100, int(written * 100
+                                              / check.installer_size)))
+    except UpdateError:
+        partial.unlink(missing_ok=True)
+        raise
+    except Exception as exc:  # شبكة/مهلة/قرص — لا يعطّل الفتح
+        partial.unlink(missing_ok=True)
+        raise UpdateError(f"تعذّر تنزيل التحديث: {exc}") from exc
+    if check.installer_size and written != check.installer_size:
+        partial.unlink(missing_ok=True)
+        raise UpdateError("حجم المثبِّت المنزَّل لا يطابق المنشور على GitHub.")
+    if check.installer_digest and (
+            "sha256:" + digest.hexdigest() != check.installer_digest):
+        partial.unlink(missing_ok=True)
+        raise UpdateError("بصمة SHA-256 للمثبِّت لا تطابق المنشورة على GitHub.")
+    with partial.open("rb") as handle:
+        magic = handle.read(2)
+    if magic != b"MZ" or written < 1024 * 1024:
+        partial.unlink(missing_ok=True)
+        raise UpdateError("الملف المنزَّل ليس مثبِّت Windows صالحًا.")
+    os.replace(partial, target)
+    return target
+
+
+def should_attempt(state_path: Path, latest: str) -> bool:
+    """منع حلقة التحديث: نسخة حاولنا تثبيتها لا تُعاد تلقائيًا."""
+    try:
+        state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — لا حالة = لم نحاول
+        return True
+    return str(state.get("attempted_version") or "") != latest
+
+
+def record_attempt(state_path: Path, latest: str) -> None:
+    try:
+        Path(state_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(state_path).write_text(json.dumps(
+            {"attempted_version": latest, "at": int(time.time())}),
+            encoding="utf-8")
+    except OSError as exc:
+        logger.info("تعذّر تسجيل محاولة التحديث: %s", exc)
+
+
+def launch_installer(installer: Path) -> None:
+    """يشغّل مثبِّت Inno صامتًا؛ يغلق البرنامج الحالي ويعيد فتحه.
+
+    ``/CLOSEAPPLICATIONS`` و``/RESTARTAPPLICATIONS`` عبر Restart Manager:
+    المثبِّت لا يستطيع استبدال ملفات برنامج يعمل، وإعادة الفتح بلا تدخل.
+    """
+    if not sys.platform.startswith("win"):
+        raise UpdateError("المثبِّت التلقائي لنسخة Windows وحدها.")
+    subprocess.Popen(
+        [str(installer), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+         "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"],
+        close_fds=True,
+        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))

@@ -165,7 +165,7 @@ def feature_allowed(feature: str) -> bool:
 
 
 def screen_guide_status() -> tuple[bool, bool]:
-    """(مسموح الآن، هل هذه تجربة مجانية) — التعليمية دائمًا، والمجانية مرة."""
+    """(مسموح الآن، هل هذه تجربة) — التعليمية فقط؛ المجانية مقفلة تمامًا."""
     ent = _resolved()
     if ent["screen_guide"]:
         return True, False
@@ -270,6 +270,8 @@ def tier_of(lease) -> str:
     tier = str(extra.get("tier") or "")
     if not tier and plan.startswith("تجربة"):
         tier = "trial"
+    if not tier and plan.startswith("مجاني"):
+        tier = "free"
     if not tier and (extra.get("managed") or plan.startswith("مُدار")):
         tier = "managed"
     return tier

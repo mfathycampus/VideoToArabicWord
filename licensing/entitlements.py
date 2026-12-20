@@ -31,9 +31,9 @@ BASIC_EXPORTS = [e for e in ALL_EXPORTS
 # solo=الأساسية، managed=الذكاء الاصطناعي، education=التعليمية والفرق.
 # trial/team طبقتان قديمتان: تبقيان كما كانتا (مفتوحتان، والتجربة بعلامة).
 TIER_ENTITLEMENTS: dict[str, Entitlements] = {
-    "free": {"exports": ["docx"], "scorm": False, "education": False,
+    "free": {"exports": ["pdf"], "scorm": False, "education": False,
              "batch": False, "translation": False, "screen_guide": False,
-             "screen_guide_trial_uses": 1, "watermark": True,
+             "screen_guide_trial_uses": 0, "watermark": True,
              "devices": 1, "managed_minutes": 30},
     "solo": {"exports": BASIC_EXPORTS, "scorm": False, "education": False,
              "batch": True, "translation": True, "screen_guide": False,
@@ -85,6 +85,11 @@ def resolve(tier: str, extra: dict | None = None) -> Entitlements:
                 target[key] = value
     if (extra or {}).get("watermark") is not None:
         base["watermark"] = bool((extra or {})["watermark"]) or base["watermark"]
+    if (tier or "") == "free":
+        # سقفٌ صارم للمجانية: عقدٌ قديم/موقّع بصلاحيات أوسع لا يفتح ما
+        # خارج الاتفاق (PDF فقط بعلامة، جهاز واحد، بلا «سجّلني» إطلاقًا).
+        free = TIER_ENTITLEMENTS["free"]
+        base = {**free, "exports": ["pdf"]}
     return base
 
 
@@ -106,6 +111,10 @@ def upgrade_message(feature: str) -> str:
                 else "التعليمية والفرق")
         return (f"{_FEATURE_AR[feature]} متاحة في باقة «{plan}». "
                 "رقِّ باقتك من https://getmaeen.com لتفعيلها.")
+    if feature in ("docx", "word"):
+        return ("مستند Word القابل للتحرير غير متاح في الباقة المجانية؛ "
+                "مخرجها PDF فقط بعلامة مائية. رقِّ إلى «الأساسية» من "
+                "https://getmaeen.com لفتح Word وكل التصديرات بلا علامة.")
     return (f"تصدير «{feature}» غير متاح في باقتك الحالية؛ الباقة المجانية "
-            "تصدّر Word فقط. رقِّ إلى «الأساسية» من https://getmaeen.com "
-            "لفتح كل التصديرات بلا علامة مائية.")
+            "تصدّر PDF فقط بعلامة مائية. رقِّ إلى «الأساسية» من "
+            "https://getmaeen.com لفتح كل التصديرات بلا علامة مائية.")

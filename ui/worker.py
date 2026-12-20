@@ -268,27 +268,51 @@ class UsageWorker(QObject):
             self.finished.emit()
 
 
-class UpdateCheckWorker(QObject):
-    """فحص وجود إصدار أحدث خارج خيط الواجهة.
+class AutoUpdateWorker(QObject):
+    """تحديث تلقائي عند الفتح: فحص ثم تنزيل المثبِّت، بلا تعطيل الواجهة.
 
-    ست ثوانٍ مهلةً داخل معالج الزرّ تجميدٌ للواجهة تمامًا كنداء المزوّد
-    الذي أنتج ``ProviderTestWorker`` — والمهلة تُستهلك كاملةً بالضبط في
-    الحال الذي نتوقّعه: جهازٌ بلا إنترنت.
+    الفشل صامت (سجلّ فقط): جهاز بلا إنترنت يفتح البرنامج كالمعتاد.
     """
 
-    done = pyqtSignal(object)       # utils.updater.UpdateCheck
+    found = pyqtSignal(object)        # utils.updater.UpdateCheck
+    progress = pyqtSignal(int)
+    ready = pyqtSignal(object, object)  # (UpdateCheck, Path)
+    failed = pyqtSignal(str)
     finished = pyqtSignal()
+
+    def __init__(self, state_path, download_dir) -> None:
+        super().__init__()
+        self._state_path = state_path
+        self._download_dir = download_dir
 
     @pyqtSlot()
     def run(self) -> None:
-        from utils.updater import check_for_update
+        from utils.updater import check_for_update, download_installer, should_attempt
 
         try:
-            self.done.emit(check_for_update())
-        except Exception as exc:            # حزامٌ فوق حمّالة
-            logger.info("فحص التحديث: استثناء غير متوقّع — %s", exc)
+            result = check_for_update()
+            if result.error or not result.available:
+                if result.error:
+                    logger.info("التحديث التلقائي: %s", result.error)
+                return
+            if not result.installer_url:
+                logger.info("التحديث التلقائي: لا مثبِّت بالاسم الثابت في %s",
+                            result.latest)
+                return
+            if not should_attempt(self._state_path, result.latest):
+                logger.info("التحديث التلقائي: سبقّت محاولة %s — لا تكرار",
+                            result.latest)
+                return
+            self.found.emit(result)
+            installer = download_installer(
+                result, self._download_dir, progress=self.progress.emit)
+            self.ready.emit(result, installer)
+        except Exception as exc:            # لا يعطّل الفتح أبدًا
+            logger.info("التحديث التلقائي تعذّر: %s", exc)
+            self.failed.emit(str(exc))
         finally:
             self.finished.emit()
+
 
 
 class PipelineWorker(QObject):
