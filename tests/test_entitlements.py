@@ -1,12 +1,12 @@
-"""صلاحيات الباقات: المجانية Word فقط، والتعليمية وحدها SCORM."""
+"""صلاحيات الباقات: المجانية PDF فقط بعلامة مائية، والتعليمية وحدها SCORM."""
 from licensing.entitlements import (can_export, feature_allowed, resolve,
                                     upgrade_message)
 
 
-def test_free_is_word_only_watermarked():
+def test_free_is_pdf_only_watermarked():
     ent = resolve("free")
-    assert can_export(ent, "docx") and can_export(ent, "word")
-    for fmt in ("pdf", "html", "pptx", "scorm", "study", "flashcards"):
+    assert can_export(ent, "pdf")
+    for fmt in ("docx", "word", "html", "pptx", "scorm", "study", "flashcards"):
         assert not can_export(ent, fmt), fmt
     assert ent["watermark"] and ent["devices"] == 1
     assert ent["managed_minutes"] == 30
@@ -45,13 +45,13 @@ def test_legacy_lease_stays_open():
 
 def test_upgrade_message_names_plan():
     assert "التعليمية والفرق" in upgrade_message("scorm")
-    assert "الأساسية" in upgrade_message("pdf")
+    assert "الأساسية" in upgrade_message("docx")
 
 
-def test_screen_guide_education_only_free_trial_once():
+def test_screen_guide_education_only_locked_on_free():
     free = resolve("free")
     assert not feature_allowed(free, "screen_guide")
-    assert free["screen_guide_trial_uses"] == 1
+    assert free["screen_guide_trial_uses"] == 0
     for tier in ("solo", "managed"):
         ent = resolve(tier)
         assert not feature_allowed(ent, "screen_guide")
