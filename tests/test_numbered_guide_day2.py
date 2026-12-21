@@ -122,9 +122,16 @@ def test_empty_guide_fails_quality_gate():
     import pytest
     from config.schemas import DocumentPlan, DocumentSection
     from document.quality import assert_quality_gate, evaluate
-    plan = DocumentPlan(title="فارغ", sections=[DocumentSection(title="قسم")])
+    # دليل فارغ رغم وجود محتوى مصدر (تفريغ/لقطات) خلل بنيوي يوقف التسليم.
+    plan = DocumentPlan(title="فارغ", sections=[DocumentSection(title="قسم")],
+                        total_segments_in=3, total_figures_in=1)
     with pytest.raises(Exception):
         assert_quality_gate(evaluate(plan))
+    # مصدر بلا أي محتوى (مسار صوتي صامت وحده) ليس خللًا: يخرج مستند
+    # يشرح الصمت بدل أن يفشل ببوابة الجودة.
+    silent = DocumentPlan(title="صامت",
+                          sections=[DocumentSection(title="قسم")])
+    assert_quality_gate(evaluate(silent))
 
 
 def test_merge_collects_only_referenced_images(tmp_path):
