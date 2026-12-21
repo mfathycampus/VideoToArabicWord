@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 from collections import OrderedDict
-from typing import Iterable
+from typing import Iterable, Optional
 
 #: رقم هوية/أكاديمي/جوال: تسعة أرقام فأكثر في كلمة أغلبها أرقام. التواريخ
 #: (‏26/10/18) والأوقات وأرقام الشعب (‏6046704) أقصر من ذلك.
@@ -478,7 +478,7 @@ def find_sensitive_boxes(words: Iterable[dict]
                     add(kind, word)
                     scrub.append(word["text"])
         #: نوع السلسلة الجارية (‏``url``/``path``) — انظر ``_continues``.
-        chain = None
+        chain: Optional[str] = None
         for index, word in enumerate(items):
             text = _clean(word["text"])
             if word in anchors:
@@ -651,7 +651,7 @@ def _unread_rows(bands: list[dict], words=(), name_span=None) -> list[dict]:
     edge = [band_at(bands[0]["top"] - step),
             band_at(bands[-1]["top"] + step),
             band_at(bands[-1]["top"] + 2 * step)]
-    extra = []
+    extra: list[dict] = []
     for a, b in zip(bands, bands[1:]):
         gap = b["top"] - a["top"]
         missing = round(gap / step) - 1

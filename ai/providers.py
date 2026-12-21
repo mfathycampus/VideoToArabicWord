@@ -9,6 +9,7 @@ ADR-005 محفوظ: النص الخام لا يُمسّ أبدًا. الصياغ
 """
 from __future__ import annotations
 
+import contextvars as _contextvars
 import http.client
 import json
 import os
@@ -205,8 +206,6 @@ _EGRESS: dict = {"sent": False, "providers": [], "attempts": [], "images": 0,
 
 # أسماء معروفة للمهمة الحالية وتوكن إلغائها — سياق لا حالة عامة مشتركة
 # تخلط مهام متزامنة (تدقيق اليوم 2).
-import contextvars as _contextvars
-
 _SENSITIVE_NAMES: _contextvars.ContextVar = _contextvars.ContextVar(
     "maeen_sensitive_names", default=())
 _CANCEL_TOKEN: _contextvars.ContextVar = _contextvars.ContextVar(
@@ -318,7 +317,7 @@ def require_secure_endpoint(url: str) -> None:
 
 
 def record_egress(provider: str, sent: bool, detail: str = "",
-                  images: int = 0, categories: dict = None,
+                  images: int = 0, categories: Optional[dict] = None,
                   content_sha256: str = "") -> None:
     """يسجّل محاولة إرسال. ``sent`` = غادرت البيانات فعلًا.
 
@@ -332,7 +331,10 @@ def record_egress(provider: str, sent: bool, detail: str = "",
     if sent:
         pending = _PENDING_EGRESS.get() or {}
         if pending:
-            categories = categories or pending.get("categories")
+            pending_categories = pending.get("categories")
+            categories = categories or (
+                pending_categories if isinstance(pending_categories, dict)
+                else None)
             content_sha256 = content_sha256 or pending.get(
                 "content_sha256", "")
             _PENDING_EGRESS.set(None)

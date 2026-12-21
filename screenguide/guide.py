@@ -150,7 +150,7 @@ class Guide:
                         if child.name == safe_name(title):
                             raise ValueError(
                                 f"ملف الدليل تالف: {state} — لم يُمسّ شيء؛ "
-                                "أصلحه أو انقله ثم أعد المحاولة.")
+                                "أصلحه أو انقله ثم أعد المحاولة.") from None
                         continue
                     if isinstance(raw, dict) and str(raw.get("title") or "").strip() == wanted:
                         folder = child

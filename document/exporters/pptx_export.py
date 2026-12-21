@@ -531,8 +531,12 @@ def export(ctx: ExportContext) -> Optional[Path]:
         logger.info(INSTALL_HINT)
         return None
 
-    from document.privacy import (atomic_write_with, check_cancel,
-                                  safe_image_path, stripped_image_bytes)
+    from document.privacy import (
+        atomic_write_with,
+        check_cancel,
+        safe_image_path,
+        stripped_image_bytes,
+    )
 
     check_cancel(ctx.cancel_token)
     ctx = sanitized_context(ctx)

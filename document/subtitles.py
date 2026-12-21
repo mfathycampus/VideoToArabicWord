@@ -156,8 +156,7 @@ def write_subtitles(transcript: TranscriptionResult, base_path: Path,
 
     لا يُفشل المهمة عند الخطأ: الترجمة مخرج إضافي لا شرط نجاح.
     """
-    from document.privacy import (atomic_write_text, check_cancel,
-                                  scrub_transcript)
+    from document.privacy import atomic_write_text, check_cancel, scrub_transcript
 
     if anonymize:
         transcript = scrub_transcript(transcript, anonymize=True)

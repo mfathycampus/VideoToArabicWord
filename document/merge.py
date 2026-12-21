@@ -114,8 +114,12 @@ def collect_images(parts: List[MergePart], target_dir: Path,
     بوابة الدمج: بيان كل مهمة + بصمة بايتات (غيابهما يحجب)، لا رابط
     رمزي، ووجهة قديمة من دمج سابق تُستبدل ذرّيًّا لا تُبقى وتُعدّ منسوخة.
     """
-    from document.privacy import (check_cancel, gate_plan_figures,
-                                  safe_image_path, write_stripped_image)
+    from document.privacy import (
+        check_cancel,
+        gate_plan_figures,
+        safe_image_path,
+        write_stripped_image,
+    )
 
     target_dir.mkdir(parents=True, exist_ok=True)
     copied = 0

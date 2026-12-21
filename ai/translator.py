@@ -22,8 +22,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
-from ai.providers import (FatalProviderError, LLMProvider,
-                          RewriteUnavailableError, complete_with_retry)
+from ai.providers import (
+    FatalProviderError,
+    LLMProvider,
+    RewriteUnavailableError,
+    complete_with_retry,
+)
 from config.schemas import TranscriptionResult
 from document.subtitles import _stamp, _wrap, build_cues
 from utils.logger import logger

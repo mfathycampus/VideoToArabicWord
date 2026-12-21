@@ -41,9 +41,9 @@ from typing import Iterable, Optional
 from config.schemas import DocumentPlan, KeyframeMetadata
 from core.exceptions import QualityGateError
 from document.planner import (
+    _ENUM_PREFIX,
     MIN_PARAGRAPH_CHARS,
     PAUSE_BREAK_SECONDS,
-    _ENUM_PREFIX,
     _is_person_text,
     is_generic_title,
     is_warning,
@@ -688,7 +688,8 @@ def _token_matches(token: str, corpus_tokens: set[str]) -> bool:
                 or token[1:] == other[1:]):
             return True
         # هيكل صوامت: اختر/ونختار، اضغط/نضغط — حروف علّة وبادئة فعل.
-        skeleton = lambda w: re.sub(r"[اوي]", "", w)
+        def skeleton(w):
+            return re.sub(r"[اوي]", "", w)
         a, b = skeleton(token), skeleton(other)
         if len(a) >= 3 and len(b) >= 3 and (a.endswith(b) or b.endswith(a)):
             return True

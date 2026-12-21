@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import contextvars as _contextvars
 import logging
 import re
 import sys
@@ -82,18 +83,16 @@ class _JobFilter(logging.Filter):
 
 # سياق التشغيل الحالي — يُحدَّث من الـ pipeline عبر ``bind_job``.
 # ContextVar لا قاموس عام: مهام متزامنة لا تخلط سياق سجلّاتها.
-import contextvars as _contextvars
-
 _context_var: _contextvars.ContextVar = _contextvars.ContextVar(
-    "maeen_log_context", default={"job_id": "-", "stage": "-"})
+    "maeen_log_context", default=None)
 
 
 class _ContextProxy(dict):
     def __getitem__(self, key):
-        return _context_var.get().get(key, "-")
+        return (_context_var.get() or {}).get(key, "-")
 
     def __setitem__(self, key, value):
-        current = dict(_context_var.get())
+        current = dict(_context_var.get() or {})
         current[key] = value
         _context_var.set(current)
 

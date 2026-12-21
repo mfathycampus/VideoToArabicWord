@@ -88,8 +88,12 @@ def write_transcript(transcript: TranscriptionResult, base_path: Path,
                      with_timecodes: bool = False, cancel_token=None,
                      anonymize: bool = False) -> List[Path]:
     """يكتب صيغ التفريغ المطلوبة بجوار بعضها ويعيد المسارات المكتوبة."""
-    from document.privacy import (atomic_write_text, check_cancel,
-                                  scrub_transcript, scrub_value)
+    from document.privacy import (
+        atomic_write_text,
+        check_cancel,
+        scrub_transcript,
+        scrub_value,
+    )
     from document.subtitles import render_srt, render_vtt
 
     if not transcript.segments:

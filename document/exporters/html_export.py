@@ -269,6 +269,7 @@ def _compact_bytes(path: Path) -> bytes:
 
 def _data_uri(path: Path, compact: bool = False) -> Optional[str]:
     mime = "image/jpeg"
+    data: Optional[bytes]
     try:
         if compact:
             data = _compact_bytes(path)
@@ -318,7 +319,7 @@ def _review_mark(block: DocumentBlock) -> str:
 
 
 def _render_block(block: DocumentBlock, images_dir: Path,
-                  embed: bool, step_number: int = 0,
+                  embed: object, step_number: int = 0,
                   link_prefix: str = "keyframes") -> str:
     if block.kind == "paragraph":
         text = (block.text or "").strip()
@@ -362,7 +363,7 @@ def _render_block(block: DocumentBlock, images_dir: Path,
 
 
 def _render_figure(block: DocumentBlock, images_dir: Path,
-                   embed: bool, link_prefix: str = "keyframes") -> str:
+                   embed: object, link_prefix: str = "keyframes") -> str:
     if not block.image_filename:
         return ""
     from document.privacy import safe_image_path, scrub_value
@@ -449,7 +450,7 @@ def render_html(ctx: ExportContext) -> str:
     ctx = sanitized_context(ctx)
     plan = ctx.plan
     size = _total_image_bytes(plan, ctx.images_dir)
-    embed: object = size <= MAX_EMBEDDED_IMAGE_BYTES
+    embed: bool | str = size <= MAX_EMBEDDED_IMAGE_BYTES
     if not embed and size <= MAX_EMBEDDED_IMAGE_BYTES * COMPACT_EMBED_FACTOR:
         embed = "compact"
         logger.info(
@@ -535,8 +536,12 @@ def render_html(ctx: ExportContext) -> str:
 
 
 def export(ctx: ExportContext) -> Optional[Path]:
-    from document.privacy import (atomic_write_text, check_cancel,
-                                  safe_image_path, write_stripped_image)
+    from document.privacy import (
+        atomic_write_text,
+        check_cancel,
+        safe_image_path,
+        write_stripped_image,
+    )
 
     check_cancel(ctx.cancel_token)
     ctx = sanitized_context(ctx)

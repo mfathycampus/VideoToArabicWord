@@ -73,9 +73,13 @@ def sanitized_context(ctx: "ExportContext") -> "ExportContext":
     """
     from dataclasses import replace
 
-    from document.privacy import (gate_plan_figures, scrub_metadata,
-                                  scrub_plan, scrub_study_pack,
-                                  scrub_transcript)
+    from document.privacy import (
+        gate_plan_figures,
+        scrub_metadata,
+        scrub_plan,
+        scrub_study_pack,
+        scrub_transcript,
+    )
 
     if ctx.options.get("_sanitized"):
         return ctx

@@ -143,6 +143,10 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             screen_text_titles=self.config.document.screen_text_titles)
         self.document_generator = document_generator or DocumentGenerator(self.config.document)
         self.model_manager = model_manager or ModelManager(self.config.whisper.download_root)
+        self._autofilled_glossary: Optional[str] = None
+        self._fingerprint_glossary: Optional[str] = None
+        self._subject_glossary = ""
+        self._screen_terms: list = []
 
     # ------------------------------------------------------------------
     def _widen_candidates_for_vision(self) -> None:
@@ -313,9 +317,13 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         # بوابة الخصوصية المركزية: غياب keyframes.json أو تلفه أو تكراره
         # أو بصمة غير مطابقة يحجب اللقطات (كان fail-open)، ونصّ الخطة
         # يُنقّى ولو حُجبت اللقطة. تدقيق اليوم 2.
-        from document.privacy import (gate_plan_figures, sanitized_output_stem,
-                                      scrub_metadata, scrub_plan,
-                                      scrub_transcript)
+        from document.privacy import (
+            gate_plan_figures,
+            sanitized_output_stem,
+            scrub_metadata,
+            scrub_plan,
+            scrub_transcript,
+        )
 
         anonymize = getattr(self.config.document, "anonymize_names", False)
         withhold = getattr(self.config.document,
@@ -403,7 +411,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         # يُكتب بيان ببصماتها حتى تمرّ إعادة بناء/تصدير لاحقة بالبوابة.
         import hashlib as _hashlib
 
-        derived_entries = []
+        derived_entries: list[dict] = []
         for image in sorted(images_dir.glob("*")) if images_dir.exists() else []:
             if image.is_file() and not image.is_symlink():
                 derived_entries.append({
@@ -723,8 +731,11 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         if transcript_only:
             self.last_notes = list(self._speaker_notes)
             emit(Stage.DOCUMENT, 0.5, "كتابة ملفات التفريغ…")
-            from document.privacy import (sanitized_output_stem, scrub_transcript,
-                                          scrub_value)
+            from document.privacy import (
+                sanitized_output_stem,
+                scrub_transcript,
+                scrub_value,
+            )
 
             _anon = getattr(self.config.document, "anonymize_names", False)
             outputs = self._write_transcript_files(
@@ -870,8 +881,12 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         # حدّ التصدير الواحد: خطة/تفريغ/ميتاداتا منقّاة قبل الحزمة
         # والمستند والترجمات والصيغ — نموذج أعاد الاسم أو خطة محلية
         # خام لا تخرج كما هي ولو حُجبت اللقطة.
-        from document.privacy import (gate_plan_figures, scrub_metadata,
-                                      scrub_plan, scrub_transcript)
+        from document.privacy import (
+            gate_plan_figures,
+            scrub_metadata,
+            scrub_plan,
+            scrub_transcript,
+        )
 
         _anonymize = getattr(self.config.document, "anonymize_names", False)
         _withhold = getattr(self.config.document,
@@ -890,10 +905,10 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         emit(Stage.DOCUMENT, 0.5, "كتابة المستند…")
         output_docx = self._generate_document(
             plan, metadata, images_dir, output_docx)
+        plan_artifact = job.state.artifacts.get("plan")
         document_fp = self._stage_fp(
             Stage.DOCUMENT, video_path, clip,
-            job.state.artifacts.get("plan").processing_fingerprint
-            if job.state.artifacts.get("plan") else None,
+            plan_artifact.processing_fingerprint if plan_artifact else None,
             self.config.document.subtitle_formats if self.config.document.export_subtitles else None)
         job.register_artifact("document", output_docx, document_fp)
 

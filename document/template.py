@@ -396,7 +396,9 @@ def add_cover_page(document: Document, theme: Theme, *, title: str,
                      bold=True, color=RGBColor(0xFF, 0xFF, 0xFF))
     # رفع خط الأساس: ذيول الحروف العربية تتجاوز مقياس نزول الخط البديل
     # في LibreOffice فتُقصّ عند حافة التظليل السفلية.
-    kicker_run.font.position = Pt(3)
+    _position = OxmlElement("w:position")
+    _position.set(qn("w:val"), "6")  # نصف نقاط: رفع 3pt
+    kicker_run._r.get_or_add_rPr().append(_position)
 
     document.add_paragraph().paragraph_format.space_after = Pt(6)
 

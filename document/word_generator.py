@@ -51,10 +51,10 @@ from document.rtl_utils import (
 )
 from document.template import (
     BODY,
-    add_bookmark,
     CAPTION,
     LEAD,
     Theme,
+    add_bookmark,
     add_cover_page,
     add_figure_index,
     add_header,
@@ -179,11 +179,11 @@ class DocumentGenerator:
         # لأن الفهرس يبدأ صفحة جديدة بطبعه. الفهرس دليلٌ على بنية، وما
         # دون العتبة لا بنية فيه أصلًا.
         if self.config.enable_toc and len(plan.sections) >= MIN_TOC_SECTIONS:
-            entries = []
+            entries: list[tuple[str, str, bool]] = []
             if plan.abstract or plan.key_points:
                 entries.append(("ملخّص تنفيذي", "_MaeenAbstract", False))
             entries += [
-                (s.title, f"_MaeenToc{index}")
+                (s.title, f"_MaeenToc{index}", True)
                 for index, s in enumerate(
                     (s for s in plan.sections if s.level == 1), 1)]
             add_table_of_contents(document, self.theme, entries=entries)
@@ -249,6 +249,8 @@ class DocumentGenerator:
         """الشعار العريض (العلامة مع الاسم، أو شعار جهةٍ أفقي) يُعرض أعرض."""
         width = float(self.config.logo_width_inches or 2.1)
         path = resolve_logo(self.config)
+        if path is None:
+            return width
         try:
             with Image.open(path) as image:
                 ratio = image.width / max(1, image.height)

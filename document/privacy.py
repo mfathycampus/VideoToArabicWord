@@ -83,8 +83,10 @@ def _atomic_replace(path: Path, write: Callable[[Path], None]) -> Path:
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> Path:
-    return _atomic_replace(Path(path),
-                           lambda tmp: tmp.write_bytes(data))
+    def _write(tmp: Path) -> None:
+        tmp.write_bytes(data)
+
+    return _atomic_replace(Path(path), _write)
 
 
 def atomic_write_text(path: Path, content: str,
@@ -404,7 +406,7 @@ def scrub_transcript(transcript, *, anonymize: bool = True,
     for segment in clean.segments:
         segment.text_raw = scrub_value(segment.text_raw, names, detect_names=anonymize)
         segment.text_clean = scrub_value(segment.text_clean, names, detect_names=anonymize)
-        if anonymize and getattr(segment, "speaker", ""):
+        if anonymize and getattr(segment, "speaker", None):
             segment.speaker = scrub_value(segment.speaker, names, detect_names=anonymize)
         for word in segment.words or []:
             word.word = scrub_value(word.word, names, detect_names=anonymize)

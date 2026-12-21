@@ -188,7 +188,7 @@ class KeyframeSelector:
                   video_path: Optional[Path] = None, ffmpeg=None,
                   temp_dir: Optional[Path] = None,
                   scene_reference: Optional[np.ndarray] = None
-                  ) -> Optional[tuple[float, np.ndarray, FrameQuality]]:
+                  ) -> Optional[tuple[float, np.ndarray, FrameQuality, float]]:
         """يعيد (درجة, إطار, جودة) أو None إن كان الإطار غير صالح.
 
         ``scene_reference``: إطار الحالة المستقرة قرب نهاية المشهد. يُقرأ
@@ -437,17 +437,18 @@ class KeyframeSelector:
             if len(unique) > self.config.max_keyframes:
                 # سقف موزّع زمنيًا: الأقوى داخل كل نافذة، فلا يملأ
                 # النصف الغني السقف ويبقى الثاني بلا لقطات.
-                cap = self.config.max_keyframes
-                buckets: list[list[dict]] = [[] for _ in range(cap)]
+                limit = self.config.max_keyframes
+                buckets: list[list[dict]] = [[] for _ in range(limit)]
                 for position, candidate in enumerate(unique):
-                    buckets[min(cap - 1, position * cap // len(unique))].append(
+                    buckets[min(limit - 1,
+                                position * limit // len(unique))].append(
                         candidate)
                 unique = sorted(
                     (max(bucket, key=lambda c: c["score"])
                      for bucket in buckets if bucket),
                     key=lambda c: c["timestamp"])
                 logger.warning(
-                    f"بلغ سقف الصور ({cap}) — أُبقيت موزّعة على الزمن.")
+                    f"بلغ سقف الصور ({limit}) — أُبقيت موزّعة على الزمن.")
 
             # --- المرور الثاني: قراءة الإطارات المقبولة وحفظها ---
             for index, candidate in enumerate(unique, start=1):
@@ -457,7 +458,8 @@ class KeyframeSelector:
                     progress_callback(
                         0.85 + 0.15 * index / max(1, len(unique)),
                         f"حفظ الصور: {index} من {len(unique)}")
-                frame = self._read_at(cap, candidate["timestamp"], fps,
+                frame: Optional[np.ndarray] = self._read_at(
+                    cap, candidate["timestamp"], fps,
                                       rotation_plan, video_path, ffmpeg,
                                       temp_dir)
                 if frame is None:

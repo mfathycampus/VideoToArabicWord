@@ -266,7 +266,7 @@ def install_hint_html() -> str:
 
 def _ocr_tsv(image_path: Path, timeout_seconds: float,
              psm: str = "3",
-             max_upscale: float = None) -> Optional[tuple[str, float]]:
+             max_upscale: Optional[float] = None) -> Optional[tuple[str, float]]:
     """يشغّل Tesseract ويعيد (نص TSV، معامل التكبير) أو ``None``.
 
     المعامل يُرجع إحداثيات الكلمات إلى أبعاد الصورة الأصلية — يحتاجه
@@ -460,7 +460,7 @@ OCR_MAX_UPSCALE = 2.0
 
 
 def _prepare_for_ocr(image_path: Path, workdir: Path,
-                     max_upscale: float = None) -> Path:
+                     max_upscale: Optional[float] = None) -> Path:
     """تدرّج رمادي وتكبير إلى ``OCR_TARGET_WIDTH`` وحفظ PNG بلا فقد.
 
     أي فشل يُرجع الصورة الأصلية: المعالجة تحسينٌ لا شرط.

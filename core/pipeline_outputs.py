@@ -55,9 +55,12 @@ class OutputsMixin:
         العلامة منه): يُبنى موسومًا في مجلد مؤقت ويُحوَّل، وغياب المحوّل
         خطأ واضح بلا بديل Word.
         """
-        from document.privacy import (gate_plan_figures, scrub_metadata,
-                                      scrub_plan,
-                                      strip_referenced_images_in_place)
+        from document.privacy import (
+            gate_plan_figures,
+            scrub_metadata,
+            scrub_plan,
+            strip_referenced_images_in_place,
+        )
         from licensing import app_gate
 
         anonymize = getattr(self.config.document, "anonymize_names", False)

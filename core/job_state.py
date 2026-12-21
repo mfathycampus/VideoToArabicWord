@@ -132,7 +132,7 @@ def _quarantine_stale_outputs(job_dir: Path) -> None:
                 "*.srt", "*.vtt", "*.txt", "*.md", "*.csv",
                 "plan.json", "study.json", "keyframes.json",
                 "transcription.json", "metadata.json", "quality.json")
-    stale = []
+    stale: list[Path] = []
     for pattern in patterns:
         stale.extend(p for p in job_dir.glob(pattern) if p.is_file())
     keyframes = job_dir / "keyframes"

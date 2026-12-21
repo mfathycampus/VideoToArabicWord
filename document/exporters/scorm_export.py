@@ -26,7 +26,6 @@ from __future__ import annotations
 import hashlib
 import html
 import re
-import shutil
 import tempfile
 import uuid
 import zipfile
@@ -557,8 +556,7 @@ def _prepare_media(ctx: ExportContext, staging: Path) -> Dict[Path, str]:
 
     إعادة ترميز دائمًا: نسخ JPEG الصغير حرفيًّا كان يضمّن EXIF والأصل.
     """
-    from document.privacy import (check_cancel, safe_image_path,
-                                  write_stripped_image)
+    from document.privacy import check_cancel, safe_image_path, write_stripped_image
 
     media = staging / "media"
     mapping: Dict[Path, str] = {}

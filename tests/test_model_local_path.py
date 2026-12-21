@@ -182,7 +182,8 @@ def test_an_incomplete_model_does_not_block_startup(tmp_path, monkeypatch):
         blob.unlink()
     assert not (snapshot / "model.bin").is_file()
     monkeypatch.setattr(mm, "default_cache_root", lambda: tmp_path)
-    healthy = lambda name: (lambda *a, **k: deps.CheckResult(name, True, ""))
+    def healthy(name):
+        return lambda *a, **k: deps.CheckResult(name, True, "")
     for attr in ("check_python_version", "check_environment_isolation",
                  "check_docx_package", "check_vad_asset",
                  "check_license_verifier", "check_ocr_binary",

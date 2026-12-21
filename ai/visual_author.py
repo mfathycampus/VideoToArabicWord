@@ -896,7 +896,7 @@ class VisualAuthor:
                     kind = "paragraph"
                 if kind == "figure":
                     try:
-                        image_id = int(raw.get("id"))
+                        image_id = int(str(raw.get("id")))
                     except (TypeError, ValueError):
                         continue
                     if image_id not in sent or image_id in used:
@@ -971,12 +971,12 @@ class VisualAuthor:
                     if items:
                         checked.append({**block, "items": items})
                     continue
-                verdict, flagged = step_support(block.get("text") or "", corpus)
+                verdict, step_flagged = step_support(block.get("text") or "", corpus)
                 if verdict == "blocked" and block["kind"] in (
                         "step", "note", "paragraph"):
                     block = {**block, "kind": "note",
                              "text": "يحتاج مراجعة — لم يرد في المصدر ("
-                                     + "، ".join(flagged) + "): "
+                                     + "، ".join(step_flagged) + "): "
                                      + (block.get("text") or ""),
                              "s": [], "img": [], "declared": True}
                 elif verdict == "marked" and block["kind"] in ("step", "note"):
@@ -1069,14 +1069,14 @@ class VisualAuthor:
             # قسم بلا دليل زمني لا يلغي إعادة الترتيب كلها: يُرسى على
             # زمن سابقه المؤرّخ (أو لاحقه إن كان أولًا) ويبقى بعده.
             times = [section_time(section) for section in sections]
-            anchored: List[float] = []
-            last = next((t for t in times if t is not None), 0.0)
+            section_anchored: List[float] = []
+            section_last = next((t for t in times if t is not None), 0.0)
             for value in times:
                 if value is not None:
-                    last = value
-                anchored.append(last)
+                    section_last = value
+                section_anchored.append(section_last)
             sections = [section for _, section in sorted(
-                zip(anchored, sections), key=lambda pair: pair[0])]
+                zip(section_anchored, sections), key=lambda pair: pair[0])]
 
         omitted: List[int] = []
         for value in data.get("omit") or []:
