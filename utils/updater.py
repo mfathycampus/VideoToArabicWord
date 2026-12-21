@@ -264,13 +264,29 @@ def download_installer(check: UpdateCheck, dest_dir: Path,
     return target
 
 
-def should_attempt(state_path: Path, latest: str) -> bool:
-    """منع حلقة التحديث: نسخة حاولنا تثبيتها لا تُعاد تلقائيًا."""
+#: محاولة تثبيت فشلت لا تُعاد فورًا (منع حلقة تحديث)، لكنها لا تُمنع
+#: للأبد أيضًا: المنع الدائم كان يترك المستخدم على نسخة قديمة بصمت إن
+#: فشل التثبيت مرة واحدة (2026-12-21). بعد يوم تُعاد المحاولة.
+RETRY_AFTER_SECONDS = 24 * 60 * 60
+
+
+def should_attempt(state_path: Path, latest: str,
+                   now: float | None = None) -> bool:
+    """منع حلقة التحديث دون حبس المستخدم على نسخة قديمة للأبد."""
     try:
         state = json.loads(Path(state_path).read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 — لا حالة = لم نحاول
         return True
-    return str(state.get("attempted_version") or "") != latest
+    if str(state.get("attempted_version") or "") != latest:
+        return True
+    try:
+        attempted_at = float(state.get("at") or 0)
+    except (TypeError, ValueError):
+        return True
+    if attempted_at <= 0:
+        return True
+    return (time.time() if now is None else now) - attempted_at \
+        >= RETRY_AFTER_SECONDS
 
 
 def record_attempt(state_path: Path, latest: str) -> None:

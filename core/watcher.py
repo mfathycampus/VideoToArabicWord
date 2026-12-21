@@ -135,6 +135,23 @@ def process_once(inbox: Path, output_dir: Path,
     config = config or AppConfig()
     state = state or WatchState.load(inbox)
 
+    # ملف بامتداد غير مدعوم كان يُتجاهل صامتًا كل دورة: صاحبه ينتظر
+    # مخرجًا لا يأتي. يُبلَّغ عنه مرة واحدة بالحلّ ويُسجَّل في السجلّ
+    # حتى لا يتكرر الإبلاغ كل دورة فحص.
+    from core.batch import ignored_files, unsupported_message
+
+    for path in ignored_files(inbox):
+        try:
+            key = fingerprint(path)
+        except OSError:
+            continue
+        if state.seen(key):
+            continue
+        message = unsupported_message(path)
+        state.mark(key, ok=False, name=path.name, output="",
+                   error=message, ignored=True)
+        _say(on_event, "✗ " + message)
+
     candidates = pending_files(inbox, state)
     if not candidates:
         return []

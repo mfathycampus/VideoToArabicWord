@@ -100,7 +100,8 @@ def draw_badge(canvas: Any, box: Sequence[float], number: int) -> None:
     drawing.ellipse([cx - r - 3, cy - r - 3, cx + r + 3, cy + r + 3], fill=(255, 255, 255))
     drawing.ellipse([cx - r, cy - r, cx + r, cy + r], fill=BADGE)
     text = str(number)
-    font = badge_font(int(r * (1.15 if len(text) == 1 else 0.95)))
+    font = badge_font(int(r * (1.15 if len(text) == 1
+                               else 0.95 if len(text) == 2 else 0.72)))
     left, top, right, bottom = drawing.textbbox((0, 0), text, font=font)
     drawing.text((cx - (right - left) / 2 - left, cy - (bottom - top) / 2 - top), text,
                  font=font, fill=(255, 255, 255))
@@ -113,6 +114,7 @@ def annotate(shot: Path, box: Optional[Sequence[float]], number: Optional[int],
 
     with Image.open(shot) as raw:
         canvas = raw.convert("RGB")
+    box = _clip(box, canvas.width, canvas.height)
     if box and len(box) == 4 and box[2] > 0 and box[3] > 0:
         x, y, w, h = (float(v) for v in box)
         drawing = ImageDraw.Draw(canvas, "RGBA")
@@ -125,6 +127,9 @@ def annotate(shot: Path, box: Optional[Sequence[float]], number: Optional[int],
         if number:
             draw_badge(canvas, (x, y, w, h), number)
         canvas = _crop_around(canvas, (x, y, w, h))
+    elif number:
+        # خطوة بلا صندوق: الرقم في ركن الصورة، فلا تنفصل عن ترقيم الدليل.
+        draw_badge(canvas, (canvas.width - 8, 8, 1, 1), number)
     canvas = _scale(canvas, width)
     out.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(out, format="PNG", optimize=True)
@@ -205,6 +210,8 @@ def step_picture(shot: Path, box: Optional[Sequence[float]], number: Optional[in
             _ring_badge(draw, layer.size, ring, number, s)
         layer = layer.resize(canvas.size, Image.Resampling.LANCZOS)
         canvas = Image.alpha_composite(canvas, layer)
+    elif number is not None:
+        draw_badge(canvas, (canvas.width - 8, 8, 1, 1), number)
 
     picture = canvas.convert("RGB")
     if picture.width > width:
@@ -230,7 +237,7 @@ def _ring_badge(draw: Any, size: Tuple[int, int], ring: list, number: int, s: in
     draw.ellipse([cx - r - 3 * s, cy - r - 3 * s, cx + r + 3 * s, cy + r + 3 * s],
                  fill=(255, 255, 255, 255))
     draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(*BADGE, 255))
-    font = badge_font(25 * s)
+    font = badge_font(int((25 if len(str(number)) <= 2 else 19) * s))
     text = str(number)
     left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
     draw.text((cx - (left + right) / 2, cy - (top + bottom) / 2), text, font=font,

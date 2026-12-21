@@ -261,8 +261,19 @@ def run_output_gates(documents: list[str]) -> dict:
             figures_expected += expected
             # الشعار وأي أصل من أصول القالب صور مضمّنة أيضًا، فلا
             # تُحسب ضمن اللقطات: نستبعدها بمطابقة البصمة لا بالامتداد.
-            branding = {hashlib.sha1(f.read_bytes()).hexdigest()
-                        for f in ASSETS.glob("*") if f.is_file()}
+            # الكاتب يضمّن الشعار مجرّد البيانات الوصفية (إعادة ترميز)،
+            # فبصمته في المستند ليست بصمة الملف الأصلي: تُحسب الصورتان،
+            # وإلا عُدّ الشعار لقطةً ففشلت البوابة على كل مستند سليم.
+            from document.privacy import stripped_image_bytes
+
+            branding = set()
+            for asset in ASSETS.glob("*"):
+                if not asset.is_file():
+                    continue
+                branding.add(hashlib.sha1(asset.read_bytes()).hexdigest())
+                stripped = stripped_image_bytes(asset)
+                if stripped:
+                    branding.add(hashlib.sha1(stripped).hexdigest())
             frames = [h for h in media_hashes if h not in branding]
             gates["has_embedded_images"] += (len(frames) == expected)
             body = etree.tostring(root)

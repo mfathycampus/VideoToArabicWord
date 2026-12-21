@@ -40,7 +40,15 @@ from typing import Iterable, Optional
 
 from config.schemas import DocumentPlan, KeyframeMetadata
 from core.exceptions import QualityGateError
-from document.planner import MIN_PARAGRAPH_CHARS, PAUSE_BREAK_SECONDS
+from document.planner import (
+    _ENUM_PREFIX,
+    MIN_PARAGRAPH_CHARS,
+    PAUSE_BREAK_SECONDS,
+    _is_person_text,
+    is_generic_title,
+    is_warning,
+    steps_similar,
+)
 from document.titles import title_defects
 
 #: نهايات الجملة العربية واللاتينية، مع علامات الاقتباس المغلقة.
@@ -220,7 +228,9 @@ def _section_titling(plan: DocumentPlan) -> Metric:
     # «متابعة تحضير المعلمين عبر النظام» — ومرّت بـ100٪.
     seen = Counter(" ".join(t.split()) for t in titles)
     defective = [(t, title_defects(t)
-                  + (["مكرّر"] if seen[" ".join(t.split())] > 1 else []))
+                  + (["مكرّر"] if seen[" ".join(t.split())] > 1 else [])
+                  + (["عام"] if is_generic_title(t) else [])
+                  + (["اسم شخص"] if t.strip() and _is_person_text(t) else []))
                  for t in titles]
     meaningful = sum(1 for t, d in defective if t.strip() and not d)
 
@@ -589,6 +599,134 @@ def _transliterated_latin(source: str) -> set[str]:
             if any(spelling in source for spelling in spellings)}
 
 
+_NUMBER_FULL = re.compile(
+    r"[0-9٠-٩]{1,3}(?:,[0-9٠-٩]{3})+(?:\.[0-9٠-٩]+)?"
+    r"|[0-9٠-٩]+(?:[.,][0-9٠-٩]+)?")
+_LATIN_WORD = re.compile(r"[A-Za-z][A-Za-z0-9&+\-]{1,}")
+#: أرقام يولّدها البرنامج أو يصف بها المستند نفسه: عدد خطواته وأشكاله
+#: وأقسامه وتوقيتاته — ليست ادّعاءً عن المصدر فلا تُنذر كرقم مخترع.
+_SELF_NUMBERS = re.compile(
+    r"(?:\d+|[٠-٩]+)\s*(?:خطوة|خطوات|خطوتان|شكل|أشكال|قسم|أقسام|صفحة|صفحات)"
+    r"|(?:الشكل|شكل|القسم|قسم|الخطوة|خطوة)\s+(?:\d+|[٠-٩]+)")
+
+
+def _normalize_number(raw: str) -> str:
+    value = raw.translate(_ARABIC_DIGITS)
+    if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", value):
+        value = value.replace(",", "")
+    elif re.fullmatch(r"\d+,\d{1,2}", value):
+        value = value.replace(",", ".")
+    if "." in value:
+        value = value.rstrip("0").rstrip(".")
+    return value.lstrip("0") or "0"
+
+
+def _numbers_in(text: str) -> set[str]:
+    return {_normalize_number(n) for n in _NUMBER_FULL.findall(text or "")}
+
+
+def unsupported_in_text(text: str, corpus: str) -> dict[str, list[str]]:
+    """ما في ``text`` من أرقام وأسماء لاتينية لا يرد في ``corpus``.
+
+    تُستعمل عند البناء لا عند التقرير فقط: خطوة برقم أو زرّ لا أصل له
+    في مقطعها المستشهد به تُحجب عن الترقيم وتُوسم للمراجعة، بدل أن
+    تصل إلى المستند ويكتفي الفحص بتحذير لا يراه القارئ.
+    """
+    cleaned = _TIME_STAMP.sub(" ", _SELF_NUMBERS.sub(" ", text or ""))
+    source_latin = {t.lower() for t in _LATIN_WORD.findall(corpus or "")}
+    source_latin |= _transliterated_latin(corpus or "")
+    source_numbers = _numbers_in(corpus or "")
+    latin = sorted({t for t in _LATIN_WORD.findall(cleaned)
+                    if t.lower() not in source_latin})
+    # اسم زرّ مركّب بين قوسين يُفحص عبارةً: «Export All» مخترع ولو وردت
+    # Export وحدها في المصدر وAll في موضع آخر منه.
+    corpus_folded = " ".join((corpus or "").lower().split())
+    for phrase in re.findall(r"«([^»]+)»", cleaned):
+        phrase = " ".join(phrase.split())
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9&+\- ]*", phrase) and \
+                " " in phrase and phrase.lower() not in corpus_folded:
+            latin.append(phrase)
+    numbers = sorted({n for n in _NUMBER_FULL.findall(cleaned)
+                      if _normalize_number(n) not in source_numbers})
+    return {"latin": sorted(set(latin)), "numbers": numbers}
+
+
+_AR_STOP = {"في", "من", "الى", "إلى", "على", "عن", "مع", "ثم", "او", "أو",
+            "ان", "أن", "لا", "ما", "بعد", "قبل", "عند", "حتى", "لكي",
+            "زر", "الزر", "حقل", "قسم", "صفحة", "شاشة", "مرة", "اخرى"}
+
+
+def _content_tokens(text: str) -> set[str]:
+    from document.planner import _bare
+
+    tokens = set()
+    for word in re.findall(r"[A-Za-z][A-Za-z0-9&+\-]*|[\u0600-\u06FF]+",
+                           text or ""):
+        token = _bare(word).lower()
+        if token.startswith("ال") and len(token) > 4:
+            token = token[2:]
+        if len(token) >= 3 and token not in _AR_STOP:
+            tokens.add(token)
+    tokens |= _numbers_in(text or "")
+    return tokens
+
+
+def _token_matches(token: str, corpus_tokens: set[str]) -> bool:
+    if token in corpus_tokens:
+        return True
+    # صيغ صرفية للجذر نفسه: احفظ/حفظ، تأكد/تأكيد، أرشفة/أرشف.
+    for other in corpus_tokens:
+        common = 0
+        for a, b in zip(token, other):
+            if a != b:
+                break
+            common += 1
+        if common >= 3 and abs(len(token) - len(other)) <= 3:
+            return True
+        if len(token) >= 3 and len(other) >= 3 and (
+                token[1:] == other or other[1:] == token
+                or token[1:] == other[1:]):
+            return True
+        # هيكل صوامت: اختر/ونختار، اضغط/نضغط — حروف علّة وبادئة فعل.
+        def skeleton(w):
+            return re.sub(r"[اوي]", "", w)
+        a, b = skeleton(token), skeleton(other)
+        if len(a) >= 3 and len(b) >= 3 and (a.endswith(b) or b.endswith(a)):
+            return True
+    return False
+
+
+def step_support(text: str, corpus: str) -> tuple[str, list[str]]:
+    """حكم دعم خطوة من مصدرها المستشهد به: supported|marked|blocked.
+
+    * ``blocked``: رقم أو اسم زرّ لا يرد في المصدر — تعليمة خاطئة
+      محتملة، تُحجب عن الترقيم.
+    * ``marked``: لا تقاطع محتوى إطلاقًا مع المقطع المستشهد به
+      («أعد تشغيل الخادم» مستشهدة بمقطع عن الخصم) — تبقى موسومة
+      «مقترحة — راجعها» لا خطوة عادية.
+    * مصدر فارغ (لقطة بلا OCR): لا حكم، الوسم بحسب المصدر المعلن.
+    """
+    if not (corpus or "").strip():
+        return "supported", []
+    unsupported = unsupported_in_text(text, corpus)
+    # اسم زرّ لاتيني لا يُحجب إن خلت المصادر المستشهد بها من أي نصّ
+    # لاتيني: النموذج رأى اللقطة وOCR فارغ، فغياب الاسم من النصّ لا
+    # يثبت اختراعه. الرقم وحده يُحجب دائمًا: لا مصدر بصري يبرّره صامتًا
+    # إن خالف أو غاب عن الكلام المستشهد به.
+    latin = unsupported["latin"] if _LATIN_WORD.search(corpus) else []
+    flagged = latin + unsupported["numbers"]
+    if flagged:
+        return "blocked", flagged
+    tokens = _content_tokens(text)
+    if len(tokens) < 3:
+        return "supported", []
+    corpus_tokens = _content_tokens(corpus)
+    matched = sum(1 for t in tokens if _token_matches(t, corpus_tokens))
+    if matched == 0:
+        return "marked", []
+    return "supported", []
+
+
 def unsupported_tokens(plan: DocumentPlan, segments: Iterable,
                        keyframes: Iterable[KeyframeMetadata] = ()
                        ) -> dict[str, list[str]]:
@@ -604,25 +742,21 @@ def unsupported_tokens(plan: DocumentPlan, segments: Iterable,
     # (‏``screen_text``) ويُحفظ على كتلة الشكل.
     source += " " + " ".join(b.ocr_text or "" for s in plan.sections
                              for b in s.blocks if b.image_id is not None)
-    source += " " + (plan.title or "")
-    source_latin = {t.lower() for t in _LATIN_TOKEN.findall(source)}
-    source_latin |= _transliterated_latin(source)
-    source_numbers = {n.translate(_ARABIC_DIGITS)
-                      for n in _NUMBER_TOKEN.findall(source)}
-
-    written: list[str] = []
+    # عنوان المستند نفسه مكتوبٌ يُفحص، لا مصدرٌ يُعفى به.
+    written: list[str] = [plan.title or "", plan.abstract or "",
+                          " ".join(plan.key_points or [])]
     for section in plan.sections:
         written.append(section.title or "")
+        written.append(section.summary or "")
         for block in section.blocks:
-            written.append(_text_of(block) if block.image_id is None else "")
-    # الأزمنة («المقطع الزمني 00:00:00») يولّدها البرنامج لا النموذج.
-    text = _TIME_STAMP.sub(" ", " ".join(written))
-
-    latin = sorted({t for t in _LATIN_TOKEN.findall(text)
-                    if t.lower() not in source_latin})
-    numbers = sorted({n for n in _NUMBER_TOKEN.findall(text)
-                      if n.translate(_ARABIC_DIGITS) not in source_numbers})
-    return {"latin": latin, "numbers": numbers}
+            written.append(block.caption or "")
+            text = _text_of(block) if block.image_id is None else ""
+            # ملاحظة مراجعة محجوبة موسومة في المستند نفسه بما لم يرد
+            # في المصدر — ليست ادّعاءً يمرّ صامتًا فلا تُنذر ثانية.
+            if text.startswith("يحتاج مراجعة"):
+                text = ""
+            written.append(text)
+    return unsupported_in_text(" ".join(written), source)
 
 
 # ── التقييم ──────────────────────────────────────────────────────────
@@ -688,10 +822,48 @@ def evaluate(plan: DocumentPlan,
         violations.append(f"{missing} مقطعًا لم يصل إلى الخطة (ADR-010)")
     if not plan.sections and (plan.total_segments_in or plan.total_figures_in):
         violations.append("الخطة بلا أقسام رغم وجود محتوى مصدر")
+    if not any(s.blocks for s in plan.sections) and (
+            plan.total_segments_in or plan.total_figures_in):
+        violations.append(
+            "الدليل فارغ: لا خطوات ولا فقرات ولا لقطات — "
+            "تحقق من الصوت واللقطات المحجوبة ثم أعد المعالجة")
 
     warnings: list[str] = []
     if empty_sections:
         warnings.append(f"{empty_sections} قسمًا فارغًا")
+    actual_steps = sum(1 for s in plan.sections for b in s.blocks
+                       if b.kind == "step")
+    for match in re.finditer(r"(\d+|[٠-٩]+)\s*(?:خطوة|خطوات)",
+                             plan.abstract or ""):
+        claimed = int(match.group(1).translate(_ARABIC_DIGITS))
+        if claimed != actual_steps:
+            warnings.append(
+                f"الملخص يذكر {claimed} خطوة والفعلي {actual_steps}")
+    # عيوب خطوات كان البناة يمرّرونها صامتة: تُسمّى هنا ولو جاءت الخطة
+    # من مسار لم ينظّفها، فلا يبدو المستند سليمًا وهو متناقض.
+    step_texts = [b.text for s in plan.sections for b in s.blocks
+                  if b.kind == "step"]
+    double_numbered = sum(1 for t in step_texts if _ENUM_PREFIX.match(t or ""))
+    if double_numbered:
+        warnings.append(
+            f"steps: {double_numbered} خطوة تحمل ترقيمًا مدمجًا يضاعف "
+            "ترقيم المستند")
+    warning_steps = sum(1 for t in step_texts if is_warning(t))
+    if warning_steps:
+        warnings.append(
+            f"steps: {warning_steps} تحذير خرج خطوة مرقّمة لا ملاحظة")
+    duplicate_steps = sum(
+        1 for a, b in zip(step_texts, step_texts[1:]) if steps_similar(a, b))
+    if duplicate_steps:
+        warnings.append(
+            f"steps: {duplicate_steps} خطوة مكرّرة أو شبه مكرّرة متتالية")
+    generic_titles = [s.title for s in plan.sections
+                      if is_generic_title(s.title)
+                      or (s.title.strip() and _is_person_text(s.title))]
+    if generic_titles:
+        warnings.append(
+            "section_titles: عناوين عامة أو باسم شخص لا تعكس المراحل: "
+            + "، ".join(f"«{t}»" for t in generic_titles[:5]))
     for metric in metrics:
         if metric.applicable and metric.value < 50.0:
             warnings.append(f"{metric.name}: {metric.value:.0f}% — {metric.detail}")

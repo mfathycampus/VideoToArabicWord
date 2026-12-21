@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-SOURCE_FINGERPRINT_VERSION = "3"
+SOURCE_FINGERPRINT_VERSION = "4"
 PROCESSING_FINGERPRINT_VERSION = "1"
 
 #: Hex characters kept from every digest. Job directory names carry a
@@ -58,9 +58,8 @@ def source_fingerprint(path: Path) -> str:
     transcribed again from zero. School tenants redirect Desktop and
     Documents by default, so this hit the intended audience hardest.
 
-    What is lost: a file edited in place to *exactly* the same size with an
-    identical first and last megabyte is now treated as unchanged. For
-    video that is not a realistic edit. What is gained: moving or renaming
+    Version 4 adds middle samples (quarter/half/three-quarter) so a
+    same-size middle edit no longer collides with another job. What is gained: moving or renaming
     a folder, or letting OneDrive do its job, no longer throws away hours
     of work — and the same source in two folders now resumes instead of
     starting over.
@@ -86,6 +85,13 @@ def source_fingerprint(path: Path) -> str:
         if sample_size:
             digest.update(handle.read(sample_size))
             if size > sample_size:
+                # عيّنات وسطى (ربع/نصف/ثلاثة أرباع): تحرير أوسط بنفس
+                # الاسم والحجم والمقدمة/الخاتمة كان يصادم مهمة أخرى
+                # فيستأنف لقطات تسجيل مختلف. تدقيق اليوم 2.
+                middle = min(256 << 10, size)
+                for fraction in (0.25, 0.5, 0.75):
+                    handle.seek(max(0, int(size * fraction) - middle // 2))
+                    digest.update(handle.read(middle))
                 handle.seek(max(0, size - sample_size))
                 digest.update(handle.read(sample_size))
     return digest.hexdigest()[:FINGERPRINT_LENGTH]

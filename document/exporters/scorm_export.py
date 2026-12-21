@@ -26,7 +26,6 @@ from __future__ import annotations
 import hashlib
 import html
 import re
-import shutil
 import tempfile
 import uuid
 import zipfile
@@ -34,7 +33,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from config.schemas import StudyPack
-from document.exporters import ExportContext, register
+from document.exporters import ExportContext, register, sanitized_context
 from document.exporters import _design as D
 from document.exporters._web import base_css
 from utils.logger import logger
@@ -553,38 +552,34 @@ _PAGE_BLOCK_STAMP = re.compile(r'<button class="ts"[^>]*>(.*?)</button>', re.S)
 
 
 def _prepare_media(ctx: ExportContext, staging: Path) -> Dict[Path, str]:
-    """ينسخ لقطات الخطة إلى ``media/`` ويعيد خريطة المسار الأصلي → المسار النسبي.
+    """ينسخ لقطات الخطة إلى ``media/`` مجرّدة EXIF ويعيد خريطة المسارات.
 
-    ملفّات منفصلة لا ‏``data:``: صفحة واحدة بـ13 ميغابايت من base64 تُحمَّل
-    كاملةً قبل أن يرى الطالب سطرًا، وبعض المنصّات تقتطعها.
+    إعادة ترميز دائمًا: نسخ JPEG الصغير حرفيًّا كان يضمّن EXIF والأصل.
     """
-    from PIL import Image
+    from document.privacy import check_cancel, safe_image_path, write_stripped_image
 
     media = staging / "media"
     mapping: Dict[Path, str] = {}
     for section in ctx.plan.sections:
         for block in section.blocks:
+            check_cancel(ctx.cancel_token)
             if block.kind != "figure" or not block.image_filename:
                 continue
-            source = ctx.images_dir / block.image_filename
-            if source in mapping or not source.is_file():
+            source = safe_image_path(ctx.images_dir, block.image_filename)
+            if source is None or source in mapping:
                 continue
             media.mkdir(exist_ok=True)
             name = f"img{len(mapping) + 1:03d}.jpg"
             try:
-                if (source.suffix.lower() in (".jpg", ".jpeg")
-                        and source.stat().st_size <= MEDIA_COPY_LIMIT):
-                    shutil.copyfile(source, media / name)
-                else:
-                    with Image.open(source) as image:
-                        image = image.convert("RGB")
-                        if image.width > MEDIA_MAX_WIDTH:
-                            ratio = MEDIA_MAX_WIDTH / image.width
-                            image = image.resize(
-                                (MEDIA_MAX_WIDTH, max(1, int(image.height * ratio))))
-                        image.save(media / name, "JPEG", quality=80, optimize=True)
+                ok = write_stripped_image(
+                    source, media / name, max_width=MEDIA_MAX_WIDTH,
+                    quality=80)
             except Exception as exc:
+                if type(exc).__name__ == "PipelineCancelledError":
+                    raise
                 logger.warning(f"تعذّر نسخ الصورة {source.name} إلى الحزمة: {exc}")
+                continue
+            if not ok:
                 continue
             mapping[source] = f"media/{name}"
     return mapping
@@ -771,6 +766,10 @@ def _content_digest(staging: Path) -> str:
 
 def export(ctx: ExportContext) -> Optional[Path]:
     from document.exporters.study_export import _load_pack, render_study_html
+    from document.privacy import atomic_write_with, check_cancel
+
+    check_cancel(ctx.cancel_token)
+    ctx = sanitized_context(ctx)
 
     if not ctx.plan.sections:
         logger.warning("خطة بلا أقسام — تُخطّى حزمة SCORM.")
@@ -809,14 +808,19 @@ def export(ctx: ExportContext) -> Optional[Path]:
 
         # الكتابة إلى ملفّ مؤقّت ثم النقل: حزمةٌ نصفُ مكتوبة في مجلد
         # المستخدم تُرفع إلى المنصّة فتُرفض بلا سبب مفهوم.
-        bundle = staging.parent / "package.zip"
-        with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
-            # ‏imsmanifest.xml **في جذر** الملفّ المضغوط لا في مجلد
-            # داخله. أشهر سبب لرفض الحزمة هو ضغط المجلد نفسه.
-            for path in sorted(staging.rglob("*")):
-                if path.is_file():
-                    archive.write(path, path.relative_to(staging).as_posix())
-        shutil.move(str(bundle), str(target))
+        def _zip(tmp: Path) -> None:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as archive:
+                # ‏imsmanifest.xml **في جذر** الملفّ المضغوط لا في مجلد
+                # داخله. أشهر سبب لرفض الحزمة هو ضغط المجلد نفسه.
+                for path in sorted(staging.rglob("*")):
+                    check_cancel(ctx.cancel_token)
+                    if path.is_file():
+                        archive.write(
+                            path, path.relative_to(staging).as_posix())
+
+        # مؤقّت بجوار الهدف ثم استبدال ذرّي: ENOSPC لا يترك نصف حزمة
+        # فوق كاملة سابقة، ولا حزمة جزئية تبدو نهائية.
+        atomic_write_with(target, _zip)
 
     logger.info(f"حزمة SCORM 1.2: {target.name}")
     return target

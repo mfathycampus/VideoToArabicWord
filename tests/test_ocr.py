@@ -100,3 +100,23 @@ def test_arabic_language_pack_does_not_error_on_english_image(tmp_path, tesserac
     # لا رفع استثناء، وبعض النص يُستخرج
     text = ocr.extract_text(image)
     assert isinstance(text, str)
+
+
+def test_sideways_text_is_read_in_its_own_orientation(tmp_path, tesseract):
+    """نص جانبي (تسجيل مدوّر): يُقرأ بالتدوير لا شظايا مشوّشة."""
+    cv2 = pytest.importorskip("cv2")
+    import numpy as np
+
+    img = np.full((300, 900, 3), 255, dtype="uint8")
+    cv2.putText(img, "Lesson Overview Goals", (30, 120),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 0), 3, cv2.LINE_AA)
+    cv2.putText(img, "Practice questions Summary", (30, 230),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 0), 3, cv2.LINE_AA)
+    rotated = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+    path = tmp_path / "sideways.png"
+    cv2.imwrite(str(path), rotated)
+    text, words = ocr.extract_text_and_words(path)
+    assert "Lesson" in text and "Overview" in text
+    # الإحداثيات في الصورة الأصلية (طولية) لا المدوّرة.
+    assert all(0 <= w["left"] < rotated.shape[1] for w in words)
+    assert all(0 <= w["top"] < rotated.shape[0] for w in words)

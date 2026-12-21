@@ -296,12 +296,14 @@ class AutoUpdateWorker(QObject):
                     logger.info("التحديث التلقائي: %s", result.error)
                 return
             if not result.installer_url:
-                logger.info("التحديث التلقائي: لا مثبِّت بالاسم الثابت في %s",
-                            result.latest)
+                # تحديث موجود ولا يمكن تثبيته: يُقال للمستخدم لا يُبتلع.
+                self.failed.emit(
+                    f"صدر الإصدار {result.latest} بلا مثبِّت بالاسم الثابت")
                 return
             if not should_attempt(self._state_path, result.latest):
-                logger.info("التحديث التلقائي: سبقّت محاولة %s — لا تكرار",
-                            result.latest)
+                self.failed.emit(
+                    f"صدر الإصدار {result.latest} وفشلت محاولة تثبيته "
+                    "سابقًا — تُعاد المحاولة بعد يوم")
                 return
             self.found.emit(result)
             installer = download_installer(

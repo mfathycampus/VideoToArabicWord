@@ -47,11 +47,65 @@ class ExportContext:
     #: قرارات عرضٍ يشترك فيها كل المُصيِّرات.
     document_config: object = None
     options: Dict[str, object] = field(default_factory=dict)
+    #: توكن إلغاء المهمة: يُفحص قبل كل صيغة وداخل المصدّرات الطويلة.
+    cancel_token: object = None
+
+    @property
+    def anonymize(self) -> bool:
+        return bool(getattr(self.document_config, "anonymize_names", True))
+
+    @property
+    def withhold(self) -> bool:
+        return bool(getattr(self.document_config,
+                            "withhold_sensitive_screens", True))
 
     def sibling(self, suffix: str) -> Path:
         """مسار أخٍ للمستند بامتداد آخر: ``محاضرة.docx`` ⇒ ``محاضرة.html``."""
         return self.base_path.with_suffix(suffix if suffix.startswith(".")
                                           else f".{suffix}")
+
+
+def sanitized_context(ctx: "ExportContext") -> "ExportContext":
+    """سياق منقّى النصّ ومحروس اللقطات — حدّ كل مصدّر ولو استُدعي مباشرة.
+
+    البيان يُفرض إن وُجد بجوار مجلد الصور، أو دائمًا حين يطلب المستدعي
+    ``options["privacy_manifest_required"]`` (مهمة/إعادة بناء/دمج).
+    """
+    from dataclasses import replace
+
+    from document.privacy import (
+        gate_plan_figures,
+        scrub_metadata,
+        scrub_plan,
+        scrub_study_pack,
+        scrub_transcript,
+    )
+
+    if ctx.options.get("_sanitized"):
+        return ctx
+    # خطة/ميتاداتا غائبة: المُصيِّر الذي يحتاجها يسقط معزولًا كعقد
+    # الفشل، لا أن تسقط التنقيةُ كلَّ الصيغ قبل بدء أيٍّ منها.
+    plan = (scrub_plan(ctx.plan, anonymize=ctx.anonymize)
+            if ctx.plan is not None else None)
+    if plan is not None:
+        job_dir = Path(ctx.images_dir).parent
+        plan, _dropped = gate_plan_figures(
+            plan, job_dir, Path(ctx.images_dir),
+            anonymize=ctx.anonymize, withhold=ctx.withhold,
+            manifest_required=bool(
+                ctx.options.get("privacy_manifest_required")))
+    options = dict(ctx.options)
+    options["_sanitized"] = True
+    if options.get("study_pack") is not None:
+        options["study_pack"] = scrub_study_pack(
+            options["study_pack"], anonymize=ctx.anonymize)
+    return replace(
+        ctx, plan=plan, options=options,
+        metadata=(scrub_metadata(ctx.metadata, anonymize=ctx.anonymize)
+                  if ctx.metadata is not None else None),
+        transcript=(scrub_transcript(ctx.transcript,
+                                     anonymize=ctx.anonymize)
+                    if ctx.transcript is not None else None))
 
 
 #: ``اسم الصيغة -> دالة تكتب الملف وتعيد مساره (أو None إن تخطّت نفسها)``
@@ -125,7 +179,9 @@ def _load_builtins() -> None:
 def write_exports(ctx: ExportContext,
                   formats: List[str],
                   failures: Optional[List[str]] = None,
-                  unavailable: Optional[Dict[str, str]] = None) -> List[Path]:
+                  unavailable: Optional[Dict[str, str]] = None,
+                  failure_reasons: Optional[Dict[str, str]] = None
+                  ) -> List[Path]:
     """يشغّل المُصيِّرات المطلوبة ويعيد مسارات ما كُتب فعلًا.
 
     كل مُصيِّر معزول: استثناؤه يُسجَّل ولا يتسرّب. الترتيب محفوظ كما
@@ -135,6 +191,16 @@ def write_exports(ctx: ExportContext,
     يغيب اعتمادها الخارجي — تُتخطّى ولا تُعدّ عطلًا، لكن سببها يصل.
     """
     _load_builtins()
+    from document.privacy import check_cancel
+
+    if getattr(ctx, "cancel_token", None) is None:
+        try:
+            from ai.providers import current_cancel_token
+            ctx.cancel_token = current_cancel_token()
+        except Exception:
+            pass
+    check_cancel(ctx.cancel_token)
+    ctx = sanitized_context(ctx)
     written: List[Path] = []
     seen: set[str] = set()
     for raw in formats or []:
@@ -142,6 +208,7 @@ def write_exports(ctx: ExportContext,
         if not name or name in seen:
             continue
         seen.add(name)
+        check_cancel(ctx.cancel_token)
         exporter = _REGISTRY.get(name)
         if exporter is None:
             logger.warning(f"صيغة إخراج غير معروفة، تُخطّت: {name}")
@@ -162,16 +229,31 @@ def write_exports(ctx: ExportContext,
             continue
         try:
             path = exporter(ctx)
+            check_cancel(ctx.cancel_token)
         except Exception as exc:
+            if type(exc).__name__ == "PipelineCancelledError":
+                raise
             # مخرج إضافي لا شرط نجاح — انظر عقد الفشل في مقدّمة الوحدة.
             logger.warning(f"تعذّر إخراج «{name}»: {exc}")
             if failures is not None:
                 failures.append(name)
+            if failure_reasons is not None:
+                failure_reasons[name] = str(exc)
             continue
         if path is not None:
-            from document.trial_mark import mark_file
+            from document.trial_mark import mark_file, requires_mark
 
-            mark_file(Path(path))          # باقة «تجربة» فقط؛ لا شيء لغيرها
+            # fail-closed: باقة موسومة وفشل الوسم = لا تسليم. كان
+            # الفشل يُبتلع ويخرج HTML/PPTX/SCORM نظيفًا بلا علامة.
+            if requires_mark(Path(path)) and not mark_file(Path(path)):
+                logger.warning(
+                    f"حُجب مخرج «{name}»: تعذّر وضع العلامة المائية "
+                    "المطلوبة لباقة المستخدم.")
+                Path(path).unlink(missing_ok=True)
+                if failures is not None:
+                    failures.append(name)
+                continue
+            mark_file(Path(path))          # باقة موسومة فقط؛ لا شيء لغيرها
             written.append(Path(path))
     if written:
         logger.info("مخرجات إضافية: " + "، ".join(p.name for p in written))

@@ -126,6 +126,32 @@ class JobState(BaseModel):
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
+def _quarantine_stale_outputs(job_dir: Path) -> None:
+    """ينقل مخرجات مهمة سابقة إلى ``stale-<وقت>/`` عند فساد الحالة."""
+    patterns = ("*.docx", "*.pdf", "*.html", "*.pptx", "*.scorm.zip",
+                "*.srt", "*.vtt", "*.txt", "*.md", "*.csv",
+                "plan.json", "study.json", "keyframes.json",
+                "transcription.json", "metadata.json", "quality.json")
+    stale: list[Path] = []
+    for pattern in patterns:
+        stale.extend(p for p in job_dir.glob(pattern) if p.is_file())
+    keyframes = job_dir / "keyframes"
+    if not stale and not (keyframes.is_dir() and any(keyframes.iterdir())):
+        return
+    target = job_dir / ("stale-" + datetime.now().strftime("%Y%m%d-%H%M%S"))
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        for path in stale:
+            path.replace(target / path.name)
+        if keyframes.is_dir() and any(keyframes.iterdir()):
+            keyframes.replace(target / "keyframes")
+        logger.warning(
+            f"حالة مهمة غير صالحة للاستئناف — عُزلت المخرجات القديمة في "
+            f"{target.name} بدل أن تبدو نهائية.")
+    except OSError as exc:
+        logger.warning(f"تعذّر عزل مخرجات قديمة: {exc}")
+
+
 class JobManager:
     """يملك دورة حياة المهمة على القرص.
 
@@ -173,13 +199,17 @@ class JobManager:
                     raise ValueError("source fingerprint mismatch")
                 state.source_fingerprint = current_source_fp
                 state.schema_version = SCHEMA_VERSION
-                if state.video_path == str(video_path):
-                    manager = cls(job_dir, state)
-                    manager._invalidate_missing_artifacts()
-                    return manager
+                # نفس المحتوى بمسار منقول يستأنف: الهوية بصمة المحتوى
+                # لا المسار (OneDrive/نقل مجلد).
+                state.video_path = str(video_path)
+                manager = cls(job_dir, state)
+                manager._invalidate_missing_artifacts()
+                manager.persist()
+                return manager
             except Exception:
-                # حالة تالفة: نبدأ من جديد بدل الانهيار
-                pass
+                # حالة تالفة/مصدر مختلف: مخرجات قديمة تبدو نهائية تُعزل
+                # قبل البدء من الصفر، لا تبقى بجوار مهمة جديدة.
+                _quarantine_stale_outputs(job_dir)
 
         state = JobState(
             job_id=job_id or datetime.now().strftime("%Y%m%d-%H%M%S"),
@@ -304,6 +334,23 @@ class JobManager:
         )
         self.persist()
 
+    def refresh_artifact_checksum(self, key: str) -> None:
+        """يحدّث بصمة ناتج أُعيدت كتابته عمدًا بعد تسجيله.
+
+        تجريد EXIF اللقطات في مرحلة المستند يعيد كتابة ``keyframes.json``
+        ببصمات الصور المجرّدة، فتبقى بصمة السجلّ للنسخة قبل التجريد:
+        عند الاستئناف يُعدّ الناتج تالفًا فتُسقَط اللقطات والخطة
+        والمستند وتُعاد كلها في كل تشغيل بلا أي تغيير.
+        """
+        ref = self.state.artifacts.get(key)
+        if ref is None:
+            return
+        path = self._artifact_path(key, ref)
+        if path is None or not path.is_file():
+            return
+        ref.checksum = file_checksum(path)
+        self.persist()
+
     #: نواتج تكتبها المهمّة داخل مجلدها دائمًا (‏``save_artifact`` والصوت).
     #: لا يجوز أن يشير سجلّها إلى خارجه. ما عداها (المستند، الترجمات،
     #: الترجمة المرئية…) يُسجَّل بمسار مطلق عمدًا في مجلد الإخراج.
@@ -374,6 +421,9 @@ class JobManager:
 
     # ------------------------------------------------------------------
     def fail(self, error: str) -> None:
+        from utils.logger import redact_secrets
+
+        error = redact_secrets(error)
         logger.error(f"فشل بعد {self.state.retry_count} محاولة: {error[:200]}")
         self.state.status = (
             JobStatus.RECOVERABLE

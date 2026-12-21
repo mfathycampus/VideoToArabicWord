@@ -237,6 +237,56 @@ def _taskbar_rows(spread: np.ndarray, height: int) -> int:
     return 0
 
 
+def _bottom_band(spread: np.ndarray, profiles: np.ndarray,
+                 height: int) -> int:
+    """شريط سفلي ثابت يفصله حدّ حادّ، ولو امتدّ الثبات فوقه.
+
+    عيّنة اليوم 2: شريط مهام 48px فوقه هامش صفحة موحّد ثابت أيضًا،
+    فامتدّت سلسلة الثبات 115 صفًّا وتجاوزت سقف الأسفل فأُلغي القصّ
+    كلّه وبقي الشريط. الحدّ بين الشريط الداكن والصفحة الفاتحة قفزة
+    متوسّط صفّ بمئات الدرجات — لا تشبه حدًّا داخل محتوى. نبحث عن
+    أقوى حدّ داخل نطاق السقف، بشرط ثبات ما تحته.
+    """
+    lo = int(height * (1.0 - MAX_BOTTOM_RATIO))
+    hi = int(height * (1.0 - TASKBAR_MIN_RATIO))
+    if hi <= lo:
+        return 0
+    mean_profile = profiles.mean(axis=0)
+    edges = np.abs(np.diff(mean_profile))
+    y = lo + int(np.argmax(edges[lo:hi]))   # الحدّ بين y و y+1
+    if edges[y] < 20.0:
+        return 0
+    below = spread[y + 1:]
+    if below.size == 0 or float(np.mean(below < BOTTOM_ROW_TOLERANCE)) < 0.9:
+        return 0
+    return height - (y + 1)
+
+
+def _refine_top(profiles: np.ndarray, row_std: np.ndarray,
+                top_run: int, height: int) -> int:
+    """يوقف قصّ الأعلى عند حدّ الصفحة لا عند أول محتوى متغيّر.
+
+    عيّنة اليوم 2: زينة 92px ثم هامش صفحة موحّد وعنوان باهت ثابتا
+    المتوسّط، فامتدّت سلسلة الثبات إلى 151 وابتلعت العنوان. الحدّ
+    الحقيقي آخر قفزة متوسّط صفّ داخل السلسلة يليها هامش موحّد
+    (انحراف صفّي شبه صفر) حتى نهاية السلسلة. شريط مفضّلة تحت شريط
+    العنوان لا يجتاز الشرط: صفوفه فيها نصّ وأيقونات فانحرافها عالٍ،
+    فيبقى القصّ على السلسلة كاملة كما عُوير على تسجيل حقيقي.
+    """
+    if top_run < height * 0.04:
+        return top_run
+    mean_profile = profiles.mean(axis=0)
+    edges = np.abs(np.diff(mean_profile))
+    best = 0
+    for y in range(int(height * 0.03), top_run):
+        if edges[y] < 5.0 or y + 1 > height * MAX_TOP_RATIO:
+            continue
+        margin = row_std[y + 1:top_run]
+        if margin.size >= 12 and float(np.median(margin)) < 3.0:
+            best = y + 1          # آخر حدّ مؤهَّل يفوز
+    return best or top_run
+
+
 def detect(frames: Sequence[np.ndarray]) -> CropBox:
     """يحدّد الصفوف الثابتة أعلى الشاشة وأسفلها عبر إطارات متباعدة."""
     usable = [f for f in frames if f is not None and getattr(f, "size", 0)]
@@ -263,8 +313,22 @@ def detect(frames: Sequence[np.ndarray]) -> CropBox:
     while bottom < height and spread[height - 1 - bottom] < BOTTOM_ROW_TOLERANCE:
         bottom += 1
 
-    top = min(top, int(height * MAX_TOP_RATIO))
-    bottom = min(bottom, int(height * MAX_BOTTOM_RATIO))
+    # الأعلى: السلسلة الثابتة قد تمتدّ في هامش الصفحة وعنوانها
+    # الباهت فتبتلعهما — التنقية توقفها عند حدّ الصفحة إن وُجد.
+    grays = [f.mean(axis=2) if f.ndim == 3 else f.astype(float)
+             for f in usable]
+    row_std = np.median(np.stack([g.std(axis=1) for g in grays]), axis=0)
+    if top <= height * MAX_TOP_RATIO:
+        top = _refine_top(profiles, row_std, top, height)
+
+    # ثابتٌ يتجاوز السقف محتوى تطبيق لا زينة: لا نقصّ عند السقف فيقطع
+    # وسط الترويسة؛ نترك الجهة كاملة. الأسفل استثناء: امتداد الثبات
+    # في هامش الصفحة فوق شريط المهام كان يُلغي قصّه كلّه، وحدّه
+    # الحادّ داخل السقف دليل كافٍ (انظر ``_bottom_band``).
+    if top > height * MAX_TOP_RATIO:
+        top = 0
+    if bottom > height * MAX_BOTTOM_RATIO:
+        bottom = _bottom_band(spread, profiles, height)
 
     # قصٌّ تافه لا يستحقّ تعقيد المسار — ولا يزيل شريطًا حقيقيًّا.
     if top < height * 0.02:
@@ -276,7 +340,8 @@ def detect(frames: Sequence[np.ndarray]) -> CropBox:
     # حدّه الحادّ دليلٌ بنيويّ لا يشتبه بصفحةٍ ساكنة.
     if static.mean() > MAX_STATIC_RATIO:
         top = 0
-        bottom = _taskbar_rows(spread, height)
+        bottom = _taskbar_rows(spread, height) or _bottom_band(
+            spread, profiles, height)
 
     # منصّة الاجتماع: تُقاس داخل ما تبقّى بعد قصّ الزينة.
     width = usable[0].shape[1]
@@ -347,11 +412,25 @@ def _ocr_lines(image: np.ndarray) -> list[tuple[int, int, str]]:
 
 
 def _browser_bottom(image: np.ndarray,
-                    lines: Optional[list] = None) -> int:
-    """الصفّ الذي تبدأ عنده الصفحة تحت شريط المتصفّح، أو 0."""
+                    lines: Optional[list] = None,
+                    enhance: bool = False) -> int:
+    """الصفّ الذي تبدأ عنده الصفحة تحت شريط المتصفّح، أو 0.
+
+    ``enhance``: قراءة ثانية بتباين موضعي معزّز (CLAHE) — رابط
+    باهت على شريط فاتح لا يقرؤه OCR كما هو (عيّنة اليوم 2: نصّ
+    أبيض على حبّة عنوان فاتحة، لم يُقرأ إلا بعد التعزيز).
+    """
     height = image.shape[0]
     search = image[:max(1, int(height * BROWSER_SEARCH_RATIO))]
     if lines is None:
+        if enhance:
+            import cv2
+
+            gray = (cv2.cvtColor(search, cv2.COLOR_BGR2GRAY)
+                    if search.ndim == 3 else search)
+            search = cv2.createCLAHE(
+                clipLimit=3.0, tileGridSize=(8, 8)).apply(
+                    gray.astype(np.uint8))
         lines = _ocr_lines(search)
     urls = [(t, b) for t, b, text in lines
             if _url_like(text) and t < height * BROWSER_MAX_RATIO]
@@ -383,20 +462,25 @@ def detect_browser_chrome(frames: Sequence[np.ndarray], samples: int = 3) -> int
     if not usable:
         return 0
     step = max(1, len(usable) // samples)
-    found = []
-    for frame in usable[::step][:samples]:
-        try:
-            value = _browser_bottom(frame)
-        except Exception as exc:                        # noqa: BLE001
-            logger.debug(f"تعذّر كشف شريط المتصفّح: {exc}")
-            value = 0
-        if value:
-            found.append(value)
+    chosen = usable[::step][:samples]
     # إطارٌ واحد من ثلاثة قد يقرأ رابطًا داخل الصفحة نفسها: نطلب أغلبية.
-    needed = 1 if len(usable[::step][:samples]) == 1 else 2
-    if len(found) < needed:
-        return 0
-    return int(max(found))
+    needed = 1 if len(chosen) == 1 else 2
+    # مرور عادي ثم — عند غياب الأغلبية فقط — مرور بتباين معزّز
+    # لرابط باهت، حتى لا ندفع كلفة OCR مضاعفة على كل تسجيل.
+    for enhance in (False, True):
+        found = []
+        for frame in chosen:
+            try:
+                value = (_browser_bottom(frame, enhance=True) if enhance
+                         else _browser_bottom(frame))
+            except Exception as exc:                    # noqa: BLE001
+                logger.debug(f"تعذّر كشف شريط المتصفّح: {exc}")
+                value = 0
+            if value:
+                found.append(value)
+        if len(found) >= needed:
+            return int(sorted(found)[len(found) // 2])
+    return 0
 
 
 def detect_from_video(video_path: Path, duration: float,

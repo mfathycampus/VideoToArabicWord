@@ -25,7 +25,7 @@ class FakeRewritePipeline(VideoToDocPipeline):
     """يستبدل استدعاء النموذج بخطة ثابتة تُحاكي نجاح الصياغة."""
 
     def _build_plan(self, transcript, keyframes, video_path, metadata, emit,
-                    images_dir=None):
+                    images_dir=None, cancel_token=None):
         if self.config.rewrite.enabled:
             from config.schemas import DocumentBlock, DocumentSection
             sections = [DocumentSection(
@@ -47,7 +47,7 @@ class FakeRewritePipeline(VideoToDocPipeline):
                 total_figures_out=len(keyframes))
             return plan
         return super()._build_plan(transcript, keyframes, video_path,
-                                   metadata, emit)
+                                   metadata, emit, images_dir=images_dir, cancel_token=cancel_token)
 
 
 def make(out: Path, rewrite: bool) -> FakeRewritePipeline:

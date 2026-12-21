@@ -66,13 +66,21 @@ def describe(block, number: Optional[int] = None) -> str:
     («لقطة الشكل 3 عند 00:12:40») موضعًا يمكن للقارئ الرجوع إليه، لا
     مجرّد توقيت معلّق.
     """
-    screen = _from_screen(getattr(block, "ocr_text", "") or "")
-    caption = _tidy(getattr(block, "caption", "") or "")
+    # البديل سطح تصدير كالتسمية: اسم/بريد/هاتف في OCR الخام لا يخرج فيه.
+    from document.privacy import scrub_value
+
+    screen = _from_screen(scrub_value(getattr(block, "ocr_text", "") or ""))
+    caption = _tidy(scrub_value(getattr(block, "caption", "") or ""))
     timestamp = getattr(block, "timestamp", None)
 
     if screen and caption:
         # الاثنان معًا حين يوجدان: الوصف يقول ما اللقطة، والنصّ يقول
-        # ما فيها. وأحدهما وحده يترك نصفَ المعنى.
+        # ما فيها. لكن تعليقًا هو نفسه نصّ الشاشة (مسار OCR المحلي)
+        # لا يُكرَّر مرتين على قارئ الشاشة.
+        caption_words = {w.lower() for w in re.findall(r"[\w\u0600-\u06FF]+", caption)}
+        screen_words = {w.lower() for w in re.findall(r"[\w\u0600-\u06FF]+", screen)}
+        if caption_words and len(caption_words & screen_words) / len(caption_words) >= 0.7:
+            return _clip(caption)
         return _clip(f"{caption} — النصّ الظاهر: {screen}")
     if screen:
         return _clip(f"لقطة شاشة، النصّ الظاهر فيها: {screen}")

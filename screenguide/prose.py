@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from screenguide.model import (
     CHECK,
@@ -38,12 +38,15 @@ def instruction(step: RecordedStep, language: str, *, app: Optional[str] = None)
         return (f"اضغط مفاتيح الاختصار {label}{where}." if ar
                 else f"Press {label}{where}.")
     if kind == TYPE:
+        if step.secret:
+            if unnamed:
+                return ("أدخل كلمة المرور في الحقل المحدد في الصورة." if ar
+                        else "Enter the password in the marked field.")
+            return (f"أدخل كلمة المرور في حقل {label}{where}." if ar
+                    else f"Enter the password in {label}{where}.")
         if unnamed:
             return (f"أدخل البيانات المطلوبة في {label}." if ar
                     else f"Type the required entry in {label}.")
-        if step.secret:
-            return (f"أدخل كلمة المرور في حقل {label}{where}." if ar
-                    else f"Enter the password in {label}{where}.")
         return (f"أدخل البيانات في حقل {label}{where}." if ar
                 else f"Enter a value in {label}{where}.")
     if kind == SUBMIT:
@@ -68,6 +71,9 @@ def instruction(step: RecordedStep, language: str, *, app: Optional[str] = None)
                     else f"Right-click {spot_en}.")
         if step.gesture == "drag":
             return f"اسحب من {spot_ar}." if ar else f"Drag from {spot_en}."
+        if step.gesture == "middle":
+            return (f"انقر بزر الفأرة الأوسط على {spot_ar}." if ar
+                    else f"Middle-click {spot_en}.")
         return f"اضغط على {spot_ar}." if ar else f"Click {spot_en}."
 
     if step.gesture == "double":
@@ -79,6 +85,20 @@ def instruction(step: RecordedStep, language: str, *, app: Optional[str] = None)
     if step.gesture == "drag":
         return (f"اسحب {label}{where} إلى موضعه الجديد." if ar
                 else f"Drag {label}{where} to its new place.")
+    if step.gesture == "middle":
+        return (f"انقر بزر الفأرة الأوسط على {label}{where}." if ar
+                else f"Middle-click {label}{where}.")
+    if step.role == "radio":
+        return f"اختر {label}{where}." if ar else f"Select {label}{where}."
+    if step.role == "combobox":
+        return (f"افتح قائمة {label}{where}." if ar
+                else f"Open the {label} list{where}.")
+    if step.role in ("textbox", "searchbox"):
+        return (f"اضغط على حقل {label}{where}." if ar
+                else f"Click the {label} field{where}.")
+    if step.role == "slider":
+        return (f"حرّك منزلق {label}{where}." if ar
+                else f"Move the {label} slider{where}.")
     if step.role == "tab":
         return f"افتح تبويب {label}{where}." if ar else f"Open the {label} tab{where}."
     if step.role in ("menuitem", "menu"):
@@ -87,26 +107,34 @@ def instruction(step: RecordedStep, language: str, *, app: Optional[str] = None)
     return f"اضغط على {label}{where}." if ar else f"Click {label}{where}."
 
 
-def outcome(step: RecordedStep, language: str) -> Optional[str]:
+def outcome(step: RecordedStep, language: str,
+            systems: Optional[Dict[str, str]] = None) -> Optional[str]:
     """ما يراه القارئ بعد الخطوة، مما رُصد."""
     if not (step.moved and step.arrived_at):
         return None
     ar = language == "ar"
-    where = q(step.arrived_at, language)
+    arrived = (systems or {}).get(step.arrived_at) or step.arrived_at
+    where = q(arrived, language)
     if step.arrived_kind == "dialog":
         return f"تظهر نافذة {where}." if ar else f"The {where} dialog opens."
     return (f"تنتقل إلى نافذة {where}." if ar
             else f"The {where} window comes to the front.")
 
 
-def instructions(recording: Recording) -> List[str]:
-    """جمل الرحلة كلّها بالترتيب — البرنامج مذكورٌ عند دخوله فقط."""
+def instructions(recording: Recording,
+                 systems: Optional[Dict[str, str]] = None) -> List[str]:
+    """جمل الرحلة كلّها بالترتيب — البرنامج مذكورٌ عند دخوله فقط.
+
+    اسم النظام المعدّل يحلّ محلّ اسم البرنامج في موضع ذكره فقط، لا في
+    اسم عنصر يحمل الاسم نفسه.
+    """
     out: List[str] = []
     previous_app: Optional[str] = None
     for step in recording.steps:
         app = step.app if step.app and step.app != previous_app else None
         previous_app = step.app or previous_app
-        out.append(instruction(step, recording.language, app=app))
+        shown = (systems or {}).get(app) if app else None
+        out.append(instruction(step, recording.language, app=shown or app))
     return out
 
 
@@ -138,11 +166,14 @@ def description(recording: Recording, count: Optional[int] = None) -> str:
     if recording.language == "ar":
         return (f"سُجِّل هذا الإجراء من تنفيذ فعلي على الجهاز ويتكوّن من {steps_ar(n)}. "
                 "الرقم الظاهر على كل صورة يطابق رقم الخطوة.")
-    return (f"Recorded from a real run on the computer: {n} steps. "
+    noun = "step" if n == 1 else "steps"
+    return (f"Recorded from a real run on the computer: {n} {noun}. "
             "The number on each picture is the number of its step.")
 
 
 def steps_ar(n: int) -> str:
+    if n == 0:
+        return "لا خطوات"
     if n == 1:
         return "خطوة واحدة"
     if n == 2:

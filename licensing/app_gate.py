@@ -166,13 +166,15 @@ def feature_allowed(feature: str) -> bool:
 
 def screen_guide_status() -> tuple[bool, bool]:
     """(مسموح الآن، هل هذه تجربة) — التعليمية فقط؛ المجانية مقفلة تمامًا."""
+    if licensing_enabled():
+        verdict = check()
+        if verdict.status not in (Status.ACTIVE, Status.NEEDS_RECHECK) \
+                and current_lease() is not None:
+            # عقد منتهٍ/محظور لا يفتح «سجّلني»؛ وبلا عقد أصلًا يبقى
+            # سلوك نسخة التطوير/القديمة كما كان.
+            return False, False
     ent = _resolved()
-    if ent["screen_guide"]:
-        return True, False
-    if ent["screen_guide_trial_uses"] > int(
-            store().read().get("screen_guide_trial_used") or 0):
-        return True, True
-    return False, False
+    return bool(ent["screen_guide"]), False
 
 
 def consume_screen_guide_trial() -> None:

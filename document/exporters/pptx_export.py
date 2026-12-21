@@ -27,7 +27,7 @@ from typing import List, Optional, Tuple
 
 from config.schemas import DocumentSection
 from document.alt_text import describe
-from document.exporters import ExportContext, register
+from document.exporters import ExportContext, register, sanitized_context
 from document.exporters import _design as D
 from utils.logger import logger
 from utils.timestamps import seconds_to_display
@@ -531,6 +531,15 @@ def export(ctx: ExportContext) -> Optional[Path]:
         logger.info(INSTALL_HINT)
         return None
 
+    from document.privacy import (
+        atomic_write_with,
+        check_cancel,
+        safe_image_path,
+        stripped_image_bytes,
+    )
+
+    check_cancel(ctx.cancel_token)
+    ctx = sanitized_context(ctx)
     plan = ctx.plan
     if not plan.sections:
         logger.warning("خطة بلا أقسام — تُخطّى الشرائح.")
@@ -544,74 +553,113 @@ def export(ctx: ExportContext) -> Optional[Path]:
     presentation.slide_height = Inches(SLIDE_H)
     deck = _Deck(presentation, font, title)
 
-    # الصور الصالحة لكل قسم — تُحسب مرّة: الغلاف والأعداد يحتاجانها
-    def figures_of(section):
-        found = []
-        for block in section.blocks:
-            if block.kind != "figure" or not block.image_filename:
-                continue
-            path = ctx.images_dir / block.image_filename
-            if path.is_file():
-                found.append((block, path))
-        return found
+    import tempfile
 
-    per_section = [figures_of(s) for s in plan.sections]
-    total_figures = sum(len(f) for f in per_section)
-    first_image = next((f[0][1] for f in per_section if f), None)
+    with tempfile.TemporaryDirectory(prefix="vtad_pptx_") as workspace:
+        staging = Path(workspace)
+        stripped: dict = {}
 
-    facts = [f"المدة {seconds_to_display(ctx.metadata.duration_seconds)}",
-             D.ar_count(len(plan.sections), "section")]
-    if total_figures:
-        facts.append(D.ar_count(total_figures, "figure"))
-    from document.branding import resolve_logo
+        def staged(source: Path) -> Optional[Path]:
+            """نسخة مجرّدة EXIF مؤقتة — الأصل لا يدخل الحزمة حرفيًّا."""
+            if source not in stripped:
+                data = stripped_image_bytes(source)
+                if data is None:
+                    stripped[source] = None
+                else:
+                    suffix = ".png" if data.startswith(b"\x89PNG") else ".jpg"
+                    target = staging / f"img{len(stripped) + 1:03d}{suffix}"
+                    target.write_bytes(data)
+                    stripped[source] = target
+            return stripped[source]
 
-    logo = resolve_logo(ctx.document_config) if ctx.document_config is not None else None
-    deck.cover(title, plan.subtitle, facts, first_image, logo=logo)
+        def figures_of(section):
+            found = []
+            for block in section.blocks:
+                if block.kind != "figure" or not block.image_filename:
+                    continue
+                source = safe_image_path(ctx.images_dir, block.image_filename)
+                if source is not None:
+                    image = staged(source)
+                    if image is not None:
+                        found.append((block, image))
+            return found
 
-    section_titles = [s.title or "قسم" for s in plan.sections]
-    if len(section_titles) >= 3:
-        pages = agenda_pages(section_titles)
-        for part, page in enumerate(pages, start=1):
-            deck.agenda(page, part, len(pages))
+        per_section = [figures_of(s) for s in plan.sections]
+        total_figures = sum(len(f) for f in per_section)
+        first_image = next((f[0][1] for f in per_section if f), None)
 
-    points = [p for p in (plan.key_points or []) if (p or "").strip()][:MAX_BULLETS]
-    if plan.abstract or points:
-        deck.summary((plan.abstract or "").strip() if points else "",
-                     points or [_fit(plan.abstract, 220)])
+        facts = [f"المدة {seconds_to_display(ctx.metadata.duration_seconds)}",
+                 D.ar_count(len(plan.sections), "section")]
+        if total_figures:
+            facts.append(D.ar_count(total_figures, "figure"))
+        from document.branding import resolve_logo
 
-    total = len(plan.sections)
-    for number, (section, figures) in enumerate(zip(plan.sections, per_section),
-                                                 start=1):
-        deck.section(
-            number, total, section.title or "قسم",
-            section.summary or "", section_bullets(section),
-            _speaker_notes(section))
-        for index, (block, image_path) in enumerate(figures, start=1):
-            try:
-                deck.figure(image_path, section.title or "قسم", block.caption,
-                            block.timestamp, index, len(figures),
-                            alt=describe(block, block.image_id))
-            except Exception as exc:
-                # صورة واحدة تالفة لا تُسقط العرض كلّه
-                logger.warning(
-                    f"تعذّرت إضافة الشريحة {block.image_filename}: {exc}")
+        logo = resolve_logo(ctx.document_config) \
+            if ctx.document_config is not None else None
+        if logo is not None and Path(logo).is_file() \
+                and not Path(logo).is_symlink():
+            logo = staged(Path(logo))
+        else:
+            logo = None
+        deck.cover(title, plan.subtitle, facts, first_image, logo=logo)
 
-    deck.closing(title, [D.ar_count(total, "section")]
-                 + ([D.ar_count(total_figures, "figure")] if total_figures else []))
+        section_titles = [s.title or "قسم" for s in plan.sections]
+        if len(section_titles) >= 3:
+            pages = agenda_pages(section_titles)
+            for part, page in enumerate(pages, start=1):
+                check_cancel(ctx.cancel_token)
+                deck.agenda(page, part, len(pages))
 
-    props = presentation.core_properties
-    props.title = title
-    props.subject = plan.subtitle or ""
-    props.language = "ar-SA"
+        points = [p for p in (plan.key_points or [])
+                  if (p or "").strip()][:MAX_BULLETS]
+        if plan.abstract or points:
+            deck.summary((plan.abstract or "").strip() if points else "",
+                         points or [_fit(plan.abstract, 220)])
 
-    path = ctx.sibling(".pptx")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    presentation.save(str(path))
-    return path
+        total = len(plan.sections)
+        for number, (section, figures) in enumerate(
+                zip(plan.sections, per_section), start=1):
+            check_cancel(ctx.cancel_token)
+            deck.section(
+                number, total, section.title or "قسم",
+                section.summary or "", section_bullets(section),
+                _speaker_notes(section))
+            for index, (block, image_path) in enumerate(figures, start=1):
+                check_cancel(ctx.cancel_token)
+                try:
+                    deck.figure(image_path, section.title or "قسم",
+                                block.caption, block.timestamp, index,
+                                len(figures),
+                                alt=describe(block, block.image_id))
+                except Exception as exc:
+                    if type(exc).__name__ == "PipelineCancelledError":
+                        raise
+                    logger.warning(
+                        f"تعذّرت إضافة الشريحة {block.image_filename}: {exc}")
+
+        deck.closing(title, [D.ar_count(total, "section")]
+                     + ([D.ar_count(total_figures, "figure")]
+                        if total_figures else []))
+
+        props = presentation.core_properties
+        props.title = title
+        props.subject = plan.subtitle or ""
+        props.language = "ar-SA"
+        # قالب python-pptx يحمل lastModifiedBy غريبًا — يُستبدل لا يُورَّث.
+        props.author = "معين"
+        props.last_modified_by = "معين"
+        props.comments = ""
+        props.keywords = ""
+        props.category = ""
+
+        path = ctx.sibling(".pptx")
+        check_cancel(ctx.cancel_token)
+        atomic_write_with(path, lambda tmp: presentation.save(str(tmp)))
+        return path
 
 
 def _unavailable_reason() -> str:
-    """"" إن كانت python-pptx مثبّتة — بلا استيرادها (بطيء عند الإقلاع)."""
+    """``""`` إن كانت python-pptx مثبّتة — بلا استيرادها (بطيء عند الإقلاع)."""
     import importlib.util
 
     return "" if importlib.util.find_spec("pptx") is not None else INSTALL_HINT

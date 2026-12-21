@@ -95,7 +95,8 @@ def test_pipeline_tells_the_user_why_a_format_is_missing(monkeypatch, tmp_path):
     from config.settings import AppConfig
     from core.pipeline_outputs import OutputsMixin
 
-    def fake_write(ctx, formats, failures=None, unavailable=None):
+    def fake_write(ctx, formats, failures=None, unavailable=None,
+                   failure_reasons=None, **_kw):
         unavailable["pptx"] = pptx_export.INSTALL_HINT
         return []
 

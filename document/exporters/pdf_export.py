@@ -32,6 +32,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 from typing import List, Optional
 
@@ -205,8 +206,9 @@ def convert_with_word(docx_path: Path, target: Path) -> Optional[Path]:
         return None
     with tempfile.TemporaryDirectory(prefix="vtad_word_") as scratch:
         pid_file = Path(scratch) / "word.pid"
+        staged = Path(scratch) / Path(target).name
         env = dict(os.environ, VTAD_DOCX=str(Path(docx_path).resolve()),
-                   VTAD_PDF=str(Path(target).resolve()),
+                   VTAD_PDF=str(staged.resolve()),
                    VTAD_PIDFILE=str(pid_file))
         try:
             result = _run(
@@ -220,12 +222,71 @@ def convert_with_word(docx_path: Path, target: Path) -> Optional[Path]:
         except Exception as exc:                        # noqa: BLE001
             logger.debug(f"تعذّر تشغيل Word للتحويل: {exc}")
             return None
-    if Path(target).is_file() and Path(target).stat().st_size > 0:
-        return Path(target)
+        if staged.is_file() and staged.stat().st_size > 0:
+            from document.privacy import atomic_write_bytes
+
+            atomic_write_bytes(Path(target), staged.read_bytes())
+            return Path(target)
     detail = (result.stderr or "").strip().splitlines()
     logger.debug("لم يُنتج Word ملف PDF"
                  + (f" — {detail[0][:200]}" if detail else "."))
     return None
+
+
+def _is_valid_docx(path: Path) -> bool:
+    """حزمة OOXML سليمة فعلًا: ZIP بلا تلف CRC وفيه مستند Word.
+
+    ‏LibreOffice يشمّ المحتوى لا الامتداد: ملفّ نصّي باسم ``.docx``
+    يفتحه كمستند نصّي ويصدّره PDF قمامةً يحلّ محلّ PDF صالح سابق —
+    الاستبدال الذرّي يحمي من نصف ملف، لا من ناتج فاسد. التحقق قبل
+    التحويل هو البوّابة.
+    """
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = set(archive.namelist())
+            if not {"[Content_Types].xml", "word/document.xml"} <= names:
+                return False
+            return archive.testzip() is None
+    except Exception:                                   # noqa: BLE001
+        return False
+
+
+def _is_valid_pdf(path: Path) -> bool:
+    """ترويسة ``%PDF-`` وخاتمة ``%%EOF`` — لا يكفي وجود ملف غير فارغ."""
+    try:
+        size = Path(path).stat().st_size
+        if size < 8:
+            return False
+        with open(path, "rb") as handle:
+            if handle.read(5) != b"%PDF-":
+                return False
+            handle.seek(max(0, size - 1024))
+            return b"%%EOF" in handle.read()
+    except OSError:
+        return False
+
+
+def _replace_with_valid_pdf(produced: Path, target: Path) -> Optional[Path]:
+    """يستبدل الهدف بالناتج ذرّيًا **بعد** التحقق من سلامته.
+
+    ناتج فاسد أو ناقص يترك PDF السابق كما هو ويعيد ``None``.
+    """
+    if not _is_valid_pdf(produced):
+        logger.warning(
+            "ناتج تحويل PDF غير سليم (لا ترويسة/خاتمة PDF) — "
+            "لم يُستبدل أي ملف سابق.")
+        return None
+    # نسخٌ إلى جوار الهدف ثم ``os.replace``: الناتج قد يقع على قرصٍ
+    # آخر (فلا يصحّ replace مباشرةً)، والاستبدال الأخير ذرّي — مجلد
+    # المهمة قد يحمل PDF من تشغيل سابق، وانقطاعٌ في المنتصف لا يجوز
+    # أن يترك نصف ملف مكانه.
+    partial = target.with_name(target.name + ".part")
+    try:
+        shutil.copyfile(produced, partial)
+        os.replace(partial, target)
+    finally:
+        partial.unlink(missing_ok=True)
+    return target
 
 
 def convert(docx_path: Path, output_dir: Path,
@@ -233,23 +294,40 @@ def convert(docx_path: Path, output_dir: Path,
     """يحوّل ملفًّا واحدًا ويعيد مسار الـ PDF، أو ``None`` عند التعذّر.
 
     الترتيب: LibreOffice إن وُجد، وإلا Microsoft Word (ويندوز).
+    مدخل تالف أو ناتج فاسد لا يمسّ PDF سابقًا صالحًا أبدًا.
     """
-    soffice = soffice or find_soffice()
-    if soffice is None:
-        output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        produced = convert_with_word(
-            Path(docx_path), output_dir / f"{Path(docx_path).stem}.pdf")
-        if produced is not None:
-            logger.info("‏PDF عبر Microsoft Word.")
-            return produced
-        logger.info(INSTALL_HINT)
-        return None
-
     docx_path = Path(docx_path)
     output_dir = Path(output_dir)
+    if not _is_valid_docx(docx_path):
+        logger.warning(
+            f"تعذّر تحويل PDF: {docx_path.name} ليس مستند Word سليمًا "
+            "(حزمة DOCX تالفة أو ملف آخر بامتداد .docx) — "
+            "لم يُستبدل أي ملف سابق.")
+        return None
     output_dir.mkdir(parents=True, exist_ok=True)
     target = output_dir / f"{docx_path.stem}.pdf"
+
+    soffice = soffice or find_soffice()
+    if soffice is None:
+        # Word يكتب إلى ملف مؤقّت لا إلى الهدف مباشرة: فشله أو ناتجه
+        # الفاسد لا يجوز أن يطمس PDF سابقًا، ووجود الهدف السابق وحده
+        # كان يُقرأ نجاحًا.
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(output_dir), prefix=".vtad_word_", suffix=".pdf")
+        os.close(fd)
+        tmp_target = Path(tmp_name)
+        tmp_target.unlink(missing_ok=True)
+        try:
+            produced = convert_with_word(docx_path, tmp_target)
+            if produced is None:
+                logger.info(INSTALL_HINT)
+                return None
+            replaced = _replace_with_valid_pdf(tmp_target, target)
+            if replaced is not None:
+                logger.info("‏PDF عبر Microsoft Word.")
+            return replaced
+        finally:
+            tmp_target.unlink(missing_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="vtad_soffice_") as workspace:
         work = Path(workspace)
@@ -279,17 +357,7 @@ def convert(docx_path: Path, output_dir: Path,
 
         produced = staging / f"{docx_path.stem}.pdf"
         if produced.is_file() and produced.stat().st_size > 0:
-            # نسخٌ إلى جوار الهدف ثم ``os.replace``: المجلد المؤقّت قد يقع
-            # على قرصٍ آخر (فلا يصحّ replace مباشرةً)، والاستبدال الأخير
-            # ذرّي — مجلد المهمة قد يحمل PDF من تشغيل سابق، وانقطاعٌ في
-            # المنتصف لا يجوز أن يترك نصف ملف مكانه.
-            partial = target.with_name(target.name + ".part")
-            try:
-                shutil.copyfile(produced, partial)
-                os.replace(partial, target)
-            finally:
-                partial.unlink(missing_ok=True)
-            return target
+            return _replace_with_valid_pdf(produced, target)
 
         # ‏soffice يعيد رمز خروج صفر حتى حين يفشل التحويل. وجود الملف هو
         # المحك الوحيد الموثوق؛ رمز الخروج وحده كان سيُبلّغ نجاحًا كاذبًا.
@@ -300,6 +368,9 @@ def convert(docx_path: Path, output_dir: Path,
 
 
 def export(ctx: ExportContext) -> Optional[Path]:
+    from document.privacy import check_cancel
+
+    check_cancel(ctx.cancel_token)
     docx = ctx.docx_path
     if docx is None or not Path(docx).is_file():
         logger.info("لا مستند Word لتحويله — تُخطّى صيغة PDF.")
@@ -344,6 +415,16 @@ def generate_pdf_only(plan, metadata, images_dir: Path, target_docx: Path,
         from document.word_generator import DocumentGenerator
 
         generator = DocumentGenerator(document_config)
+    from document.privacy import gate_plan_figures, scrub_metadata, scrub_plan
+
+    anonymize = bool(getattr(document_config, "anonymize_names", True))
+    withhold = bool(getattr(document_config,
+                            "withhold_sensitive_screens", True))
+    plan = scrub_plan(plan, anonymize=anonymize)
+    plan, _dropped = gate_plan_figures(
+        plan, Path(images_dir).parent, Path(images_dir),
+        anonymize=anonymize, withhold=withhold, manifest_required=False)
+    metadata = scrub_metadata(metadata, anonymize=anonymize)
     target_pdf.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="vtad_pdf_only_") as scratch:
         temp_docx = Path(scratch) / target_docx.name

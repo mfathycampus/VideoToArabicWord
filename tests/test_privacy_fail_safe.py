@@ -19,13 +19,13 @@ def _need_corpus():
 def test_ocr_failure_is_distinguishable_from_empty_text(tmp_path, monkeypatch):
     import video.ocr as ocr
 
-    monkeypatch.setattr(ocr, "_ocr_tsv", lambda path, timeout: None)
+    monkeypatch.setattr(ocr, "_ocr_tsv", lambda path, timeout, **_kw: None)
     result = ocr.extract_text_and_words(tmp_path / "x.jpg")
     assert result.failed and tuple(result) == ("", [])
     text = ocr.extract_text(tmp_path / "x.jpg")
     assert text == "" and text.failed
 
-    monkeypatch.setattr(ocr, "_ocr_tsv", lambda path, timeout: ("", 1.0))
+    monkeypatch.setattr(ocr, "_ocr_tsv", lambda path, timeout, **_kw: ("", 1.0))
     assert not ocr.extract_text_and_words(tmp_path / "x.jpg").failed
     assert not ocr.extract_text(tmp_path / "x.jpg").failed
 

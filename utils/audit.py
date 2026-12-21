@@ -85,20 +85,28 @@ class AuditRecord:
     #: رُصد: 99 دقيقة لتسجيل 49 دقيقة، منها 75 للتفريغ وحده، ولم يكن
     #: ذلك ظاهرًا إلا لمن قرأ app.log.
     stage_seconds: Dict[str, float] = field(default_factory=dict)
+    #: ما خرج فعلًا: عدد الطلبات وفئات ما حُذف قبل الإرسال وبصمة
+    #: المحتوى المنقّى — تدقيق بلا محتوى.
+    egress_requests: int = 0
+    egress_categories: Dict[str, int] = field(default_factory=dict)
+    egress_content_sha256: str = ""
 
     def as_line(self) -> Dict:
+        from video.sensitive import scrub_sensitive_text
+
         return {
             "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "app_version": APP_VERSION,
             "build": build_id(),
-            "user": _current_user(),
-            "host": _hostname(),
+            # هوية الجهاز بصمة لا اسمًا صريحًا في سجلّ يُشارك للامتثال.
+            "user": _identity_hash(_current_user()),
+            "host": _identity_hash(_hostname()),
             "os": f"{platform.system()} {platform.release()}",
-            "source_name": self.source_name,
+            "source_name": scrub_sensitive_text(self.source_name),
             "source_bytes": self.source_bytes,
             "duration_seconds": round(self.duration_seconds, 2),
-            "job_dir": self.job_dir,
-            "outputs": self.outputs,
+            "job_dir": scrub_sensitive_text(self.job_dir),
+            "outputs": [scrub_sensitive_text(o) for o in self.outputs],
             "engine": self.engine,
             "model": self.model,
             "text_left_device": self.text_left_device,
@@ -107,11 +115,21 @@ class AuditRecord:
             "attempted_no_egress": self.attempted_no_egress,
             "images_left_device": self.images_left_device,
             "egress_status": self.egress_status,
+            "egress_requests": self.egress_requests,
+            "egress_categories": self.egress_categories,
+            "egress_content_sha256": self.egress_content_sha256,
             "status": self.status,
-            "error": self.error[:300],
+            "error": scrub_sensitive_text(self.error[:300]),
             "elapsed_seconds": round(self.elapsed_seconds, 1),
             "stage_seconds": self.stage_seconds,
         }
+
+
+def _identity_hash(value: str) -> str:
+    import hashlib
+
+    return "sha256:" + hashlib.sha256(
+        str(value).encode("utf-8")).hexdigest()[:12]
 
 
 def _current_user() -> str:
@@ -275,6 +293,10 @@ def record_job(config, source: Path, job_dir: Optional[Path] = None,
             record.attempted_no_egress = bool(
                 egress["attempts"]) and not egress["sent"]
             record.images_left_device = int(egress.get("images", 0))
+            record.egress_requests = int(egress.get("requests", 0))
+            record.egress_categories = dict(egress.get("categories", {}))
+            record.egress_content_sha256 = str(
+                egress.get("content_sha256", ""))
             record.egress_status = (
                 "sent" if record.text_left_device or record.images_left_device
                 else "not_sent")

@@ -134,9 +134,11 @@ def _broken(path: Path, exc: Exception) -> Policy:
     logger.error(f"تعذّرت قراءة سياسة الجهاز {path}: {exc} — مُنعت المزوّدات "
                  "السحابية احتياطًا حتى يُصلَح الملفّ.")
     policy = Policy(source=str(path), notice=BROKEN_NOTICE,
-                    allow_cloud_ai=False, allow_cloud_images=False)
+                    allow_cloud_ai=False, allow_cloud_images=False,
+                    allow_screen_guide=False)
     policy.locked = {"allow_cloud_ai": BROKEN_NOTICE,
-                     "allow_cloud_images": BROKEN_NOTICE}
+                     "allow_cloud_images": BROKEN_NOTICE,
+                     "allow_screen_guide": BROKEN_NOTICE}
     return policy
 
 

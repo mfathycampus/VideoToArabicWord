@@ -235,9 +235,18 @@ def save_screen_candidates(job_dir: Path, terms: Sequence[Tuple[str, int]]) -> N
 
     if not terms:
         return
+    # مرشّحات خام قد تحمل أسماء/بريدًا من الشاشة — لا تُحفظ كما هي.
+    from video.redact import scrub_person_terms
+
+    cleaned = []
+    for phrase, count in terms:
+        kept = scrub_person_terms(str(phrase))
+        if kept:
+            cleaned.append([kept, int(count)])
+    if not cleaned:
+        return
     atomic_write_text(Path(job_dir) / CANDIDATES_FILE, json.dumps(
-        {"screen": [[phrase, int(count)] for phrase, count in terms]},
-        ensure_ascii=False, indent=2))
+        {"screen": cleaned}, ensure_ascii=False, indent=2))
 
 
 def correction_terms(before: str, after: str) -> List[str]:

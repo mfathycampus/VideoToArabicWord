@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 from dataclasses import dataclass, field
@@ -41,17 +42,28 @@ GUIDE_SCHEMA = "1.0"
 GUIDE_FORMATS = ("html", "pdf")
 
 Log = Callable[[str], None]
+logger = logging.getLogger(__name__)
+_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 
 
 def guides_root(output_dir: Path) -> Path:
     return Path(output_dir) / GUIDES_FOLDER
 
 
+_RESERVED = {"CON", "PRN", "AUX", "NUL",
+             *(f"COM{i}" for i in range(1, 10)),
+             *(f"LPT{i}" for i in range(1, 10))}
+
+
 def safe_name(text: str, fallback: str = "دليل") -> str:
     """اسمٌ صالح لمجلد أو ملف على ويندوز، بالعربية كما هو."""
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", text or "").strip().strip(".")
-    name = re.sub(r"\s+", " ", name)[:80].strip()
-    return name or fallback
+    name = re.sub(r"\s+", " ", name)[:80].strip().rstrip(".")
+    name = name or fallback
+    if name.split(".")[0].upper() in _RESERVED:
+        stem, dot, ext = name.partition(".")
+        name = f"{stem} ـ دليل{dot}{ext}"
+    return name
 
 
 def list_guides(output_dir: Path) -> List[str]:
@@ -125,23 +137,98 @@ class Guide:
     # ------------------------------------------------------------ تحميل/حفظ
     @classmethod
     def open(cls, output_dir: Path, title: str, language: str = "ar") -> "Guide":
-        folder = guides_root(output_dir) / safe_name(title)
-        guide = cls(folder=folder, title=title.strip() or folder.name, language=language)
+        root = guides_root(output_dir)
+        wanted = (title or "").strip()
+        folder = None
+        if root.is_dir():
+            for child in sorted(root.iterdir()):
+                state = child / "guide.json"
+                if child.is_dir() and state.is_file():
+                    try:
+                        raw = json.loads(state.read_text(encoding="utf-8"))
+                    except Exception:
+                        if child.name == safe_name(title):
+                            raise ValueError(
+                                f"ملف الدليل تالف: {state} — لم يُمسّ شيء؛ "
+                                "أصلحه أو انقله ثم أعد المحاولة.") from None
+                        continue
+                    if isinstance(raw, dict) and str(raw.get("title") or "").strip() == wanted:
+                        folder = child
+                        break
+        if folder is None:
+            base = safe_name(title)
+            folder = root / base
+            suffix = 2
+            while (folder / "guide.json").is_file():
+                folder = root / f"{base} ({suffix})"
+                suffix += 1
+        guide = cls(folder=folder, title=wanted or folder.name, language=language)
         path = folder / "guide.json"
         if path.is_file():
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            guide.title = raw.get("title") or guide.title
-            guide.language = raw.get("language") or language
-            guide.order = list(raw.get("journeys") or [])
-            guide.edits = {
-                jid: {k: StepEdit(**v) for k, v in (steps or {}).items()}
-                for jid, steps in (raw.get("edits") or {}).items()}
-            guide.poster_titles = dict(raw.get("poster_titles") or {})
-            guide.systems = dict(raw.get("systems") or {})
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except Exception as error:
+                raise ValueError(
+                    f"ملف الدليل تالف: {path} — لم يُمسّ شيء؛ أصلحه أو انقله "
+                    "ثم أعد المحاولة.") from error
+            if not isinstance(raw, dict):
+                raise ValueError(f"ملف الدليل تالف: {path}")
+            guide.title = str(raw.get("title") or guide.title)
+            guide.language = "en" if str(raw.get("language") or "").startswith("en") else "ar"
+            order = raw.get("journeys")
+            seen = set()
+            guide.order = []
+            for item in order if isinstance(order, list) else []:
+                jid = str(item)
+                if _ID.fullmatch(jid) and jid not in seen:
+                    seen.add(jid)
+                    guide.order.append(jid)
+            guide.edits = {}
+            edits = raw.get("edits")
+            if isinstance(edits, dict):
+                for jid, steps in edits.items():
+                    if not _ID.fullmatch(str(jid)) or not isinstance(steps, dict):
+                        continue
+                    clean = {}
+                    for key, value in steps.items():
+                        if re.fullmatch(r"\d+", str(key)) and isinstance(value, dict):
+                            clean[str(key)] = StepEdit(
+                                text=str(value.get("text") or "")[:500],
+                                no_picture=bool(value.get("no_picture")),
+                                deleted=bool(value.get("deleted")))
+                    guide.edits[str(jid)] = clean
+            posters = raw.get("poster_titles")
+            guide.poster_titles = (
+                {str(k): str(v)[:300] for k, v in posters.items()
+                 if _ID.fullmatch(str(k)) and isinstance(v, str)}
+                if isinstance(posters, dict) else {})
+            systems = raw.get("systems")
+            guide.systems = (
+                {str(k)[:200]: str(v)[:200] for k, v in systems.items()
+                 if isinstance(v, str) and v.strip()}
+                if isinstance(systems, dict) else {})
+        else:
+            guide.save()
         return guide
 
     def save(self) -> Path:
         self.folder.mkdir(parents=True, exist_ok=True)
+        # حذف خطوة/صورتها من المراجعة يحذف الأصل، لا يخفيه فقط.
+        for jid, edits in list(self.edits.items()):
+            if not _ID.fullmatch(str(jid)):
+                continue
+            folder = self.new_journey_folder(jid)
+            try:
+                recording = Recording.load(folder)
+            except Exception:
+                continue
+            for step in recording.steps:
+                edit = edits.get(str(step.index))
+                if edit and (edit.deleted or edit.no_picture) and step.shot:
+                    base = folder.resolve()
+                    shot = (base / step.shot).resolve()
+                    if shot.is_relative_to(base):
+                        shot.unlink(missing_ok=True)
         data = {
             "schema_version": GUIDE_SCHEMA,
             "title": self.title,
@@ -166,15 +253,20 @@ class Guide:
     def journeys(self) -> List[Journey]:
         out: List[Journey] = []
         for jid in self.order:
+            if not _ID.fullmatch(str(jid)):
+                continue
             folder = self.new_journey_folder(jid)
             try:
                 out.append(Journey(Recording.load(folder), folder))
             except Exception:
+                logger.exception("screen guide: unreadable journey %s", folder)
                 continue
         return out
 
     def add(self, recording: Recording) -> Optional[str]:
         """يضيف رحلةً مسجَّلة؛ ويعيد عنوان رحلةٍ استُبدلت إن كان لها الاسم نفسه."""
+        if not _ID.fullmatch(str(recording.id)):
+            raise ValueError("معرف رحلة غير آمن")
         replaced = None
         key = _key(recording.title)
         for journey in self.journeys():
@@ -191,7 +283,12 @@ class Guide:
             self.order.remove(journey_id)
         self.edits.pop(journey_id, None)
         self.poster_titles.pop(journey_id, None)
-        shutil.rmtree(self.new_journey_folder(journey_id), ignore_errors=True)
+        if _ID.fullmatch(str(journey_id)):
+            folder = self.new_journey_folder(journey_id)
+            if folder.is_symlink():
+                folder.unlink()
+            else:
+                shutil.rmtree(folder, ignore_errors=True)
         self.save()
 
     def edit(self, journey_id: str, index: int) -> StepEdit:
@@ -206,25 +303,23 @@ class Guide:
     def steps(self, journey: Journey) -> List[GuideStep]:
         """خطوات الرحلة كما تُطبع: التعديلات مطبَّقة والمحذوف خارجها، مُعاد ترقيمها."""
         recording = journey.recording
-        generated = prose.instructions(recording)
+        generated = prose.instructions(recording, systems=self.systems)
         edits = self.edits.get(journey.id, {})
         out: List[GuideStep] = []
         for step, text in zip(recording.steps, generated):
             edit = edits.get(str(step.index)) or StepEdit()
             if edit.deleted:
                 continue
-            # الاسم المطبوع للبرنامج يحلّ محلّ المرصود في الجملة المولَّدة.
-            if step.app and self.system_name(step.app) != step.app:
-                text = text.replace(prose.q(step.app, recording.language),
-                                    prose.q(self.system_name(step.app), recording.language))
             picture = None
             if step.shot and not edit.no_picture:
-                candidate = journey.folder / step.shot
-                picture = candidate if candidate.is_file() else None
+                base = journey.folder.resolve()
+                candidate = (base / step.shot).resolve()
+                if candidate.is_relative_to(base) and candidate.is_file():
+                    picture = candidate
             out.append(GuideStep(
                 number=len(out) + 1, original_index=step.index,
                 text=edit.text.strip() or text, generated=text,
-                result=prose.outcome(step, recording.language), picture=picture,
+                result=prose.outcome(step, recording.language, systems=self.systems), picture=picture,
                 box=step.box, group=self.system_name(step.app),
                 edited=bool(edit.text.strip())))
         return out
@@ -248,7 +343,7 @@ class GuideOutputs:
         return [p for p in [self.docx, *self.others, *self.infographics] if p]
 
 
-def build_plan(guide: Guide, images_dir: Path):
+def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None):
     """الدليل ← ``DocumentPlan``: إجراءٌ لكل رحلة، وخطواتٌ مرقّمة بصورها.
 
     تعيد ``(plan, عدد الخطوات)``. تكتب صور الخطوات المعلَّمة في ``images_dir``.
@@ -270,7 +365,10 @@ def build_plan(guide: Guide, images_dir: Path):
             continue
         recording = journey.recording
         blocks: List[DocumentBlock] = []
-        start = prose.start_line(recording)
+        remaining = {s.original_index for s in steps}
+        first_kept = bool(recording.steps) and recording.steps[0].index in remaining
+        last_kept = bool(recording.steps) and recording.steps[-1].index in remaining
+        start = prose.start_line(recording) if first_kept else None
         if start:
             if recording.steps and recording.steps[0].app:
                 app = recording.steps[0].app
@@ -282,21 +380,41 @@ def build_plan(guide: Guide, images_dir: Path):
             blocks.append(DocumentBlock(kind="step", text=text))
             if step.picture is None:
                 continue
-            image_id += 1
             name = f"j{number:02d}-s{step.number:03d}.png"
-            annotate(step.picture, step.box, step.number, images_dir / name)
+            try:
+                annotate(step.picture, step.box, step.number, images_dir / name)
+            except Exception:
+                logger.exception("screen guide: corrupt shot %s", step.picture)
+                if log:
+                    log(f"تحذير: صورة الخطوة {step.number} تالفة — كُتبت بلا صورة.")
+                continue
+            image_id += 1
             # التعليق رقم الخطوة وحده: نصّها فوق الصورة مباشرةً، وتكراره تحتها
             # ضجيج. ويبقى فهرس الأشكال والنصّ البديل مفهومين.
-            caption = f"الخطوة {step.number}" if ar else f"Step {step.number}"
+            caption = (f"الخطوة {step.number}: {step.text[:120]}" if ar
+                       else f"Step {step.number}: {step.text[:120]}")
             blocks.append(DocumentBlock(kind="figure", image_id=image_id,
                                         image_filename=name, caption=caption))
         total_steps += len(steps)
-        results = prose.result_lines(recording)
-        final = journey.folder / recording.final_shot if recording.final_shot else None
-        if final is not None and final.is_file():
-            image_id += 1
+        results = prose.result_lines(recording) if last_kept else []
+        final = None
+        if last_kept and recording.final_shot:
+            base = journey.folder.resolve()
+            candidate = (base / recording.final_shot).resolve()
+            if candidate.is_relative_to(base) and candidate.is_file():
+                final = candidate
+        if final is not None:
             name = f"j{number:02d}-result.png"
-            annotate(final, None, None, images_dir / name)
+            try:
+                annotate(final, None, None, images_dir / name)
+            except Exception:
+                logger.exception("screen guide: corrupt final shot")
+                if log:
+                    log("تحذير: صورة النتيجة تالفة — حُذفت من الدليل.")
+                final = None
+            else:
+                image_id += 1
+        if final is not None:
             caption = (results[0] if results else
                        ("الشاشة عند انتهاء الإجراء." if ar else "The screen at the end."))
             blocks.append(DocumentBlock(
@@ -332,15 +450,27 @@ def write_guide(guide: Guide, config, *, formats: Optional[List[str]] = None,
     from licensing import app_gate
 
     allowed, _trial = app_gate.screen_guide_status()
+    if not getattr(getattr(config, "screen_guide", None), "enabled", True):
+        raise ValueError("«سجّلني» معطّل بسياسة الجهاز أو إعداداته.")
     if not allowed:
         # «سجّلني» للتعليمية والفرق فقط — المجانية مقفلة تمامًا بلا تجربة.
         raise ValueError(app_gate.upgrade_message("screen_guide"))
     guide.folder.mkdir(parents=True, exist_ok=True)
     images_dir = guide.folder / "keyframes"
-    plan, steps = build_plan(guide, images_dir)
+    plan, steps = build_plan(guide, images_dir, log=say)
     outputs = GuideOutputs(procedures=len(plan.sections), steps=steps)
     if not plan.sections:
-        say("لا خطوات في الدليل بعد — لم يُكتب شيء.")
+        stem = safe_name(guide.title)
+        for ext in (".docx", ".pdf", ".html"):
+            (guide.folder / f"{stem}{ext}").unlink(missing_ok=True)
+        (guide.folder / "plan.json").unlink(missing_ok=True)
+        for sub in ("infographics", "keyframes"):
+            folder = guide.folder / sub
+            if folder.is_dir():
+                for old in folder.iterdir():
+                    if old.is_file() and old.suffix.lower() in (".html", ".png"):
+                        old.unlink(missing_ok=True)
+        say("لا خطوات في الدليل بعد — حُذفت المخرجات القديمة حتى لا تُقدَّم كحالية.")
         return outputs
 
     (guide.folder / "plan.json").write_text(plan.model_dump_json(indent=2),
@@ -369,14 +499,20 @@ def write_guide(guide: Guide, config, *, formats: Optional[List[str]] = None,
         raise ValueError(app_gate.upgrade_message("docx"))
     say(f"كُتب الدليل: {outputs.docx.name}")
 
-    wanted = [f for f in (formats if formats is not None else GUIDE_FORMATS)
-              if f in GUIDE_FORMATS]
+    requested = list(formats if formats is not None else GUIDE_FORMATS)
+    wanted = [f for f in requested if f in GUIDE_FORMATS]
+    unknown = [f for f in requested if f not in GUIDE_FORMATS]
+    if unknown:
+        say(f"تحذير: صيغ غير معروفة تُجاهل: {', '.join(map(str, unknown))}")
     if wanted and outputs.docx.suffix.lower() == ".docx":
         ctx = ExportContext(plan=plan, metadata=metadata, images_dir=images_dir,
                             base_path=base, docx_path=outputs.docx,
                             document_config=document_config,
                             options={"procedures": len(plan.sections), "steps": steps})
         outputs.others = write_exports(ctx, wanted)
+        if "pdf" in wanted and not any(p.suffix.lower() == ".pdf" for p in outputs.others):
+            say("تحذير: تعذّر إنتاج PDF (LibreOffice أو Word غير متاح غالبًا) — "
+                "بقية الصيغ كُتبت.")
     if infographics:
         from licensing import app_gate
 
@@ -399,12 +535,20 @@ def poster_for(guide: Guide, journey: Journey):
     steps = guide.steps(journey)
     poster_steps = []
     for step in steps:
-        picture = step_picture(step.picture, step.box, step.number) if step.picture else None
+        picture = None
+        if step.picture:
+            try:
+                picture = step_picture(step.picture, step.box, step.number)
+            except Exception:
+                logger.exception("screen guide: corrupt poster shot %s", step.picture)
         poster_steps.append(PosterStep(number=step.number, instruction=step.text,
                                        result=None if step.edited else step.result,
                                        picture=picture, group=step.group))
     groups = {s.group for s in poster_steps if s.group}
-    start = prose.start_line(recording)
+    remaining = {s.original_index for s in steps}
+    first_kept = bool(recording.steps) and recording.steps[0].index in remaining
+    last_kept = bool(recording.steps) and recording.steps[-1].index in remaining
+    start = prose.start_line(recording) if first_kept else None
     if start and recording.steps and recording.steps[0].app:
         app = recording.steps[0].app
         start = start.replace(prose.q(app, guide.language),
@@ -416,6 +560,6 @@ def poster_for(guide: Guide, journey: Journey):
         source=guide.title if _key(guide.title) != _key(recording.title) else "",
         system=next(iter(groups)) if len(groups) == 1 else "",
         start=[start] if start else [],
-        results=prose.result_lines(recording),
+        results=prose.result_lines(recording) if last_kept else [],
         made_on=date.today(),
     )

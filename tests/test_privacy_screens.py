@@ -210,9 +210,13 @@ def test_unread_rows_of_a_regular_student_table_are_inferred():
     tops = [380, 444, 508, 572, 700]                 # 636 لم يُقرأ
     words = [_w("13111819712", 1008, line=(1, 1, i), top=t) for i, t in enumerate(tops)]
     boxes, counts, _ = find_sensitive_boxes(words)
-    assert counts["id_row"] == 5 + 3                 # 636 + 316 + 764
+    # 636 + 316 + 764 + 828: صفّان بعد الأخير، لأن صفًا مقصوصًا أسفل
+    # اللقطة بقيت هويته واسمه ظاهرين في إعادة فحص اليوم 2 (خطوة كاملة
+    # بين آخر صف مقروء والصف المقصوص). شريط فوق كلمات ترويسة مقروءة
+    # لا يُضاف — انظر test_redaction_day2_fixes.
+    assert counts["id_row"] == 5 + 4
     inferred = sorted(round(b["top"]) for b in boxes[5:])
-    assert inferred == [316, 636, 764]
+    assert inferred == [316, 636, 764, 828]
 
 
 def test_two_ids_are_not_enough_to_infer_a_table():

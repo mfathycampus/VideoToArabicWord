@@ -128,3 +128,32 @@ def test_each_group_must_pass_on_its_own():
     assert below == {"output_gates"}
     pooled = (1816 + 29 + 340) / (1816 + 29 + 364)
     assert pooled >= 0.97          # ما كان يُمرّر البوابة قبل 1.26.1
+
+
+def test_stripped_logo_is_not_counted_as_a_frame(tmp_path):
+    """الشعار المضمّن مجرّد البيانات: بصمته تختلف عن ملف الأصل."""
+    import json
+
+    from docx import Document
+    from PIL import Image
+
+    from document.privacy import stripped_image_bytes
+
+    job = tmp_path / "job_logo"
+    job.mkdir()
+    logo = acc.ASSETS / "logo.png"
+    stripped = job / "logo_stripped.png"
+    stripped.write_bytes(stripped_image_bytes(logo))
+    frame = job / "frame.png"
+    Image.new("RGB", (40, 30), (200, 40, 40)).save(frame)
+    doc = Document()
+    doc.add_heading("عنوان", level=1)
+    doc.add_picture(str(stripped))
+    doc.add_picture(str(frame))
+    path = job / "lecture.docx"
+    doc.save(str(path))
+    (job / "plan.json").write_text(
+        json.dumps({"sections": [], "total_figures_out": 1}),
+        encoding="utf-8")
+    result = acc.run_output_gates([str(path)])
+    assert result["gates"]["has_embedded_images"] == 1

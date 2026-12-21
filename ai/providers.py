@@ -9,6 +9,7 @@ ADR-005 محفوظ: النص الخام لا يُمسّ أبدًا. الصياغ
 """
 from __future__ import annotations
 
+import contextvars as _contextvars
 import http.client
 import json
 import os
@@ -153,8 +154,15 @@ def dump_failed_response(label: str, raw: str, reason: str = "") -> None:
         _DUMP["count"] += 1
         safe = _re.sub(r"[^\w\-]+", "_", label, flags=_re.UNICODE).strip("_")[:60]
         name = f"{_DUMP['count']:02d}_{safe or 'response'}.txt"
+        from video.sensitive import scrub_sensitive_text
+
+        clean_raw = scrub_sensitive_text(raw or "",
+                                         _sensitive_names())
+        clean_reason = scrub_sensitive_text(reason or "",
+                                            _sensitive_names())
         (target / name).write_text(
-            f"# السبب: {reason}\n# الطول: {len(raw or '')} حرفًا\n\n{raw or ''}",
+            f"# السبب: {clean_reason}\n# الطول: {len(raw or '')} حرفًا\n\n"
+            f"{clean_raw}",
             encoding="utf-8")
     except Exception as exc:                      # noqa: BLE001
         logger.debug(f"تعذّر حفظ الردّ للتشخيص: {exc}")
@@ -193,7 +201,48 @@ def _friendly_error(detail: str) -> str:
 # فالتسجيل الآن يقع **عند حدود الشبكة**: لحظة إرسال الطلب فعلًا، ومن
 # داخل المزوّد نفسه. ولا سبيل إلى ``complete`` سحابيّ لا يمرّ بها.
 
-_EGRESS: dict = {"sent": False, "providers": [], "attempts": [], "images": 0}
+_EGRESS: dict = {"sent": False, "providers": [], "attempts": [], "images": 0,
+                 "requests": 0, "categories": {}, "content_sha256": ""}
+
+# أسماء معروفة للمهمة الحالية وتوكن إلغائها — سياق لا حالة عامة مشتركة
+# تخلط مهام متزامنة (تدقيق اليوم 2).
+_SENSITIVE_NAMES: _contextvars.ContextVar = _contextvars.ContextVar(
+    "maeen_sensitive_names", default=())
+_CANCEL_TOKEN: _contextvars.ContextVar = _contextvars.ContextVar(
+    "maeen_cancel_token", default=None)
+#: فئات/بصمة الطلب المنقّى بانتظار تسجيل الإرسال الفعلي من المزوّد —
+#: لا تُعدّ خروجًا قبل أن يغادر شيء فعلًا (ADR-020).
+_PENDING_EGRESS: _contextvars.ContextVar = _contextvars.ContextVar(
+    "maeen_pending_egress", default=None)
+
+
+def set_sensitive_names(names) -> None:
+    """أسماء مكتشفة (OCR/تفريغ/عنوان) تُحذف عند حدود الشبكة."""
+    current = set(_SENSITIVE_NAMES.get())
+    current.update(str(n).strip() for n in (names or []) if str(n).strip())
+    _SENSITIVE_NAMES.set(tuple(sorted(current, key=len, reverse=True)))
+
+
+def clear_sensitive_names() -> None:
+    _SENSITIVE_NAMES.set(())
+
+
+def _sensitive_names() -> tuple:
+    return _SENSITIVE_NAMES.get()
+
+
+def set_cancel_token(token) -> None:
+    _CANCEL_TOKEN.set(token)
+
+
+def current_cancel_token():
+    return _CANCEL_TOKEN.get()
+
+
+def _check_cancel(token=None) -> None:
+    token = token or _CANCEL_TOKEN.get()
+    if token is not None:
+        token.raise_if_cancelled()
 
 
 def reset_egress() -> None:
@@ -202,6 +251,9 @@ def reset_egress() -> None:
     _EGRESS["providers"] = []
     _EGRESS["attempts"] = []
     _EGRESS["images"] = 0
+    _EGRESS["requests"] = 0
+    _EGRESS["categories"] = {}
+    _EGRESS["content_sha256"] = ""
 
 
 #: فحصٌ يُستدعى قبل كل طلب سحابي (انظر ``utils/audit.record_job``). يرمي
@@ -265,7 +317,8 @@ def require_secure_endpoint(url: str) -> None:
 
 
 def record_egress(provider: str, sent: bool, detail: str = "",
-                  images: int = 0) -> None:
+                  images: int = 0, categories: Optional[dict] = None,
+                  content_sha256: str = "") -> None:
     """يسجّل محاولة إرسال. ``sent`` = غادرت البيانات فعلًا.
 
     ``images`` عدد لقطات الشاشة في الطلب (الوضع المرئي). تُعدّ منفصلةً
@@ -276,8 +329,27 @@ def record_egress(provider: str, sent: bool, detail: str = "",
         {"provider": name, "sent": bool(sent), "detail": detail[:160],
          "images": int(images)})
     if sent:
+        pending = _PENDING_EGRESS.get() or {}
+        if pending:
+            pending_categories = pending.get("categories")
+            categories = categories or (
+                pending_categories if isinstance(pending_categories, dict)
+                else None)
+            content_sha256 = content_sha256 or pending.get(
+                "content_sha256", "")
+            _PENDING_EGRESS.set(None)
         _EGRESS["sent"] = True
         _EGRESS["images"] += int(images)
+        _EGRESS["requests"] += 1
+        for category, count in (categories or {}).items():
+            _EGRESS["categories"][category] = \
+                _EGRESS["categories"].get(category, 0) + int(count)
+        if content_sha256:
+            import hashlib as _hashlib
+
+            _EGRESS["content_sha256"] = _hashlib.sha256(
+                (_EGRESS["content_sha256"] + content_sha256)
+                .encode("utf-8")).hexdigest()
         if name not in _EGRESS["providers"]:
             _EGRESS["providers"].append(name)
 
@@ -319,6 +391,9 @@ def egress_report() -> dict:
         "providers": list(_EGRESS["providers"]),
         "attempts": list(_EGRESS["attempts"]),
         "images": int(_EGRESS["images"]),
+        "requests": int(_EGRESS.get("requests", 0)),
+        "categories": dict(_EGRESS.get("categories", {})),
+        "content_sha256": _EGRESS.get("content_sha256", ""),
     }
 
 
@@ -376,7 +451,8 @@ _OLLAMA_VISION_HINTS = ("vl", "llava", "vision", "gemma3", "minicpm-v",
 
 def complete_with_retry(provider: "LLMProvider", system_prompt: str,
                         user_prompt: UserPrompt, max_tokens: int = 2048,
-                        timeout: int = 180) -> str:
+                        timeout: int = 180, names=None,
+                        cancel_token=None) -> str:
     """نداء المزوّد مع إعادة محاولة للأخطاء العابرة وحدها.
 
     كان هذا المنطق حبيس ``TranscriptRewriter``، فلمّا احتاجته وحدةٌ
@@ -384,10 +460,48 @@ def complete_with_retry(provider: "LLMProvider", system_prompt: str,
     محاولة له نسختان تتباعدان عند أول تعديل. رُفع هنا ليُستعمل مرّة
     واحدة، والرِّوَيتر يستدعيه كما تستدعيه الحزمة التعليمية.
     """
+    import hashlib
     import time
+
+    _check_cancel(cancel_token)
+    # تنقية حتمية عند حدود الشبكة: أسماء/بريد/هاتف/هوية/أسرار لا تغادر
+    # الجهاز ولو نطقها الشارح. تعليمة النموذج وحدها لا تمنع الخروج.
+    # system أيضًا: القوالب ثابتة اليوم لكن المسرد قد يُحقن فيها غدًا.
+    if not getattr(provider.info, "is_local", False):
+        from video.sensitive import scrub_sensitive_text
+
+        known = tuple(names or ()) + _sensitive_names()
+        system_prompt = scrub_sensitive_text(system_prompt, known)
+        if isinstance(user_prompt, str):
+            user_prompt = scrub_sensitive_text(user_prompt, known)
+        elif isinstance(user_prompt, list):
+            cleaned = []
+            for part in user_prompt:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    part = {**part,
+                            "text": scrub_sensitive_text(part["text"], known)}
+                cleaned.append(part)
+            user_prompt = cleaned
+        # تدقيق ما خرج: فئات وعدد طلبات وبصمة المحتوى المنقّى — لا المحتوى.
+        blob = system_prompt + "\n" + (
+            user_prompt if isinstance(user_prompt, str)
+            else _parts_text(user_prompt))
+        categories = {}
+        for marker, category in (
+                ("[اسم محذوف]", "names"), ("[بريد محذوف]", "emails"),
+                ("[رقم محذوف]", "numbers"), ("[سر محذوف]", "secrets"),
+                ("[مسار محذوف]", "paths"), ("[رمز محذوف]", "otp")):
+            count = blob.count(marker)
+            if count:
+                categories[category] = count
+        _PENDING_EGRESS.set({
+            "categories": categories,
+            "content_sha256": hashlib.sha256(
+                blob.encode("utf-8")).hexdigest()})
 
     last: Optional[BaseException] = None
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        _check_cancel(cancel_token)
         try:
             return provider.complete(system_prompt, user_prompt,
                                      max_tokens=max_tokens, timeout=timeout)
@@ -402,7 +516,11 @@ def complete_with_retry(provider: "LLMProvider", system_prompt: str,
                 f"خطأ عابر من المزوّد ({exc}) — "
                 f"إعادة المحاولة {attempt}/{MAX_ATTEMPTS - 1} "
                 f"بعد {delay:.0f} ثانية.")
-            time.sleep(delay)
+            # نوم الإعادة يستجيب للإلغاء بدل حبسه حتى انتهائه.
+            deadline = time.monotonic() + delay
+            while time.monotonic() < deadline:
+                _check_cancel(cancel_token)
+                time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
     raise last  # type: ignore[misc]
 
 

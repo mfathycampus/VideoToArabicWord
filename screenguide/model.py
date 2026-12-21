@@ -19,6 +19,8 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -83,7 +85,7 @@ class ScreenWindow:
         """
         if self.dialog and self.title.strip():
             return self.title.strip()[:120]
-        return (self.app or self.title or self.process or "").strip()[:120]
+        return (self.app or self.process or "").strip()[:120]
 
 
 @dataclass
@@ -107,6 +109,10 @@ class ScreenEvent:
     frame: Any = None
     target: ScreenTarget = field(default_factory=ScreenTarget)
     window: ScreenWindow = field(default_factory=ScreenWindow)
+    #: صناديق سرّية إضافية تُطلى في ``frame`` قبل الحفظ (صورة النتيجة).
+    mask_boxes: Tuple[Box, ...] = ()
+    #: أحداث أُسقطت لامتلاء الطوابير — تُعلن في الرحلة لا تُبتلع.
+    dropped: int = 0
 
 
 class ScreenEventSource(ABC):
@@ -180,23 +186,49 @@ class RecordedStep:
 
     @classmethod
     def from_dict(cls, raw: dict) -> "RecordedStep":
+        if not isinstance(raw, dict):
+            raise ValueError("خطوة تالفة في ملف الرحلة")
         action = str(raw.get("action") or CLICK)
+        index = raw.get("index")
+        if not isinstance(index, int) or isinstance(index, bool) or index < 1:
+            raise ValueError("رقم خطوة تالف في ملف الرحلة")
+        shot = raw.get("shot")
+        if shot is not None and not (
+                isinstance(shot, str)
+                and re.fullmatch(r"shots/[A-Za-z0-9_.-]+\.png", shot)
+                and ".." not in shot):
+            raise ValueError("مسار صورة غير آمن في ملف الرحلة")
+        box = raw.get("box")
+        if box is not None:
+            if not (isinstance(box, (list, tuple)) and len(box) == 4
+                    and all(isinstance(v, (int, float))
+                            and not isinstance(v, bool) and math.isfinite(v)
+                            for v in box)):
+                raise ValueError("موضع عنصر تالف في ملف الرحلة")
+            box = tuple(float(v) for v in box)
+        role = raw.get("role")
+        gesture = raw.get("gesture")
+        arrived_kind = raw.get("arrived_kind")
+        at_seconds = raw.get("at_seconds") or 0.0
+        if not isinstance(at_seconds, (int, float)) or isinstance(at_seconds, bool):
+            raise ValueError("توقيت خطوة تالف في ملف الرحلة")
         return cls(
-            index=int(raw["index"]),
+            index=index,
             action=action if action in ACTIONS else CLICK,
-            label=str(raw.get("label") or ""),
-            role=raw.get("role"),
+            label=str(raw.get("label") or "")[:300],
+            role=role if isinstance(role, str) else None,
             secret=bool(raw.get("secret")),
-            shot=raw.get("shot"),
-            box=tuple(float(v) for v in raw["box"]) if raw.get("box") else None,
-            screen_before=str(raw.get("screen_before") or ""),
-            screen_after=str(raw.get("screen_after") or ""),
-            arrived_at=raw.get("arrived_at"),
-            arrived_kind=raw.get("arrived_kind"),
-            gesture=raw.get("gesture"),
-            app=raw.get("app"),
-            window=str(raw.get("window") or ""),
-            at_seconds=float(raw.get("at_seconds") or 0.0),
+            shot=shot,
+            box=box,
+            screen_before=str(raw.get("screen_before") or "")[:200],
+            screen_after=str(raw.get("screen_after") or "")[:200],
+            arrived_at=(str(raw["arrived_at"])[:200]
+                        if raw.get("arrived_at") else None),
+            arrived_kind=arrived_kind if arrived_kind in ("dialog", "window") else None,
+            gesture=gesture if gesture in ("double", "right", "drag", "middle") else None,
+            app=str(raw["app"])[:200] if raw.get("app") else None,
+            window=str(raw.get("window") or "")[:200],
+            at_seconds=float(at_seconds),
         )
 
 
@@ -213,6 +245,8 @@ class Recording:
     created_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
     duration_seconds: float = 0.0
+    #: تحذيرات معلنة: سقف خطوات، أحداث مسقطة، صور تعذّر حفظها.
+    warnings: List[str] = field(default_factory=list)
 
     def renumber(self) -> None:
         for index, step in enumerate(self.steps, start=1):
@@ -225,20 +259,47 @@ class Recording:
             "created_at": self.created_at,
             "duration_seconds": round(float(self.duration_seconds), 3),
             "final_shot": self.final_shot, "final_window": self.final_window,
+            "warnings": list(self.warnings),
             "steps": [s.to_dict() for s in self.steps],
         }
 
     @classmethod
     def from_dict(cls, raw: dict) -> "Recording":
+        if not isinstance(raw, dict):
+            raise ValueError("ملف رحلة تالف")
+        schema = str(raw.get("schema_version") or RECORDING_SCHEMA)
+        if schema.split(".")[0] != RECORDING_SCHEMA.split(".")[0]:
+            raise ValueError(f"إصدار ملف رحلة غير مدعوم: {schema}")
+        steps_raw = raw.get("steps") or []
+        if not isinstance(steps_raw, list):
+            raise ValueError("خطوات رحلة تالفة")
+        duration = raw.get("duration_seconds") or 0.0
+        if not isinstance(duration, (int, float)) or isinstance(duration, bool):
+            raise ValueError("مدة رحلة تالفة")
+        rid = str(raw.get("id") or uuid.uuid4().hex)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", rid):
+            raise ValueError("معرف رحلة غير آمن")
+        final_shot = raw.get("final_shot")
+        if final_shot is not None and not (
+                isinstance(final_shot, str)
+                and re.fullmatch(r"shots/[A-Za-z0-9_.-]+\.png", final_shot)
+                and ".." not in final_shot):
+            raise ValueError("مسار صورة نتيجة غير آمن")
+        warnings = raw.get("warnings") or []
+        steps = [RecordedStep.from_dict(s) for s in steps_raw]
+        if len({s.index for s in steps}) != len(steps):
+            raise ValueError("أرقام خطوات مكررة في ملف الرحلة")
         return cls(
-            title=str(raw.get("title") or ""),
-            language=str(raw.get("language") or "ar"),
-            id=str(raw.get("id") or uuid.uuid4().hex),
-            steps=[RecordedStep.from_dict(s) for s in raw.get("steps") or []],
-            final_shot=raw.get("final_shot"),
-            final_window=str(raw.get("final_window") or ""),
+            title=str(raw.get("title") or "")[:300],
+            language="en" if str(raw.get("language") or "ar").startswith("en") else "ar",
+            id=rid,
+            steps=steps,
+            final_shot=final_shot,
+            final_window=str(raw.get("final_window") or "")[:200],
             created_at=str(raw.get("created_at") or ""),
-            duration_seconds=float(raw.get("duration_seconds") or 0.0),
+            duration_seconds=float(duration),
+            warnings=[str(w)[:300] for w in warnings if isinstance(w, str)][:20]
+            if isinstance(warnings, list) else [],
         )
 
     def save(self, folder: Path) -> Path:

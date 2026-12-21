@@ -22,7 +22,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
-from ai.providers import LLMProvider, RewriteUnavailableError, complete_with_retry
+from ai.providers import (
+    FatalProviderError,
+    LLMProvider,
+    RewriteUnavailableError,
+    complete_with_retry,
+)
 from config.schemas import TranscriptionResult
 from document.subtitles import _stamp, _wrap, build_cues
 from utils.logger import logger
@@ -62,6 +67,7 @@ _LINE = re.compile(r"^\s*(\d+)\s*\|\s*(.+?)\s*$")
 @dataclass
 class TranslationConfig:
     target: str = "en"
+    anonymize_names: bool = False
     #: بطاقات الدفعة الواحدة. ستّون بطاقة ≈ ثلاث دقائق كلام — سياق كافٍ
     #: للضمائر والإحالة، وأصغر من أن يفقد النموذج فيه ترقيمه.
     batch_size: int = 60
@@ -90,7 +96,8 @@ def _parse(raw: str, expected: Sequence[int]) -> Optional[dict]:
 
 def translate_cues(cues: Sequence[Tuple[float, float, str]],
                    provider: LLMProvider,
-                   config: TranslationConfig
+                   config: TranslationConfig,
+                   cancel_token=None
                    ) -> List[Tuple[float, float, str]]:
     """يترجم النصوص ويُعيدها على التوقيتات الأصلية بلا مسّها."""
     language = LANGUAGES.get(config.target, (config.target, config.target))[1]
@@ -101,6 +108,8 @@ def translate_cues(cues: Sequence[Tuple[float, float, str]],
     out: List[Tuple[float, float, str]] = []
 
     for offset in range(0, len(numbered), config.batch_size):
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
         batch = numbered[offset:offset + config.batch_size]
         expected = [index for index, _s, _e, _t in batch]
         try:
@@ -108,10 +117,15 @@ def translate_cues(cues: Sequence[Tuple[float, float, str]],
                 provider, system, _render_batch(batch),
                 max_tokens=3000, timeout=config.timeout_seconds)
             translated = _parse(raw, expected)
+        except FatalProviderError:
+            # رصيد/مفتاح: لا سقوط صامت للنصّ الأصلي ولا تكرار لكل دفعة.
+            raise
         except RewriteUnavailableError as exc:
             logger.warning(f"تعذّرت ترجمة دفعة: {exc}")
             translated = None
         except Exception as exc:
+            if type(exc).__name__ == "PipelineCancelledError":
+                raise
             logger.warning(f"عطل غير متوقّع في الترجمة: {exc}")
             translated = None
 
@@ -119,8 +133,12 @@ def translate_cues(cues: Sequence[Tuple[float, float, str]],
             # السقوط إلى النصّ الأصلي لا إلى الحذف: ملفّ ترجمة فيه فجوة
             # يبدو معطوبًا، وفيه سطرٌ بالعربية يبدو — وهو كذلك — سطرًا
             # لم يُترجَم.
-            out.append((start, end,
-                        (translated or {}).get(index) or text))
+            value = (translated or {}).get(index) or text
+            if config.anonymize_names:
+                from document.privacy import scrub_value
+
+                value = scrub_value(value)
+            out.append((start, end, value))
     return out
 
 
@@ -141,24 +159,28 @@ def render_vtt(cues: Sequence[Tuple[float, float, str]]) -> str:
 def translate_subtitles(transcript: TranscriptionResult, base_path: Path,
                         provider: LLMProvider,
                         config: TranslationConfig,
-                        formats: Sequence[str] = ("srt", "vtt")) -> List[Path]:
+                        formats: Sequence[str] = ("srt", "vtt"),
+                        cancel_token=None) -> List[Path]:
     """يكتب ``<الاسم>.<الرمز>.srt`` بجوار المستند ويعيد ما كُتب."""
     cues = build_cues(transcript)
     if not cues:
         return []
 
-    translated = translate_cues(cues, provider, config)
+    translated = translate_cues(cues, provider, config,
+                                cancel_token=cancel_token)
     renderers = {"srt": render_srt, "vtt": render_vtt}
+    from document.privacy import atomic_write_text, check_cancel
+
     written: List[Path] = []
     for name in formats:
+        check_cancel(cancel_token)
         render = renderers.get(name.lower())
         if render is None:
             continue
         # ‏``.en.srt`` لا ``.srt``: المشغّلات تقرأ رمز اللغة من الاسم
         # فتعرض «English» في قائمة الترجمات بدل «Track 2».
         path = base_path.with_suffix(f".{config.target}.{name.lower()}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(render(translated), encoding="utf-8")
+        atomic_write_text(path, render(translated))
         written.append(path)
     if written:
         label = LANGUAGES.get(config.target, (config.target,))[0]

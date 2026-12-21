@@ -202,7 +202,8 @@ def _card(step: PosterStep) -> str:
     picture = ""
     if step.picture:
         data = base64.b64encode(step.picture).decode("ascii")
-        picture = f'<div class="shot"><img src="data:image/png;base64,{data}" alt=""></div>'
+        alt = _e(f"الخطوة {step.number}: {step.instruction}")
+        picture = f'<div class="shot"><img src="data:image/png;base64,{data}" alt="{alt}"></div>'
     result = f'<div class="result">{marked(step.result)}</div>' if step.result else ""
     return (f'<article class="card">'
             f'<div class="head"><span class="num">{step.number}</span>'
@@ -219,7 +220,7 @@ body {{ max-width:1600px; margin:0 auto; color:#0f172a;
 header {{ position:relative; overflow:hidden; color:#fff; padding:54px 72px 58px;
          background:linear-gradient(135deg,{INK} 0%,{DEEP} 45%,{ACCENT} 75%,#14B8A6 100%); }}
 .kicker {{ font-size:20px; font-weight:600; opacity:.85; }}
-h1 {{ font-size:54px; font-weight:800; line-height:1.3; margin-top:8px; }}
+h1 {{ font-size:54px; font-weight:800; line-height:1.3; margin-top:8px; overflow-wrap:anywhere; }}
 .chips {{ display:flex; flex-wrap:wrap; gap:12px; margin-top:20px; }}
 .chip {{ font-size:20px; padding:7px 18px; border-radius:999px;
         background:rgba(255,255,255,.15); border:1px solid rgba(255,255,255,.35); }}
@@ -239,7 +240,7 @@ h2.group .arrow {{ font-size:18px; color:{ACCENT}; }}
 .num {{ flex:none; width:54px; height:54px; border-radius:50%; display:grid; place-items:center;
        color:#fff; font-size:26px; font-weight:800; background:{BADGE};
        box-shadow:0 0 0 4px #fee2e2; }}
-.text {{ font-size:22px; font-weight:600; line-height:1.6; padding-top:8px; }}
+.text {{ font-size:22px; font-weight:600; line-height:1.6; padding-top:8px; overflow-wrap:anywhere; }}
 .result {{ margin-top:6px; font-size:18px; color:{MUTED}; line-height:1.5; }}
 .shot {{ margin:0 20px 20px; border-radius:16px; overflow:hidden; border:1px solid {LINE}; }}
 .shot img {{ display:block; width:100%; height:auto; }}
@@ -374,12 +375,15 @@ def render_png(poster: Poster, path: Path) -> Path:
     height = int(footer_y + 18 + 30 + 36)
 
     # --------------------------------------------------------------- الرسم
-    image = QImage(int(W * SCALE), int(height * SCALE), QImage.Format.Format_ARGB32)
+    scale = SCALE
+    if W * height * scale * scale > 120_000_000:
+        scale = max(1, int((120_000_000 / max(1, W * height)) ** 0.5))
+    image = QImage(int(W * scale), int(height * scale), QImage.Format.Format_ARGB32)
     image.fill(QColor(BG))
     p = QPainter(image)
     p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing
                      | QPainter.RenderHint.SmoothPixmapTransform)
-    p.scale(SCALE, SCALE)
+    p.scale(scale, scale)
     p.setLayoutDirection(direction)
 
     gradient = QLinearGradient(QPointF(0, 0), QPointF(W, header_h))
@@ -538,6 +542,9 @@ def write_infographics(guide: "Guide", *, log: Optional[Callable[[str], None]] =
     say = log or (lambda _m: None)
     folder = guide.folder / "infographics"
     folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.iterdir():
+        if old.is_file() and old.suffix.lower() in (".html", ".png"):
+            old.unlink(missing_ok=True)
     written: List[Path] = []
     used: set = set()
     can_draw = _qt_ready()
@@ -558,7 +565,9 @@ def write_infographics(guide: "Guide", *, log: Optional[Callable[[str], None]] =
                 written.append(render_png(poster, folder / f"{stem}.png"))
             except Exception as exc:  # مخرج إضافي لا شرط نجاح
                 say(f"تعذّر رسم إنفوجرافيك «{poster.title}»: {exc}")
-    if written:
-        say(f"الإنفوجرافيك: {len([p for p in written if p.suffix == '.png'])} صورة "
-            f"في مجلد infographics")
+    pngs = [p for p in written if p.suffix == ".png"]
+    if pngs:
+        say(f"الإنفوجرافيك: {len(pngs)} صورة في مجلد infographics")
+    elif written:
+        say("الإنفوجرافيك: كُتب HTML فقط — تعذّر رسم PNG في هذه البيئة.")
     return written

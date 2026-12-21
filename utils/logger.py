@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import contextvars as _contextvars
 import logging
 import re
 import sys
@@ -38,14 +39,25 @@ _SECRET_PATTERNS = [
 ]
 
 def redact_secrets(text: object) -> str:
-    """Redact common credential/token patterns before they reach logs."""
+    """ينقّي سطر السجلّ: أسرار وبريد وهاتف ومسار واسم شخص.
+
+    كان يقتصر على أنماط مفاتيح معدودة فنجا الاسم والبريد والهاتف
+    والمسار و``ghp_…``. الآن نفس تنقية حدود السحابة.
+    """
     value = str(text)
+    try:
+        from video.sensitive import scrub_sensitive_text
+
+        value = scrub_sensitive_text(value)
+    except Exception:                                   # noqa: BLE001
+        pass
     value = _SECRET_PATTERNS[0].sub(r"\1[REDACTED]", value)
     value = _SECRET_PATTERNS[1].sub(r"\1[REDACTED]", value)
     value = _SECRET_PATTERNS[2].sub("[REDACTED_HF_TOKEN]", value)
     value = _SECRET_PATTERNS[3].sub("[REDACTED_API_KEY]", value)
     value = _SECRET_PATTERNS[4].sub(r"\1[REDACTED]", value)
     return value
+
 
 class _SecretRedactionFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
@@ -69,8 +81,23 @@ class _JobFilter(logging.Filter):
         return True
 
 
-# سياق التشغيل الحالي — يُحدَّث من الـ pipeline عبر ``bind_job``
-_context = {"job_id": "-", "stage": "-"}
+# سياق التشغيل الحالي — يُحدَّث من الـ pipeline عبر ``bind_job``.
+# ContextVar لا قاموس عام: مهام متزامنة لا تخلط سياق سجلّاتها.
+_context_var: _contextvars.ContextVar = _contextvars.ContextVar(
+    "maeen_log_context", default=None)
+
+
+class _ContextProxy(dict):
+    def __getitem__(self, key):
+        return (_context_var.get() or {}).get(key, "-")
+
+    def __setitem__(self, key, value):
+        current = dict(_context_var.get() or {})
+        current[key] = value
+        _context_var.set(current)
+
+
+_context = _ContextProxy()
 
 
 def bind_job(job_id: Optional[str] = None, stage: Optional[str] = None) -> None:

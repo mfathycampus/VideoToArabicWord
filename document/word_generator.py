@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import io
 import os
 import tempfile
 from pathlib import Path
@@ -53,6 +54,7 @@ from document.template import (
     CAPTION,
     LEAD,
     Theme,
+    add_bookmark,
     add_cover_page,
     add_figure_index,
     add_header,
@@ -74,8 +76,12 @@ MIN_TOC_SECTIONS = 3
 #: لفهرس أشكال لا يُحدَّث إلا بـF9، والتعليق تحت كل صورة يؤدّي عمله.
 #: الفهرس البصري يفيد المحاضرة الطويلة وحدها.
 MIN_INDEX_FIGURES = 20
-#: وفوق هذا العدد يصير الفهرس عبئًا: على تسجيلٍ حقيقي من 128 لقطة شغل
-#: أربع صفحات قبل أول سطر من المحتوى. جدول المحتويات يكفي للتنقّل.
+#: فوق هذا العدد يمتدّ الفهرس صفحاتٍ عدّة (128 لقطة = أربع صفحات)،
+#: لكنّه **لا يُلغى**: كان حدًّا أقصى يختفي فوقه الفهرس بصمت، فدليل
+#: 45 شكلًا خرج بلا فهرس أشكال إطلاقًا بينما 40 شكلًا بفهرس كامل —
+#: والمستند الطويل أحوج ما يكون للتنقّل، وجدول المحتويات لا يسرد
+#: الأشكال. صار عتبة تنبيه في السجلّ فقط، ومن لا يريده يعطّل
+#: ``enable_figure_index`` صراحةً.
 MAX_INDEX_FIGURES = 40
 #: تذييل الإصدارات السابقة — يُعامل «تلقائيًّا» (``_footer_text``).
 LEGACY_FOOTER = "تقرير تفريغ الفيديو"
@@ -125,12 +131,31 @@ class DocumentGenerator:
     # ------------------------------------------------------------------
     def generate(self, plan: DocumentPlan, metadata: VideoMetadata,
                  images_dir: Path, output_path: Path) -> Path:
+        # بوابة الخصوصية عند المولّد نفسه لا عند مستدعيه فقط: الاستدعاء
+        # المباشر خارج pipeline (و«سجّلني») كان يُخرج اسم المصدر الشخصي
+        # في الغلاف/الخصائص ونصّ الخطة خامًا، والصور بـEXIFها حرفيًّا.
+        # التنقية على نسخة — خطة المستدعي وميتاداتاه لا تُمسّان، ومن
+        # مرّر منقّاةً أصلًا (pipeline) لا يتغيّر ناتجه.
+        from document.privacy import scrub_metadata, scrub_plan
+
+        anonymize = bool(getattr(self.config, "anonymize_names", True))
+        plan = scrub_plan(plan, anonymize=anonymize)
+        metadata = scrub_metadata(metadata, anonymize=anonymize)
         assert_lossless(plan)
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
         document = Document()
         configure_page(document, self.theme)
         build_styles(document, self.theme)
+        # بيانات وصفية تظهر في خصائص PDF/Word: بلا هذا يخرج المؤلف
+        # «python-docx» والعنوان فارغًا في كل مستند يُوزَّع.
+        props = document.core_properties
+        props.title = plan.title
+        props.author = "معين"
+        props.subject = plan.subtitle or "دليل إجرائي"
+        props.keywords = "معين, دليل إجرائي, توثيق"
+        props.language = "ar"
+        props.comments = "أُنشئ بمعين من تسجيل شاشة أو اجتماع."
 
         cover_kwargs = {}
         if plan.subtitle and _authored(plan):
@@ -154,16 +179,30 @@ class DocumentGenerator:
         # لأن الفهرس يبدأ صفحة جديدة بطبعه. الفهرس دليلٌ على بنية، وما
         # دون العتبة لا بنية فيه أصلًا.
         if self.config.enable_toc and len(plan.sections) >= MIN_TOC_SECTIONS:
-            add_table_of_contents(
-                document, self.theme,
-                entries=[s.title for s in plan.sections if s.level == 1])
+            entries: list[tuple[str, str, bool]] = []
+            if plan.abstract or plan.key_points:
+                entries.append(("ملخّص تنفيذي", "_MaeenAbstract", False))
+            entries += [
+                (s.title, f"_MaeenToc{index}", True)
+                for index, s in enumerate(
+                    (s for s in plan.sections if s.level == 1), 1)]
+            add_table_of_contents(document, self.theme, entries=entries)
         # عدد الأشكال **في المستند** لا الداخلة: المؤلّف المرئي يستبعد
         # نصفها أحيانًا، فكان فهرسٌ يُبنى لعشرين لقطة والمستند فيه إحدى عشرة.
         if (getattr(self.config, "enable_figure_index", False)
-                and MIN_INDEX_FIGURES <= plan.total_figures_out <= MAX_INDEX_FIGURES):
+                and plan.total_figures_out >= MIN_INDEX_FIGURES):
+            if plan.total_figures_out > MAX_INDEX_FIGURES:
+                logger.info(
+                    f"فهرس الأشكال طويل ({plan.total_figures_out} شكلًا) "
+                    "وسيمتدّ صفحاتٍ عدّة قبل المحتوى؛ لتعطيله أوقف "
+                    "enable_figure_index في الإعدادات.")
             add_figure_index(document, self.theme, entries=[
-                (b.caption or "").strip() or f"لقطة عند {seconds_to_display(b.timestamp or 0)}"
-                for s in plan.sections for b in s.blocks if b.image_id is not None])
+                ((b.caption or "").strip()
+                 or f"لقطة عند {seconds_to_display(b.timestamp or 0)}",
+                 f"_MaeenFig{index}")
+                for index, b in enumerate(
+                    (b for s in plan.sections for b in s.blocks
+                     if b.image_id is not None), 1)])
 
         self._add_abstract(document, plan)
         missing = self._add_body(document, plan, images_dir)
@@ -177,9 +216,15 @@ class DocumentGenerator:
         # هذا يمنع بقاء DOCX ناقص بعد انقطاع الكهرباء/العملية.
         from document.rtl_utils import finalize_bidi_alignment
         finalize_bidi_alignment(document)
-        # باقة «تجربة»: علامة مائية على كل مستند (ومنه PDF).
-        from document.trial_mark import mark_docx_object
-        mark_docx_object(document)
+        # باقة موسومة (مجانية/تجربة): علامة مائية على كل مستند (ومنه
+        # PDF). fail-closed: فشل الوسم يوقف التسليم بدل خروج مستند
+        # نظيف بلا علامة — العلامة شرط الباقة لا زخرفة اختيارية.
+        from document.trial_mark import is_trial, mark_docx_object
+        if is_trial() and not mark_docx_object(document):
+            raise DocumentGenerationError(
+                "تعذّر وضع العلامة المائية المطلوبة لباقتك على المستند، "
+                "فلن يُسلَّم بلا علامة. أعد المحاولة، وإن تكرّر الأمر "
+                "رقِّ باقتك من https://getmaeen.com.")
 
         fd, tmp_name = tempfile.mkstemp(
             dir=str(output_path.parent), suffix=".docx.tmp")
@@ -204,6 +249,8 @@ class DocumentGenerator:
         """الشعار العريض (العلامة مع الاسم، أو شعار جهةٍ أفقي) يُعرض أعرض."""
         width = float(self.config.logo_width_inches or 2.1)
         path = resolve_logo(self.config)
+        if path is None:
+            return width
         try:
             with Image.open(path) as image:
                 ratio = image.width / max(1, image.height)
@@ -260,7 +307,10 @@ class DocumentGenerator:
         if not (plan.abstract or plan.key_points):
             return
         heading = document.add_paragraph(style="Heading 1")
+        heading.paragraph_format.keep_with_next = True
+        heading.paragraph_format.keep_together = True
         set_paragraph_rtl(heading)
+        add_bookmark(heading, "_MaeenAbstract")
         style_arabic_run(heading.add_run("ملخّص تنفيذي"),
                          self.theme.heading_font, 17, bold=True,
                          color=self.theme.accent)
@@ -268,6 +318,7 @@ class DocumentGenerator:
         if plan.abstract:
             paragraph = document.add_paragraph(style=LEAD)
             set_paragraph_rtl(paragraph)
+            paragraph.paragraph_format.keep_with_next = bool(plan.key_points)
             style_arabic_run(paragraph.add_run(plan.abstract),
                              self.theme.font, self.theme.body_pt + 1)
 
@@ -275,6 +326,8 @@ class DocumentGenerator:
             for point in plan.key_points:
                 bullet = document.add_paragraph(style="List Bullet")
                 set_paragraph_rtl(bullet)
+                bullet.paragraph_format.keep_together = True
+                bullet.paragraph_format.widow_control = True
                 style_arabic_run(bullet.add_run(point), self.theme.font,
                                  self.theme.body_pt)
 
@@ -282,10 +335,23 @@ class DocumentGenerator:
     def _add_body(self, document, plan: DocumentPlan, images_dir: Path) -> int:
         missing = 0
         figure_number = 0
+        toc_number = 0
 
         for section in plan.sections:
             heading = document.add_paragraph(
                 style=f"Heading {min(3, max(1, section.level))}")
+            # قسم رئيسي يبدأ صفحة جديدة دائمًا: keepNext وحده لم يمنع
+            # LibreOffice من ترك العنوان وملخصه أسفل صفحة 2 و3
+            # والخطوات في التالية (مخرج حقيقي 2026-12-21، وأُعيد
+            # إنتاجه بعينات مضبوطة). بداية الصفحة ضمان لا يعتمد على
+            # احترام المحوّل لسلسلة الربط، وهي صورة الفصول المهنية.
+            if section.level == 1:
+                heading.paragraph_format.page_break_before = True
+            heading.paragraph_format.keep_with_next = True
+            heading.paragraph_format.keep_together = True
+            if section.level == 1:
+                toc_number += 1
+                add_bookmark(heading, f"_MaeenToc{toc_number}")
             size = 17 if section.level == 1 else 14
             color = (self.theme.accent if section.level == 1
                      else self.theme.accent_soft)
@@ -302,23 +368,31 @@ class DocumentGenerator:
             if section.summary:
                 lead = document.add_paragraph(style=LEAD)
                 set_paragraph_rtl(lead)
+                # العنوان مربوط بالملخص، والملخص مربوط بأول كتلة:
+                # بلا هذا يبقى العنوان وملخصه أسفل صفحة والخطوات في التالية.
+                lead.paragraph_format.keep_with_next = bool(section.blocks)
                 style_arabic_run(lead.add_run(section.summary),
                                  self.theme.font, self.theme.body_pt + 1,
                                  color=self.theme.muted)
 
             step_number = 0
-            for block in section.blocks:
+            for position, block in enumerate(section.blocks):
                 if block.kind == "step":
                     step_number += 1
-                    self._add_step(document, block.text, step_number,
-                                   inferred=block.source == "inferred")
+                    following = section.blocks[position + 1] \
+                        if position + 1 < len(section.blocks) else None
+                    self._add_step(
+                        document, block.text, step_number,
+                        inferred=block.source == "inferred",
+                        keep_with_next=bool(following
+                                            and following.kind == "figure"))
                     continue
                 if block.kind == "note":
                     self._add_note(document, block.text,
                                    inferred=block.source == "inferred")
                     continue
                 if block.kind == "figure":
-                    path = images_dir / (block.image_filename or "")
+                    path = images_dir / Path(block.image_filename or "").name
                     if not path.exists():
                         missing += 1
                         logger.warning(f"صورة مفقودة: {block.image_filename}")
@@ -329,12 +403,15 @@ class DocumentGenerator:
                     for item in block.bullets:
                         bullet = document.add_paragraph(style="List Bullet")
                         set_paragraph_rtl(bullet)
+                        bullet.paragraph_format.keep_together = True
+                        bullet.paragraph_format.widow_control = True
                         style_arabic_run(bullet.add_run(item), self.theme.font,
                                          self.theme.body_pt)
                 elif block.kind == "quote":
                     quote = document.add_paragraph(style=LEAD)
                     set_paragraph_rtl(quote)
                     quote.paragraph_format.left_indent = Inches(0.35)
+                    quote.paragraph_format.keep_together = True
                     style_arabic_run(quote.add_run(f"«{block.text}»"),
                                      self.theme.font, self.theme.body_pt,
                                      italic=True, color=self.theme.muted)
@@ -356,7 +433,8 @@ class DocumentGenerator:
                          max(8.0, self.theme.body_pt - 2), color=self.theme.muted)
 
     def _add_step(self, document, text: str, number: int,
-                  inferred: bool = False) -> None:
+                  inferred: bool = False,
+                  keep_with_next: bool = False) -> None:
         """خطوة إجرائية: رقمٌ بلون الهوية ثم الفعل، بمسافة معلّقة.
 
         الخطوات المرقّمة هي ما يجعل الدليل دليلًا: القارئ ينفّذ ويعود إلى
@@ -368,7 +446,14 @@ class DocumentGenerator:
         fmt = paragraph.paragraph_format
         fmt.space_before = Pt(3)
         fmt.space_after = Pt(5)
-        fmt.keep_with_next = True
+        # أسطر الخطوة الواحدة لا تنقسم بين صفحتين، لكن الخطوات لا
+        # تُربط كلها بسلسلة keep_with_next: سلسلة أطول من بقية الصفحة
+        # تُدفع كاملة للتالية تاركة نصف صفحة أبيض (رُصد بصريًا)، ثم
+        # تنقسم رغمًا عند امتلاء الصفحة.
+        fmt.keep_together = True
+        fmt.widow_control = True
+        # الخطوة ولقطتها التالية معًا عبر حدّ الصفحة — دون سلسلة خطوات.
+        fmt.keep_with_next = keep_with_next
         style_arabic_run(paragraph.add_run(f"{number}.  "), self.theme.font,
                          self.theme.body_pt, bold=True,
                          color=self.theme.accent_soft)
@@ -382,6 +467,7 @@ class DocumentGenerator:
         set_paragraph_rtl(paragraph)
         paragraph.paragraph_format.space_before = Pt(4)
         paragraph.paragraph_format.space_after = Pt(8)
+        paragraph.paragraph_format.keep_together = True
         p_pr = paragraph._p.get_or_add_pPr()
         shading = OxmlElement("w:shd")
         shading.set(qn("w:val"), "clear")
@@ -416,7 +502,18 @@ class DocumentGenerator:
         run = paragraph.add_run()
 
         width, height = self._fit(path)
-        picture = run.add_picture(str(path), width=Inches(width),
+        # لا تضمين خامًا أبدًا: إعادة الترميز تجرّد EXIF/البيانات الوصفية
+        # ولو وصلت الصورة من خارج بوابة pipeline. الفشل fail-closed —
+        # صورة لا تُقرأ لا تخرج ببياناتها، والمستند لا يكتمل بصمت ناقصًا.
+        from document.privacy import stripped_image_bytes
+
+        data = stripped_image_bytes(path)
+        if data is None:
+            raise DocumentGenerationError(
+                f"تعذّرت قراءة الصورة {path.name} لتجريد بياناتها الوصفية، "
+                "فلن تُضمَّن خامًا في المستند. استبدلها بلقطة سليمة ثم أعد "
+                "التوليد.")
+        picture = run.add_picture(io.BytesIO(data), width=Inches(width),
                                   height=Inches(height))
         _set_alt_text(picture, describe(block, number))
         self._add_image_border(run)
@@ -430,6 +527,7 @@ class DocumentGenerator:
         text = (block.caption or "").strip()
         caption = document.add_paragraph(style=CAPTION)
         set_paragraph_rtl(caption, WD_ALIGN_PARAGRAPH.CENTER)
+        add_bookmark(caption, f"_MaeenFig{number}")
         style_arabic_run(caption.add_run("شكل "), self.theme.font, 9.5,
                          bold=True, color=self.theme.muted)
         # حقل SEQ لا رقم نصّي: يعيد الترقيم تلقائيًا ويغذّي فهرس الأشكال
@@ -441,13 +539,15 @@ class DocumentGenerator:
             add_mixed_text(caption, text, self.theme.font, 9.5,
                            color=self.theme.muted)
         show_time = bool(self.config.show_timecodes and block.timestamp is not None)
-        # رقم الشكل لا ينفصل عن توقيته: سطرٌ يتيم أعلى الصفحة التالية
-        # بعيدًا عن صورته رُصد من قبل.
-        caption.paragraph_format.keep_with_next = show_time
+        has_ocr = bool((block.ocr_text or "").strip()
+                       and getattr(self.config, "show_screen_text", False))
+        # رقم الشكل لا ينفصل عن توقيته ولا عن نص الشاشة: سطرٌ يتيم أعلى
+        # الصفحة التالية بعيدًا عن صورته رُصد من قبل.
+        caption.paragraph_format.keep_with_next = show_time or has_ocr
         if show_time:
             stamp = document.add_paragraph(style=CAPTION)
             set_paragraph_ltr(stamp, WD_ALIGN_PARAGRAPH.CENTER)
-            stamp.paragraph_format.keep_with_next = False
+            stamp.paragraph_format.keep_with_next = has_ocr
             style_arabic_run(stamp.add_run("التوقيت "), self.theme.font, 8.5,
                              color=self.theme.muted)
             style_ltr_run(stamp.add_run(seconds_to_display(block.timestamp)),
@@ -484,7 +584,7 @@ class DocumentGenerator:
         ratio = height_px / width_px
         # لا تكبير فوق ~110 نقطة/بوصة: لقطةٌ مقصوصة (قائمة منسدلة بعرض
         # 450 بكسل) تُمدّ إلى عرض الصفحة كاملًا فتتشوّش حروفها.
-        width = min(max_width, max(2.5, width_px / 110.0))
+        width = min(max_width, width_px / 110.0)
         height = width * ratio
         if height > max_height:
             height = max_height
