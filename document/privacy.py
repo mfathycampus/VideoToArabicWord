@@ -301,6 +301,8 @@ def gate_plan_figures(plan, job_dir: Path, images_dir: Path, *,
     (مصدّر مباشر بلا مهمة، كدليل «سجّلني») يُفرض البيان إن وُجد فقط،
     وتبقى حراسة المسار/الرابط/EXIF في المصدّرات نفسها.
     """
+    if plan is None:
+        return None, 0
     guarded = bool(anonymize or withhold)
     manifest = load_keyframe_manifest(job_dir) if guarded else None
     if guarded and manifest is None and not manifest_required:
@@ -365,6 +367,8 @@ def scrub_value(text: object, names: Iterable[str] = (),
 def scrub_plan(plan, *, anonymize: bool = True,
                names: Iterable[str] = ()):
     """نسخة خطة منقّاة النصّ كلّه. بلا إخفاء أسماء تبقى الأسرار محذوفة."""
+    if plan is None:
+        return None
     clean = plan.model_copy(deep=True)
     if not anonymize:
         # الأسرار/البريد/الهاتف لا تخرج ولو عطّل المستخدم إخفاء الأسماء.
@@ -389,6 +393,8 @@ def scrub_plan(plan, *, anonymize: bool = True,
 def scrub_metadata(metadata, *, anonymize: bool = True,
                    names: Iterable[str] = ()):
     """ميتاداتا بلا اسم شخص في اسم المصدر/مساره (غلاف وبيانات وصفية)."""
+    if metadata is None:
+        return None
     clean = metadata.model_copy(deep=True)
     if anonymize:
         filename = scrub_value(clean.filename, names, detect_names=anonymize)

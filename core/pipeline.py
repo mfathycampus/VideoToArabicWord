@@ -542,19 +542,19 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             job.finish()
             self._keep_glossary_candidates(job.job_dir)
             if not self.config.application.keep_temp_on_success:
-                self._cleanup_temp(job.job_dir)
+                self._cleanup_temp(getattr(job, "job_dir", None))
             emit(Stage.DOCUMENT, 1.0, "اكتملت المعالجة بنجاح.")
             self._fill_audit(audit, job)
             return result
         except PipelineCancelledError:
             job.cancel()
             if not self.config.application.keep_temp_on_success:
-                self._cleanup_temp(job.job_dir)
+                self._cleanup_temp(getattr(job, "job_dir", None))
             logger.info("أُلغيت المهمة بطلب المستخدم.")
             raise
         except Exception as exc:
             if not self.config.application.keep_temp_on_success:
-                self._cleanup_temp(job.job_dir)
+                self._cleanup_temp(getattr(job, "job_dir", None))
             job.fail(f"{type(exc).__name__}: {exc}")
             logger.exception("فشل الـ pipeline")
             raise
@@ -649,7 +649,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         # و«مثبّت ناقص»، ويقول ما ينقص وأين.
         self.model_manager.ensure_available(name, allow_download=False)
 
-    def _cleanup_temp(self, job_dir: Path) -> None:
+    def _cleanup_temp(self, job_dir) -> None:
+        if not job_dir:
+            return
         temp = job_dir / "temp"
         if temp.exists():
             shutil.rmtree(temp, ignore_errors=True)

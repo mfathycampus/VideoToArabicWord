@@ -308,12 +308,16 @@ def find_qr_boxes(image_path) -> list[dict]:
         except Exception:                               # noqa: BLE001
             pass
     for variant in (image, cv2.bitwise_not(image)):
-        for scale in (1.0, 0.5, 0.75, 1.5, 2.0, 3.0):
+        for scale in (1.0, 0.5, 0.75, 1.5, 2.0, 2.5, 3.0, 4.0):
+            if scale >= 4 and max(image.shape[:2]) > 2000:
+                continue  # 4K مكبّرة أربعًا عبء بلا فائدة: الرمز كبير أصلًا
             try:
                 probe = variant if scale == 1.0 else cv2.resize(
                     variant, None, fx=scale, fy=scale,
                     interpolation=(cv2.INTER_AREA if scale < 1
-                                   else cv2.INTER_CUBIC))
+                                   else cv2.INTER_NEAREST
+                                   if scale >= 4 else cv2.INTER_LINEAR
+                                   if scale == 2.5 else cv2.INTER_CUBIC))
             except Exception:                           # noqa: BLE001
                 continue
             for detector in detectors:

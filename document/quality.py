@@ -822,7 +822,8 @@ def evaluate(plan: DocumentPlan,
         violations.append(f"{missing} مقطعًا لم يصل إلى الخطة (ADR-010)")
     if not plan.sections and (plan.total_segments_in or plan.total_figures_in):
         violations.append("الخطة بلا أقسام رغم وجود محتوى مصدر")
-    if not any(s.blocks for s in plan.sections):
+    if not any(s.blocks for s in plan.sections) and (
+            plan.total_segments_in or plan.total_figures_in):
         violations.append(
             "الدليل فارغ: لا خطوات ولا فقرات ولا لقطات — "
             "تحقق من الصوت واللقطات المحجوبة ثم أعد المعالجة")

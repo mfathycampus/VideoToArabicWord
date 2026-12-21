@@ -66,13 +66,15 @@ class OutputsMixin:
         anonymize = getattr(self.config.document, "anonymize_names", False)
         withhold = getattr(self.config.document,
                            "withhold_sensitive_screens", False)
-        plan = scrub_plan(plan, anonymize=anonymize)
-        plan, _dropped = gate_plan_figures(
-            plan, Path(images_dir).parent, Path(images_dir),
-            anonymize=anonymize, withhold=withhold,
-            manifest_required=False)
-        metadata = scrub_metadata(metadata, anonymize=anonymize)
-        strip_referenced_images_in_place(plan, Path(images_dir))
+        if plan is not None:
+            plan = scrub_plan(plan, anonymize=anonymize)
+            plan, _dropped = gate_plan_figures(
+                plan, Path(images_dir).parent, Path(images_dir),
+                anonymize=anonymize, withhold=withhold,
+                manifest_required=False)
+            strip_referenced_images_in_place(plan, Path(images_dir))
+        if metadata is not None:
+            metadata = scrub_metadata(metadata, anonymize=anonymize)
         if app_gate.export_allowed("docx"):
             gen = generator or self.document_generator
             gen.generate(plan, metadata, images_dir, target_docx)

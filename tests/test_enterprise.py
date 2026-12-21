@@ -405,7 +405,8 @@ def test_a_broken_policy_file_never_stops_the_program(tmp_path, monkeypatch):
     الملفّ التالف لا يُطلق ما قصد المسؤول منعه؛ تُمنع السحابة وحدها."""
     _write_policy(tmp_path, "allow_cloud_ai: [هذا ليس منطقيًّا\n", monkeypatch)
     config = AppConfig.load(None)
-    assert set(config.policy_locked) == {"allow_cloud_ai", "allow_cloud_images"}
+    assert set(config.policy_locked) == {
+        "allow_cloud_ai", "allow_cloud_images", "allow_screen_guide"}
     assert config.rewrite.provider == "ollama"
 
 
