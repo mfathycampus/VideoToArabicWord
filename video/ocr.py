@@ -381,6 +381,75 @@ def _merge_words(main: list[dict], extra: list[dict]) -> list[dict]:
     return merged
 
 
+def _looks_sideways(words: list[dict]) -> bool:
+    """أغلب الكلمات أطول منها أعرض بكثير: النصّ مدوّر 90 درجة.
+
+    تسجيل شاشة بهاتف مدوّر يخرج لقطات نصّها جانبيّ: OCR يقرأ شظايا
+    مشوّشة، وقواعد الطمس تبني عليها «صفوفًا» رأسية تمحو نصف اللقطة
+    (رُصد في rotated_90: نصف الصورة أسود). القراءة بالاتجاه الصحيح
+    هي الإصلاح، لا تخفيف الطمس.
+    """
+    sized = [w for w in words if w["width"] > 0 and w["height"] > 0]
+    if len(sized) < 4:
+        return False
+    tall = sum(1 for w in sized if w["height"] > 1.5 * w["width"])
+    return tall >= 0.6 * len(sized)
+
+
+def _ocr_sideways(image_path: Path, timeout_seconds: float
+                  ) -> Optional[tuple[str, list[dict]]]:
+    """يجرّب تدوير الصورة 90° في الاتجاهين ويعيد الأفضل قراءةً.
+
+    الإحداثيات تُعاد إلى الصورة الأصلية فتبقى صناديق الطمس صحيحة
+    الموضع. ``None`` إن لم تتفوّق أيّ قراءة مدوّرة بوضوح.
+    """
+    try:
+        from PIL import Image
+    except Exception:                       # noqa: BLE001
+        return None
+    best: Optional[tuple[float, str, list[dict]]] = None
+    try:
+        with Image.open(image_path) as image:
+            width, height = image.size
+            variants = (
+                # PIL: ‏ROTATE_90 عكس عقارب الساعة، ROTATE_270 معها.
+                (Image.Transpose.ROTATE_90, "ccw"),
+                (Image.Transpose.ROTATE_270, "cw"),
+            )
+            with tempfile.TemporaryDirectory(prefix="ocr_rot_") as tmp:
+                for transpose, direction in variants:
+                    rotated = Path(tmp) / f"{direction}.png"
+                    image.transpose(transpose).save(rotated)
+                    ran = _ocr_tsv(rotated, timeout_seconds)
+                    if ran is None:
+                        continue
+                    raw, scale = ran
+                    text = _clean(_confident_lines(raw))
+                    words = _words(raw, scale)
+                    for word in words:
+                        left, top = word["left"], word["top"]
+                        w, h = word["width"], word["height"]
+                        if direction == "ccw":
+                            word.update(left=width - (top + h), top=left,
+                                        width=h, height=w)
+                        else:
+                            word.update(left=top,
+                                        top=height - (left + w),
+                                        width=h, height=w)
+                        block, par, line = word["line"]
+                        word["line"] = (f"rot-{block}", par, line)
+                    score = sum(w["conf"] for w in words
+                                if len(w["text"]) >= 2 and w["conf"] >= 40)
+                    if best is None or score > best[0]:
+                        best = (score, text, words)
+    except Exception as exc:                # noqa: BLE001
+        logger.debug(f"تعذّرت قراءة OCR المدوّرة ({exc})")
+        return None
+    if best is None or not best[1]:
+        return None
+    return best[1], best[2]
+
+
 def extract_text_and_words(image_path: Path, timeout_seconds: float = 20.0
                            ) -> tuple[str, list[dict]]:
     """النصّ الموثوق + كل كلمة بإحداثياتها في الصورة الأصلية.
@@ -425,6 +494,11 @@ def extract_text_and_words(image_path: Path, timeout_seconds: float = 20.0
             if additions:
                 text = "\n".join([text, *additions]) if text else \
                     "\n".join(additions)
+    if _looks_sideways(words):
+        sideways = _ocr_sideways(Path(image_path),
+                                 max(5.0, timeout_seconds * 0.75))
+        if sideways is not None:
+            return OcrResult(sideways)
     return OcrResult((text, words))
 
 

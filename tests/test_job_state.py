@@ -100,3 +100,18 @@ def test_retry_then_permanent_failure(tmp_path):
         assert job.state.status == JobStatus.RECOVERABLE
     job.fail("boom")
     assert job.state.status == JobStatus.FAILED
+
+
+def test_refreshed_artifact_survives_resume(tmp_path):
+    """بيان أُعيدت كتابته عمدًا (تجريد EXIF) لا يُسقَط عند الاستئناف."""
+    video = tmp_path / "v.mp4"; video.write_bytes(b"x")
+    job = JobManager.create_or_resume(tmp_path / "job", video)
+    job.save_artifact("keyframes", "keyframes.json", '{"keyframes": []}',
+                      processing_fingerprint="fp")
+    job.complete_stage(Stage.KEYFRAMES)
+    (tmp_path / "job" / "keyframes.json").write_text(
+        '{"keyframes": [{"checksum": "new"}]}', encoding="utf-8")
+    job.refresh_artifact_checksum("keyframes")
+    resumed = JobManager.create_or_resume(tmp_path / "job", video)
+    assert resumed.is_stage_complete(Stage.KEYFRAMES)
+    assert resumed.has_artifact("keyframes", "fp")

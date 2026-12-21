@@ -72,10 +72,11 @@ def test_suggestions_need_approval_and_names_are_blocked(app, store, tmp_path):
              dialog.suggestions.item(i) for i in range(dialog.suggestions.count())}
     correction = items[("PowerSchool", "correction")]
     screen = items[("Attendance", "screen")]
-    name = items[("Sara Alharbi", "screen")]
+    # اسم الشخص لا يُحفظ أصلًا في مرشّحات الشاشة (تنقية الخصوصية عند
+    # الحفظ) — فلا يظهر معطّلًا في الاقتراحات كما كان قبل تدقيق اليوم 2.
+    assert ("Sara Alharbi", "screen") not in items
     assert correction.checkState() == Qt.CheckState.Checked     # كتبه المعلّم
     assert screen.checkState() == Qt.CheckState.Unchecked       # قد لا يُنطق
-    assert not (name.flags() & Qt.ItemFlag.ItemIsEnabled)
 
     dialog.add_checked()
     terms = {t.text: t for t in store.terms("تدريب PowerSchool")}

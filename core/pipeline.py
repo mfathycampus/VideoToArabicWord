@@ -345,6 +345,15 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         target = self._generate_document(
             plan, metadata, job_dir / "keyframes", target,
             generator=generator)
+        # كما في مرحلة المستند: التجريد أعاد كتابة بيان اللقطات،
+        # فبصمة سجلّ المهمة تُحدَّث وإلا سقط الاستئناف التالي.
+        if (job_dir / JobManager.STATE_FILENAME).is_file():
+            try:
+                JobManager.create_or_resume(
+                    job_dir, Path(metadata.path)).refresh_artifact_checksum(
+                        "keyframes")
+            except Exception as exc:          # noqa: BLE001
+                logger.warning(f"تعذّر تحديث بصمة بيان اللقطات: {exc}")
         logger.info(f"أُعيد بناء المستند: {target}")
 
         transcript = None
@@ -907,6 +916,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         emit(Stage.DOCUMENT, 0.5, "كتابة المستند…")
         output_docx = self._generate_document(
             plan, metadata, images_dir, output_docx)
+        # التجريد داخل _generate_document أعاد كتابة keyframes.json:
+        # حدّث بصمة سجلّها وإلا أُعيدت اللقطات والخطة في كل استئناف.
+        job.refresh_artifact_checksum("keyframes")
         plan_artifact = job.state.artifacts.get("plan")
         document_fp = self._stage_fp(
             Stage.DOCUMENT, video_path, clip,

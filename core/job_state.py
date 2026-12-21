@@ -334,6 +334,23 @@ class JobManager:
         )
         self.persist()
 
+    def refresh_artifact_checksum(self, key: str) -> None:
+        """يحدّث بصمة ناتج أُعيدت كتابته عمدًا بعد تسجيله.
+
+        تجريد EXIF اللقطات في مرحلة المستند يعيد كتابة ``keyframes.json``
+        ببصمات الصور المجرّدة، فتبقى بصمة السجلّ للنسخة قبل التجريد:
+        عند الاستئناف يُعدّ الناتج تالفًا فتُسقَط اللقطات والخطة
+        والمستند وتُعاد كلها في كل تشغيل بلا أي تغيير.
+        """
+        ref = self.state.artifacts.get(key)
+        if ref is None:
+            return
+        path = self._artifact_path(key, ref)
+        if path is None or not path.is_file():
+            return
+        ref.checksum = file_checksum(path)
+        self.persist()
+
     #: نواتج تكتبها المهمّة داخل مجلدها دائمًا (‏``save_artifact`` والصوت).
     #: لا يجوز أن يشير سجلّها إلى خارجه. ما عداها (المستند، الترجمات،
     #: الترجمة المرئية…) يُسجَّل بمسار مطلق عمدًا في مجلد الإخراج.

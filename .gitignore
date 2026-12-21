@@ -44,6 +44,8 @@ acceptance_out/
 
 # نواتج القياس والقبول (تُولَّد بالتشغيل)
 acceptance_report.json
+prepush_report.json
+.prepush-tmp/
 asr_benchmark.json
 wer_*.json
 
