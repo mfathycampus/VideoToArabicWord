@@ -261,13 +261,22 @@ def test_merge_gate_and_stale_destination(tmp_path):
     assert [p.name for p in merged_images] == ["p02_redacted.jpg"]
 
 
+def _symlink_or_skip(link: Path, target: Path) -> None:
+    # إنشاء رابط رمزي على Windows يحتاج صلاحية/وضع مطوّر — غيابها
+    # تخطٍّ لا فشل (نفس نمط test_model_local_path وtest_release_1_23_0).
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("لا صلاحية لإنشاء رابط رمزي هنا")
+
+
 def test_collect_images_replaces_stale_and_rejects_symlink(tmp_path):
     from document.merge import MergePart, collect_images
 
     images = tmp_path / "keyframes"
     _img(images / "used.jpg", color=(10, 20, 30))
     outside = _img(tmp_path / "outside.jpg", exif=True)
-    (images / "linked.jpg").symlink_to(outside)
+    _symlink_or_skip(images / "linked.jpg", outside)
     plan = DocumentPlan(title="t", sections=[DocumentSection(
         title="s", blocks=[
             DocumentBlock(kind="figure", image_id=1,
@@ -288,7 +297,7 @@ def test_exporters_strip_exif_symlink_and_traversal(tmp_path):
     images = tmp_path / "keyframes"
     _img(images / "original.jpg", exif=True)
     outside = _img(tmp_path / "outside.jpg", exif=True)
-    (images / "linked.jpg").symlink_to(outside)
+    _symlink_or_skip(images / "linked.jpg", outside)
     from document.exporters.html_export import _render_figure
 
     traversal = _render_figure(

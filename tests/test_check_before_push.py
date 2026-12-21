@@ -5,6 +5,7 @@
 الاختبارات تثبّت القواعد الثلاث: كل البوابات، فشل مغلق عند نقص
 البيئة، وشجرة نظيفة مطابقة.
 """
+import sys
 from pathlib import Path
 
 from tools import check_before_push as gate
@@ -60,10 +61,22 @@ def test_branch_behind_remote_blocks(monkeypatch):
 
 
 def test_missing_lock_env_blocks_not_skips(tmp_path):
+    # sys.executable لا "python3.12" حرفيًا: الاسم الحرفي غائب على
+    # Windows ووظيفة Ubuntu/Python 3.10، فأسقط CI في ثلاث مصفوفات
+    # ونجح في Ubuntu 3.12 وحدها حيث المفسّر مثبَّت بهذا الاسم.
     report = gate.Report()
-    gate.check_environment(report, "python3.12",
+    gate.check_environment(report, sys.executable,
                            str(tmp_path / "nope" / "python"))
     assert any("مفسّر القفل غائب" in b for b in report.blockers)
+    assert not report.ok
+
+
+def test_missing_interpreter_blocks_not_crashes(tmp_path):
+    """مفسّر غائب مانعٌ مبلَّغ — البوابة تفشل مغلقة ولا تنهار."""
+    report = gate.Report()
+    gate.check_environment(report, str(tmp_path / "no-such-python"),
+                           str(tmp_path / "nope" / "python"))
+    assert report.blockers
     assert not report.ok
 
 

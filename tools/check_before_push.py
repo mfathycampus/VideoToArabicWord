@@ -84,9 +84,15 @@ class Report:
 
 def _run(cmd: list[str], env: dict | None = None,
          cwd: Path = ROOT) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace",
-                          env={**os.environ, **(env or {})})
+    try:
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace",
+                              env={**os.environ, **(env or {})})
+    except OSError as exc:
+        # أداة/مفسّر غائب (python3.12 على Windows أو وظيفة 3.10 مثلًا)
+        # مانعٌ يُبلَّغ لا انهيار: البوابة تفشل مغلقة ولا تسقط باستثناء.
+        return subprocess.CompletedProcess(
+            cmd, 127, "", f"{cmd[0]}: {exc.strerror or exc}")
 
 
 def _git(*args: str) -> str:
