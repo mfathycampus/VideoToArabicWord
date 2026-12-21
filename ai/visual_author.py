@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ai.providers import (
+    FatalProviderError,
     LLMProvider,
     ResponseTruncatedError,
     RewriteUnavailableError,
@@ -52,6 +53,16 @@ from config.schemas import (
     KeyframeMetadata,
     TranscriptionResult,
 )
+from document.planner import (
+    TimelinePlanner,
+    _is_greeting_or_closing,
+    _is_person_text,
+    clean_step_sequence,
+    correct_step_count,
+    derived_section_title,
+    is_generic_title,
+)
+from document.quality import step_support, unsupported_in_text
 from utils.logger import logger
 from utils.timestamps import seconds_to_display
 
@@ -96,6 +107,11 @@ SYSTEM_PROMPT = """أنت كاتب أدلّة تقنية ومحرّر عربي �
 - خطوة تُرى على الشاشة: "img". خطوة قيلت: "s". كلاهما إن اجتمعا.
 - إن كتبت كتلةً لا يقولها الكلام ولا تُظهرها لقطة (ربطٌ أو استنتاج تحتاجه الخطوات)،
   فاجعل "src": {} — تظهر للقارئ «مقترحة — راجعها». لا تخترع أرقامًا لتملأ الحقل.
+
+قواعد الخطوات: كل خطوة فعل واحد فقط. التصحيح الذاتي في الكلام («اضغط Delete. لا، اضغط Archive بدل Delete»)
+يُكتب بصورته النهائية وحدها، ولا تُكتب الصورة المصحَّحة. التحذير («لا تضغط Publish قبل المراجعة») note لا step.
+لا تكرّر خطوة أو شبهها، ولا ترقّم الخطوات بنفسك. عناوين الأقسام تعكس المراحل: لا «الجزء الأول» ولا اسم شخص.
+إن ذكرت عدد خطوات في الملخّص فليطابق عدد خطوات المستند فعليًا، وإلا فلا تذكره. لا تحية ولا حشو ولا سؤال جانبي.
 
 الأسلوب: عربية فصحى معاصرة واضحة ومختصرة، بلا حشو ولا مخاطبة للقارئ عن المهمّة نفسها
 ولا ذكر للتسجيل أو المتحدّث («يقول المتحدّث»، «في هذا الفيديو»).
@@ -226,7 +242,11 @@ def _crop_focus(images_dir: Path, filename: str,
     try:
         from PIL import Image
 
-        source = images_dir / filename
+        from document.privacy import safe_image_path
+
+        source = safe_image_path(Path(images_dir), filename)
+        if source is None:
+            return None
         with Image.open(source) as image:
             width, height = image.size
             left, top, right, bottom = (box[0] * width, box[1] * height,
@@ -242,6 +262,9 @@ def _crop_focus(images_dir: Path, filename: str,
             key = "-".join(f"{v:.2f}" for v in box)
             name = f"{Path(filename).stem}_focus_{key}.jpg"
             crop.save(images_dir / name, "JPEG", quality=88)
+        from document.privacy import register_derived_image
+
+        register_derived_image(Path(images_dir), name, filename)
         return name
     except Exception as exc:
         logger.warning(f"تعذّر قصّ منطقة التركيز من {filename}: {exc}")
@@ -545,6 +568,32 @@ def merge_repeated_sections(sections: List[DocumentSection]) -> List[DocumentSec
     return merged
 
 
+def _sanitize_abstract(abstract: str, key_points: List[str], corpus: str,
+                       actual_steps: int, section_count: int
+                       ) -> Tuple[str, List[str]]:
+    """ملخّص لا يعد بما ليس: جملة برقم أو زرّ مخترع تُحذف، وعدد
+    الخطوات يُصحَّح إلى الفعلي، وقاعدة إعادة الترقيم تُعلن."""
+    sentences = [part.strip() for part in
+                 re.split(r"(?<=[.؟!])\s+", abstract or "") if part.strip()]
+    kept = []
+    for sentence in sentences:
+        flagged = unsupported_in_text(sentence, corpus)
+        if flagged["latin"] or flagged["numbers"]:
+            continue
+        kept.append(sentence)
+    abstract = correct_step_count(" ".join(kept), actual_steps)
+    if actual_steps and section_count > 1 and \
+            "يبدأ من 1 في كل قسم" not in abstract:
+        abstract = (abstract + " ترقيم الخطوات يبدأ من 1 في كل قسم.").strip()
+    points = []
+    for point in key_points or []:
+        flagged = unsupported_in_text(point, corpus)
+        if flagged["latin"] or flagged["numbers"]:
+            continue
+        points.append(correct_step_count(point, actual_steps))
+    return abstract, points
+
+
 class VisualAuthor:
     """يبني ``DocumentPlan`` من اللقطات والتفريغ عبر نموذج مرئي."""
 
@@ -564,6 +613,7 @@ class VisualAuthor:
                    fallback_title: str, subtitle: str = "",
                    duration_seconds: float = 0.0,
                    progress_callback: Optional[Callable[[float, str], None]] = None,
+                   cancel_token=None,
                    ) -> DocumentPlan:
         if not keyframes:
             raise RewriteUnavailableError("لا لقطات للمؤلّف المرئي.")
@@ -578,6 +628,8 @@ class VisualAuthor:
 
         authored: List[_Authored] = []
         for index, chunk in enumerate(chunks, start=1):
+            if cancel_token is not None:
+                cancel_token.raise_if_cancelled()
             if progress_callback:
                 progress_callback((index - 1) / (len(chunks) + 1),
                                   f"كتابة المستند من اللقطات: الجزء {index} من {len(chunks)}")
@@ -596,15 +648,22 @@ class VisualAuthor:
         title, abstract, key_points = head.title, head.abstract, head.key_points
         if len(authored) > 1:
             title, abstract, key_points = self._outline(authored, fallback_title)
-        if not title or _is_degenerate_title(title):
+        if not title or _is_degenerate_title(title) or \
+                is_generic_title(title) or _is_person_text(title):
             title = fallback_title
 
         plan = self._assemble(authored, keyframes, list(transcript.segments),
                               images_dir=images_dir)
         plan.title = title
         plan.subtitle = subtitle or self._subtitle(head.doc_type)
-        plan.abstract = abstract
-        plan.key_points = key_points[:6]
+        corpus = " ".join(_seg_text(s) for s in segments) + " " + " ".join(
+            (k.ocr_text or "") for k in keyframes) + " " + " ".join(
+            b.ocr_text or "" for sec in plan.sections for b in sec.blocks)
+        actual_steps = sum(1 for sec in plan.sections for b in sec.blocks
+                           if b.kind == "step")
+        plan.abstract, plan.key_points = _sanitize_abstract(
+            abstract, key_points[:6], corpus, actual_steps,
+            len(plan.sections))
         plan.generated_by = (f"ai:{self.provider.info.name}/"
                              f"{getattr(self.provider, 'model', '') or 'default'}"
                              "+vision")
@@ -646,7 +705,23 @@ class VisualAuthor:
             start = 0.0 if index == 0 else group[0].timestamp
             end = groups[index + 1][0].timestamp if index + 1 < len(groups) else end_time + 1
             chunk_segments = [s for s in segments if start <= s.start < end]
-            chunks.append(_Chunk(group, chunk_segments, start, end))
+            # سقف النصّ يشمل كلام المقدمة والخاتمة: شاشة ثابتة طويلة
+            # بلقطة واحدة كانت جزءًا واحدًا يحمل التفريغ كله.
+            pieces: List[List[AudioSegment]] = []
+            piece: List[AudioSegment] = []
+            size = 0
+            for segment in chunk_segments:
+                length = len(_seg_text(segment))
+                if piece and size + length > self.config.max_transcript_chars:
+                    pieces.append(piece)
+                    piece, size = [], 0
+                piece.append(segment)
+                size += length
+            if piece or not pieces:
+                pieces.append(piece)
+            for piece_index, piece in enumerate(pieces):
+                chunks.append(_Chunk(
+                    group if piece_index == 0 else [], piece, start, end))
         return chunks
 
     def _encode(self, path: Path) -> Optional[str]:
@@ -842,12 +917,166 @@ class VisualAuthor:
                     if text:
                         blocks.append({"kind": kind, "text": text,
                                        **_evidence(raw, segment_ids, sent)})
+            doc_type = str(data.get("doc_type") or "").strip().lower()
+            if doc_type == "procedure":
+                blocks = [b for b in blocks if not (
+                    b["kind"] == "paragraph"
+                    and _is_greeting_or_closing(b.get("text") or ""))]
+            blocks = clean_step_sequence(blocks)
+            # الشكل بعد الخطوة التي تستشهد به، لا قبلها، ومصدر الخطوة
+            # التي تليها لقطتها يُستكمل قبل فحص الوفاء.
+            for figure in [b for b in blocks if b["kind"] == "figure"]:
+                citing = next((b for b in blocks if b["kind"] == "step"
+                               and figure["id"] in (b.get("img") or [])), None)
+                if citing is not None and blocks.index(figure) < blocks.index(citing):
+                    blocks.remove(figure)
+                    blocks.insert(blocks.index(citing) + 1, figure)
             _figure_after_step(blocks)
+            # وفاء كل كتلة لمصدرها المستشهد به: رقم أو زرّ مخترع يُحجب
+            # عن الترقيم ملاحظةَ مراجعة، وخطوة لا تقاطع لها مع مقطعها
+            # تُوسم مقترحة بدل أن تمرّ عادية باستشهاد شكلي.
+            seg_texts = {seg.id: _seg_text(seg) for seg in chunk.segments}
+            screen_by_id = {b["id"]: b.get("screen_text") or ""
+                            for b in blocks if b["kind"] == "figure"}
+            chunk_corpus = " ".join(seg_texts.values()) + " " + " ".join(
+                (k.ocr_text or "") for k in sent.values()) + " " + " ".join(
+                screen_by_id.values())
+            checked: List[dict] = []
+            previous_text = ""
+            for block in blocks:
+                if block["kind"] == "figure":
+                    caption = block.get("caption") or ""
+                    corpus = " ".join([
+                        block.get("screen_text") or "",
+                        sent[block["id"]].ocr_text or "",
+                        " ".join(seg_texts.values())])
+                    flagged = unsupported_in_text(caption, corpus)
+                    if flagged["latin"] or flagged["numbers"]:
+                        block = {**block, "caption": _fallback_caption(
+                            previous_text, "")}
+                    checked.append(block)
+                    continue
+                corpus = " ".join(
+                    [seg_texts.get(i, "") for i in block.get("s") or []]
+                    + [(sent[i].ocr_text or "") + " " + screen_by_id.get(i, "")
+                       for i in block.get("img") or [] if i in sent])
+                if block["kind"] == "bullets":
+                    items = []
+                    for item in block.get("items") or []:
+                        flagged = unsupported_in_text(item, corpus) \
+                            if corpus.strip() else {"latin": [],
+                                                    "numbers": []}
+                        if not (flagged["latin"] or flagged["numbers"]):
+                            items.append(item)
+                    if items:
+                        checked.append({**block, "items": items})
+                    continue
+                verdict, flagged = step_support(block.get("text") or "", corpus)
+                if verdict == "blocked" and block["kind"] in (
+                        "step", "note", "paragraph"):
+                    block = {**block, "kind": "note",
+                             "text": "يحتاج مراجعة — لم يرد في المصدر ("
+                                     + "، ".join(flagged) + "): "
+                                     + (block.get("text") or ""),
+                             "s": [], "img": [], "declared": True}
+                elif verdict == "marked" and block["kind"] in ("step", "note"):
+                    block = {**block, "s": [], "img": [], "declared": True}
+                checked.append(block)
+                if block.get("text"):
+                    previous_text = block["text"]
+            blocks = checked
             title = self._clean(raw_section.get("title"))
+            if not title or is_generic_title(title) or _is_person_text(title):
+                derived = derived_section_title(
+                    [b.get("text") or "" for b in blocks
+                     if b["kind"] == "step"])
+                if derived:
+                    title = derived
+            summary = self._clean(raw_section.get("summary"))
+            flagged = unsupported_in_text(summary, chunk_corpus)
+            if flagged["latin"] or flagged["numbers"]:
+                summary = ""
             if blocks:
                 sections.append({"title": title,
-                                 "summary": self._clean(raw_section.get("summary")),
+                                 "summary": summary,
                                  "blocks": blocks})
+
+        # كتل القسم بترتيب زمن أدلّتها: تحذير قيل قبل خطوة لا يخرج
+        # بعدها لأن النموذج رتّبه كذلك. بلا دليل يُرسى على سابقه.
+        seg_starts_all = {seg.id: seg.start for seg in chunk.segments}
+        for section in sections:
+            def block_time(block: dict) -> Optional[float]:
+                if block["kind"] == "figure":
+                    return sent[block["id"]].timestamp
+                spoken = [seg_starts_all[i] for i in block.get("s") or []
+                          if i in seg_starts_all]
+                if spoken:
+                    return min(spoken)
+                seen = [sent[i].timestamp for i in block.get("img") or []
+                        if i in sent]
+                return min(seen) if seen else None
+
+            times = [block_time(block) for block in section["blocks"]]
+            anchored: List[float] = []
+            last = next((t for t in times if t is not None), 0.0)
+            for value in times:
+                if value is not None:
+                    last = value
+                anchored.append(last)
+            # انقلاب زمني صغير ترتيب منطقي من النموذج؛ الكبير وحده
+            # (تحذير بعد خطوة لاحقة بدقيقة) يُعاد ترتيبه.
+            inversion = max(
+                (a - b for a, b in zip(anchored, anchored[1:])), default=0)
+            if inversion > 60:
+                section["blocks"] = [block for _, block in sorted(
+                    zip(anchored, section["blocks"]),
+                    key=lambda pair: pair[0])]
+            for figure in [b for b in section["blocks"]
+                           if b["kind"] == "figure"]:
+                citing = next(
+                    (b for b in section["blocks"] if b["kind"] == "step"
+                     and figure["id"] in (b.get("img") or [])), None)
+                if citing is not None and section["blocks"].index(figure) \
+                        < section["blocks"].index(citing):
+                    section["blocks"].remove(figure)
+                    section["blocks"].insert(
+                        section["blocks"].index(citing) + 1, figure)
+
+        # تكرار وتصحيح يعبران حدود الأقسام: التنظيف على التسلسل كاملًا.
+        flat = [{**block, "_section": index}
+                for index, section in enumerate(sections)
+                for block in section["blocks"]]
+        cleaned_flat = clean_step_sequence(flat)
+        for index, section in enumerate(sections):
+            section["blocks"] = [
+                {k: v for k, v in block.items() if k != "_section"}
+                for block in cleaned_flat if block["_section"] == index]
+        sections = [section for section in sections if section["blocks"]]
+
+        # ترتيب الأقسام بزمن أدلّتها لا بترتيب النموذج وحده.
+        seg_starts = {s.id: s.start for s in chunk.segments}
+
+        def section_time(section: dict) -> Optional[float]:
+            times = []
+            for block in section["blocks"]:
+                if block["kind"] == "figure":
+                    times.append(sent[block["id"]].timestamp)
+                times += [seg_starts[i] for i in block.get("s") or []
+                          if i in seg_starts]
+            return min(times) if times else None
+
+        if sections:
+            # قسم بلا دليل زمني لا يلغي إعادة الترتيب كلها: يُرسى على
+            # زمن سابقه المؤرّخ (أو لاحقه إن كان أولًا) ويبقى بعده.
+            times = [section_time(section) for section in sections]
+            anchored: List[float] = []
+            last = next((t for t in times if t is not None), 0.0)
+            for value in times:
+                if value is not None:
+                    last = value
+                anchored.append(last)
+            sections = [section for _, section in sorted(
+                zip(anchored, sections), key=lambda pair: pair[0])]
 
         omitted: List[int] = []
         for value in data.get("omit") or []:
@@ -862,31 +1091,59 @@ class VisualAuthor:
         # تعود إلى موضعها الزمني. الصمت عنها ليس قرارًا باستبعادها.
         forgotten = [k for i, k in sent.items() if i not in used and i not in omitted]
         if forgotten and sections:
+            seg_times = {s.id: s.start for s in chunk.segments}
             for keyframe in forgotten:
-                self._insert_by_time(sections, keyframe, sent)
+                self._insert_by_time(sections, keyframe, sent, seg_times)
                 used.add(keyframe.image_id)
             logger.info(f"أُعيدت {len(forgotten)} لقطة لم يذكرها النموذج إلى مواضعها.")
         if not sections:
             raise RewriteUnavailableError("ردّ المؤلّف المرئي بلا أقسام قابلة للاستعمال.")
 
         doc_type = str(data.get("doc_type") or "").strip().lower()
+        corpus = " ".join(_seg_text(seg) for seg in chunk.segments) + " " + \
+            " ".join((k.ocr_text or "") for k in sent.values()) + " " + \
+            " ".join(block.get("screen_text") or ""
+                     for section in sections for block in section["blocks"]
+                     if block["kind"] == "figure")
+        actual_steps = sum(1 for section in sections
+                           for block in section["blocks"]
+                           if block["kind"] == "step")
+        abstract, key_points = _sanitize_abstract(
+            self._clean(data.get("abstract")),
+            [self._clean(p) for p in data.get("key_points") or []
+             if self._clean(p)],
+            corpus, actual_steps, len(sections))
+        title = self._clean(data.get("title"))
+        if is_generic_title(title) or _is_person_text(title):
+            title = ""
         return _Authored(
             doc_type=doc_type if doc_type in _DOC_TYPES else "",
-            title=self._clean(data.get("title")),
-            abstract=self._clean(data.get("abstract")),
-            key_points=[self._clean(p) for p in data.get("key_points") or []
-                        if self._clean(p)],
+            title=title,
+            abstract=abstract,
+            key_points=key_points,
             sections=sections,
             omitted=omitted)
 
     @staticmethod
     def _insert_by_time(sections: List[dict], keyframe: KeyframeMetadata,
-                        sent: Dict[int, KeyframeMetadata]) -> None:
-        """يُدرج لقطة بعد آخر لقطة أقدم منها زمنًا، وإلا في آخر المستند."""
+                        sent: Dict[int, KeyframeMetadata],
+                        seg_times: Optional[Dict[int, float]] = None) -> None:
+        """يُدرج لقطة بعد آخر كتلة أقدم منها زمنًا (خطوة أو لقطة)."""
+        seg_times = seg_times or {}
+
+        def block_time(block: dict) -> Optional[float]:
+            if block["kind"] == "figure":
+                return sent[block["id"]].timestamp
+            times = [seg_times[i] for i in block.get("s") or [] if i in seg_times]
+            times += [sent[i].timestamp for i in block.get("img") or []
+                      if i in sent]
+            return min(times) if times else None
+
         best: Optional[Tuple[int, int]] = None
         for s_index, section in enumerate(sections):
             for b_index, block in enumerate(section["blocks"]):
-                if block["kind"] == "figure" and sent[block["id"]].timestamp <= keyframe.timestamp:
+                when = block_time(block)
+                if when is not None and when <= keyframe.timestamp:
                     best = (s_index, b_index)
         entry = {"kind": "figure", "id": keyframe.image_id, "caption": "",
                  "screen_text": "", "focus": None}
@@ -906,6 +1163,8 @@ class VisualAuthor:
                 f"اسم الملف: {fallback_title}\nأقسام المستند:\n{listing}",
                 max_tokens=800, timeout=self.config.timeout_seconds)
             data = _extract_json(raw) or {}
+        except FatalProviderError:
+            raise
         except Exception as exc:
             logger.warning(f"تعذّر بناء عنوان المستند وملخّصه: {exc}")
             data = {}
@@ -935,6 +1194,18 @@ class VisualAuthor:
         omitted: List[int] = []
         figures_out = 0
         last_time = 0.0
+        seg_starts = {seg.id: seg.start for seg in segments}
+
+        def evidence_time(block: dict) -> Optional[float]:
+            # زمن القول أولًا: اللقطة المستشهد بها قد تسبق الخطوة
+            # بمرحلة كاملة، فأخذ الأصغر يرجع بالخطوة إلى غير زمنها.
+            spoken = [seg_starts[i] for i in block.get("s") or []
+                      if i in seg_starts]
+            if spoken:
+                return min(spoken)
+            seen = [by_id[i].timestamp for i in block.get("img") or []
+                    if i in by_id]
+            return min(seen) if seen else None
 
         for part in authored:
             omitted.extend(part.omitted)
@@ -942,6 +1213,8 @@ class VisualAuthor:
                 blocks: List[DocumentBlock] = []
                 times = [by_id[b["id"]].timestamp for b in raw["blocks"]
                          if b["kind"] == "figure"]
+                times += [t for t in (evidence_time(b) for b in raw["blocks"])
+                          if t is not None]
                 start = min(times) if times else last_time
                 last_time = max([start] + times)
                 last_text = ""
@@ -969,19 +1242,27 @@ class VisualAuthor:
                                 last_text, raw["title"]),
                             # ما قرأه النموذج على الشاشة — يغذّي فحص الوفاء
                             # للمصدر وتمييز الصور حين يغيب OCR.
-                            ocr_text=block["screen_text"] or keyframe.ocr_text))
+                            ocr_text=keyframe.ocr_text or block["screen_text"]))
                     elif kind == "bullets":
-                        blocks.append(DocumentBlock(kind="bullets", bullets=block["items"],
-                                                    **_provenance(block)))
+                        blocks.append(DocumentBlock(
+                            kind="bullets", bullets=block["items"],
+                            timestamp=evidence_time(block),
+                            **_provenance(block)))
                     else:
-                        blocks.append(DocumentBlock(kind=kind, text=block["text"],
-                                                    **_provenance(block)))
+                        # توقيت الخطوة من دليلها المستشهد به، لا None
+                        # ولا زمن مخترع.
+                        blocks.append(DocumentBlock(
+                            kind=kind, text=block["text"],
+                            timestamp=evidence_time(block),
+                            **_provenance(block)))
                 sections.append(DocumentSection(
                     title=raw["title"] or f"القسم {len(sections) + 1}",
                     level=1, summary=raw["summary"], start_timestamp=start,
                     blocks=blocks))
 
         sections = merge_repeated_sections(sections)
+        sections = TimelinePlanner._clean_sections(sections)
+        sections = [section for section in sections if section.blocks]
 
         # نسبة كل مقطع تفريغ إلى قسم واحد بزمنه: تتبّع لا تكرار.
         starts = [s.start_timestamp or 0.0 for s in sections]

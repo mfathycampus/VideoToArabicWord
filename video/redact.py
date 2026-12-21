@@ -10,9 +10,11 @@
 * يلتقط أسماء بالحروف اللاتينية كما تعرضها أنظمة المدارس: سطرٌ من
   كلمتين إلى أربع، كلٌّ منها تبدأ بحرف كبير، وليس فيها كلمة واجهة معروفة
   (``_UI_WORDS``) — و«Abdullah Omran» يُموَّه و«Math Education» يبقى.
-* وعناوين البريد الإلكتروني.
-* لا يلتقط الأسماء العربية المكتوبة على الشاشة، ولا الأسماء المنطوقة في
-  الكلام — الثانية تعالجها تعليمة الصياغة (``ai/rewriter.py``).
+* والأسماء العربية: اسم أول معروف + كلمة عربية، أو بعد وسم «الاسم:».
+* وعناوين البريد الإلكتروني، والأفاتار الملاصق للاسم.
+* حدود معلنة: اسم عربي خارج قائمة الأسماء الأولى وبلا وسم قد ينجو،
+  والأسماء المنطوقة في الكلام تعالجها تعليمة الصياغة (``ai/rewriter.py``)
+  وتنقية النص قبل الإرسال السحابي.
 
 والخطأ في اتجاه التمويه أرخص: كلمة واجهة مموَّهة لا تضرّ قارئًا،
 واسمٌ مكشوف لا يُستردّ بعد التوزيع.
@@ -47,6 +49,10 @@ _UI_WORDS = {w.lower() for w in """
     November December Sep Oct Nov Dec Jan Feb Mar Apr Jun Jul Aug
     Summary Details Overview Profile Logout Login Sign Student Students Parent
     Parents Staff Principal Department Library Sports Health Technology
+    Reviewers Reviewer Participants Participant Chat Meeting Meetings
+    Present Absent Late Attendance Dashboard Reports
+    Modify Course Courses Schedule Schedules Add Save Submit Update Create
+    Remove Delete Edit View Open Close Back Next Previous Continue Confirm
 """.split()}
 
 
@@ -83,6 +89,8 @@ _FIRST_NAMES = {w.lower() for w in """
     Hamada Esraa Israa Nahla Noha Nagwa Naglaa Hend Hadeer Hager Omnia Radwa
     Salwa Sanaa Nashwa Enas Inas Manar Menna Rahma Shereen Sherine Mohanad
     Muhannad Moaz Muath Obada Amgad Ayman Marwan Hesha Asham Shoubak
+    Priya Anjali Deepa Rahul Amit Rajesh Sunita Kavita Arjun Vikram Sneha
+    Pooja Rohit Neha Zayden Jayden Aiden Kayden Brayden
 """.split()}
 
 #: أسماء أوّل تُطابق كلمة واجهة أو جغرافيا — لا تكفي وحدها دليلًا حين
@@ -122,14 +130,153 @@ _NOT_SURNAME = {w.lower() for w in """
 """.split()}
 
 
+#: أسماء أولى عربية شائعة — تدقيق اليوم 2: الأسماء العربية على الشاشة
+#: لم تكن تُكتشف أصلًا. الغامض منها (نور/أمل/حياة) لا يكفي منفردًا.
+_AR_FIRST_NAMES = {w for w in """
+    محمد أحمد محمود مصطفى إبراهيم خالد عبدالله عبد الله علي عمر يوسف حسن
+    حسين سعيد سعد فهد فيصل ناصر سلطان تركي بدر ماجد وليد طارق سامي رامي
+    كريم هشام أيمن عمرو زياد بلال حمزة أنس أسامة مروان حاتم نادر وائل
+    إيهاب عادل أشرف حسام جمال رضا محسن فادي رائد سامر عزيز نواف مشعل
+    فاطمة مريم عائشة خديجة سارة نوره نورة هيا لمى ريم دانة هبة منى
+    أسماء آلاء دعاء رنا رشا هالة سلمى ليلى هند عبير شيماء إيمان أمل
+    حنان منال دلال غادة رزان لينا ياسمين ندى سحر وفاء ريماس جود ليان
+    تالا جنى ملك فرح ريتال سيدرا لطيفة حصة الجوهرة العنود موضي شيخة
+    حصة نوف رهف أريج بشاير لمياء تهاني أروى رغد شهد لميس وعد ريم
+    عبدالعزيز عبدالرحمن عبدالرحيم عبدالكريم عبدالمجيد عبدالإله عبدالملك
+    سديم وتين هدى ريتاج لمار جوري ديمه ديمة سيلين لارا ميرا تيا إيلين
+    آدم يزن ليث غيث سيف فارس زياد كنان ريان إياد لؤي قصي تميم
+""".split()}
+_AR_AMBIGUOUS = {"نور", "أمل", "حياة", "بيان", "جود", "وعد", "فرح", "ملك",
+                 "شهد", "سحر", "هبة", "رنا", "ليان", "جنى"}
+#: كلمات واجهة عربية لا تُعدّ جزءًا من اسم.
+_AR_UI_WORDS = {w for w in """
+    الرئيسية الإعدادات التقارير الطلاب المعلمين المعلمات الحضور الغياب
+    الدرجات الجدول الفصل المدرسة الصفحة البحث القائمة الملفات الرسائل
+    الإشعارات الحساب تسجيل الدخول الخروج الحفظ الإلغاء التعديل الحذف
+    إضافة عرض الكل اليوم الأسبوع الشهر السنة التاريخ الوقت الحالة
+    النشط غير مكتمل حاضر غائب متأخر الدرس الواجب الاختبار النتيجة
+    المجموع المتوسط النسبة العدد الاسم الأسماء المستخدم الموظف الطالب
+    المعلم المشرف المدير ولي الأمر الجهة العميل الشركة القسم الإدارة
+    إعدادات المعروض الكامل صفحة تاريخ بتاريخ البريد الهاتف المعلمة
+    المحادثة المشاركون المشاركين الحاضرون الغائبون المتأخرون لوحة
+    بواسطة الحالية الحالي الخطة دقيقة شهر ريال السعر سعر الباقة
+    حاضر غائب متأخر الحضور الغياب متابعة مراجعة تقرير أداء النهائي
+    الرئيسية الأسبوعي الأسبوعية تسجيل دخول آخر من الرياض الفاتورة بيانات
+    العميل العملاء المبلغ الإجمالي الكمية قيمة ضريبة خصم مجموع حفظ إلغاء
+    تأكيد اختر اضغط التحضير الحاضرون الغائبون المتأخرون إضافة تعديل حذف
+    جوال هاتف بريد إلكتروني مفتاح واجهة مسار ملف باقة كمية مبلغ إجمالي
+    إصدار خطوة فاتورة قصير آخر رمز تحقق كود مرور مستخدم حساب إعدادات
+    التوقيع توقيع الاسم اسم المعلم الطالب الموظف المشرف المراجع العميل
+""".split()}
+_AR_WORD = re.compile(r"^[\u0600-\u06FF]{2,}$")
+_AR_LABELS = {"الاسم", "اسم", "المعلم", "المعلمة", "الطالب", "الطالبة",
+              "المستخدم", "الموظف", "الموظفة", "المشرف", "المراجع",
+              "المعتمد", "المالك", "التوقيع", "العميل"}
+
+#: علامات اتجاه ثنائي يزرعها Tesseract حول النص المختلط («‏Noura Alharbi‏»).
+#: بقاؤها ملتصقة بالكلمة كان يُسقط الاسم من كل قاعدة: لا يطابق
+#: ``_NAME_WORD`` ولا قوائم الأسماء — تسربت بها أسماء جدول ومحادثة كاملة
+#: في إعادة فحص اليوم 2 رغم أن OCR قرأها صحيحة.
+_BIDI_MARKS = re.compile(r"[‎‏‪-‮⁦-⁩﻿]")
+_TOKEN_STRIP = ".,:;()[]!|«»<>\"'‘’“”`،؛؟"
+
+
+def strip_bidi(text: str) -> str:
+    return _BIDI_MARKS.sub("", text or "")
+
+
+def _token(raw: str) -> str:
+    """كلمة OCR منظّفة: بلا علامات اتجاه ولا ترقيم طرفي."""
+    return strip_bidi(raw).strip().strip(_TOKEN_STRIP)
+
+
+#: كلمات عربية وظيفية لا تكون جزءًا من اسم ولا تُكمل سلسلته.
+_AR_STOPWORDS = {w for w in """
+    من إلى على في عن أن إن ما لا لم لن هو هي كان كانت يتم تم ثم أو أم بل
+    لكن حتى لدى نحو دون خلال أمام خلف فوق تحت بين غير كل أي هذا هذه ذلك
+    تلك الذي التي الذين مع بعد قبل عند كما لقد قد سوف لن ليس ليست ذو ذات
+    شكرا شكرًا جار جارٍ أهلا مرحبا صباح مساء اليوم غدا أمس
+""".split()}
+_AR_DIACRITICS = re.compile(r"[ً-ٰٟـ]")
+
+
+def _ar_norm(token: str) -> str:
+    """توحيد صور الحروف التي يبدّلها OCR: إ/أ/آ، ة/ه، ى/ي في الطويلة.
+
+    «على» القصيرة تبقى كما هي كي لا تصير «علي» اسمًا، و«فتحى/تركى»
+    تُقرأ «فتحي/تركي». التشكيل يُحذف («كلٌّ» ← «كل»).
+    """
+    token = _AR_DIACRITICS.sub("", token)
+    token = token.replace("إ", "ا").replace("أ", "ا").replace("آ", "ا")
+    token = token.replace("ة", "ه")
+    if len(token) >= 4:
+        token = token.replace("ى", "ي")
+    return token
+
+
+_AR_FIRST_NORM = {_ar_norm(w) for w in _AR_FIRST_NAMES}
+_AR_UI_NORM = {_ar_norm(w) for w in _AR_UI_WORDS}
+_AR_STOP_NORM = {_ar_norm(w) for w in _AR_STOPWORDS}
+_AR_AMBIG_NORM = {_ar_norm(w) for w in _AR_AMBIGUOUS}
+
+
+def _ar_is_ui(token: str) -> bool:
+    norm = _ar_norm(token)
+    if norm in _AR_UI_NORM or norm in _AR_STOP_NORM:
+        return True
+    # «للطالب/بالحضور/والفاتورة»: حرف جرّ أو عطف ملتصق بكلمة واجهة.
+    for prefix in ("وال", "بال", "لل", "ال", "و", "ب", "ل"):
+        if norm.startswith(prefix) and len(norm) > len(prefix) + 2:
+            rest = norm[len(prefix):]
+            if rest in _AR_UI_NORM or ("ال" + rest) in _AR_UI_NORM:
+                return True
+    return False
+
+
+def _ar_first_name(token: str) -> bool:
+    """اسم أول معروف، ولو التصقت به واو العطف («ونورة الحربي»)."""
+    if _ar_norm(token) in _AR_FIRST_NORM:
+        return True
+    return (len(token) > 2 and token.startswith("و")
+            and _ar_norm(token[1:]) in _AR_FIRST_NORM)
+
+
+def _ar_ambiguous(token: str) -> bool:
+    base = token[1:] if token.startswith("و") and len(token) > 2 else token
+    return _ar_norm(base) in _AR_AMBIG_NORM
+
+
+def _arabic_name_run(tokens: List[str], start: int) -> int:
+    """طول اسم عربي يبدأ باسم أول معروف عند ``start`` (0 إن لم يوجد).
+
+    الواو الملتصقة («وخالد المنصور ونورة الحربي») لا تُخرج الاسم من
+    القائمة — كانت تسربًا مؤكدًا حتى بمدخلات OCR مثالية.
+    """
+    if start >= len(tokens) or not _ar_first_name(tokens[start]):
+        return 0
+    length = 1
+    for token in tokens[start + 1:start + 4]:
+        if not _AR_WORD.match(token) or _ar_is_ui(token) \
+                or _ar_first_name(token):
+            break
+        length += 1
+        if token.startswith("ال") and len(token) > 3:
+            break
+    return length
+
+
 def looks_like_person_name(text: str) -> bool:
     """هل النصّ (عنوانٌ أو تعليقٌ مرشّح) اسمُ شخص أو يحمل اسمًا مقصوصًا؟"""
-    tokens = [t.strip(".,:;()[]!|") for t in (text or "").split()]
-    raw = (text or "").split()
+    tokens = [_token(t) for t in strip_bidi(text or "").split()]
+    raw = strip_bidi(text or "").split()
     if any(_TRUNCATED_NAME.match(t) for t in raw):
         return True
     if any(_NAME_WORD.match(t) and t.lower() in _FIRST_NAMES
            and t.lower() not in _AMBIGUOUS_SINGLE for t in tokens):
+        return True
+    if any(_arabic_name_run(tokens, i) >= 2 for i in range(len(tokens))):
+        return True
+    if any(_ar_first_name(t) and not _ar_ambiguous(t) for t in tokens):
         return True
     for size in (4, 3, 2):
         for index in range(0, max(0, len(tokens) - size + 1)):
@@ -149,10 +296,20 @@ def _name_run(tokens: List[str], start: int) -> int:
     return length
 
 
+_EN_STOPWORDS = {"and", "or", "the", "of", "by", "for", "with", "in", "on",
+                 "at", "to", "a", "an", "is", "are", "was", "were", "from",
+                 "this", "that", "then", "open", "view", "account"}
+
+
 def _name_like(token: str) -> bool:
-    """كلمةٌ لاتينية يمكن أن تكون جزءًا من اسمٍ ملاصقٍ لاسمٍ مكشوف."""
+    """كلمةٌ لاتينية يمكن أن تكون جزءًا من اسمٍ ملاصقٍ لاسمٍ مكشوف.
+
+    كلمات الوظيفة («and» بين اسمين في سطر المراجعين) توقف الامتداد،
+    وإلا ابتلع الاسمُ السطرَ كلّه وفشل حذفُه من النص لاختلاف الترقيم.
+    """
     return bool((_NAME_WORD.match(token) or _LOWER_NAME_WORD.match(token))
-                and len(token) >= 3 and token.lower() not in _UI_WORDS)
+                and len(token) >= 3 and token.lower() not in _UI_WORDS
+                and token.lower() not in _EN_STOPWORDS)
 
 
 def _is_person(words: List[str]) -> bool:
@@ -185,7 +342,7 @@ def find_name_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
     names: list[str] = []
     for items in lines.values():
         # ‏«AlOtaib!»: الحرف الأخير قراءةٌ خاطئة لـ i/l — لا جزءٌ من الاسم
-        tokens = [w["text"].strip(".,:;()[]!|") for w in items]
+        tokens = [_token(w["text"]) for w in items]
         for w, token in zip(items, tokens):
             if _EMAIL.fullmatch(token):
                 hide.append(w)
@@ -212,8 +369,44 @@ def find_name_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
                     break
             else:
                 index += 1
+        # أسماء عربية: اسم أول معروف + ما يليه، أو بعد وسم عربي، أو منفرد.
+        index = 0
+        while index < len(tokens):
+            token = tokens[index].strip(":：")
+            run = _arabic_name_run(tokens, index)
+            if run >= 2 or (run == 1 and not _ar_ambiguous(token)):
+                hide.extend(items[index:index + run])
+                names.append(" ".join(tokens[index:index + run]))
+                index += run
+                continue
+            if _ar_norm(token) in {_ar_norm(w) for w in _AR_LABELS}:
+                # «الاسم المعروض محمد فتحي»: الصفة بعد الوسم ليست الاسم،
+                # و«بيانات العميل والفاتورة»: ما بعد الوسم معطوفٌ لا اسم.
+                begin = index + 1
+                skipped = 0
+                while begin < len(tokens) and skipped < 2 \
+                        and _ar_is_ui(tokens[begin]) \
+                        and not _ar_first_name(tokens[begin]):
+                    begin += 1
+                    skipped += 1
+                stop = begin
+                while stop < len(tokens) and stop <= begin + 2 \
+                        and _AR_WORD.match(tokens[stop]) \
+                        and not _ar_is_ui(tokens[stop]) \
+                        and not tokens[stop].startswith("وال"):
+                    stop += 1
+                    if tokens[stop - 1].startswith("ال") \
+                            and len(tokens[stop - 1]) > 3:
+                        break
+                if stop > begin:
+                    hide.extend(items[begin:stop])
+                    names.append(" ".join(tokens[begin:stop]))
+                    index = stop
+                    continue
+            index += 1
     # عمود الأسماء يُستنتج من الأسماء الكاملة وحدها (السلوك المُعايَر)،
     # ثم تُضاف الأدلّة الأضعف: اسمٌ مقصوص، ووسمٌ يليه اسم، واسمٌ منفرد.
+    hide.extend(_name_column_rows(lines, hide, names))
     hide.extend(_same_column_rows(lines, hide))
     hide.extend(_soft_name_words(lines, hide, names))
     hide.extend(_labelled_next_lines(lines, hide, names))
@@ -223,12 +416,104 @@ def find_name_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
     return list(unique.values()), list(dict.fromkeys(names))
 
 
+_INITIALS = re.compile(r"^[A-Z]{2,3}$")
+
+
+def _shape_content(items: list[dict]):
+    """محتوى سطرٍ يشبه اسمًا: (كلمات المحتوى، مؤكَّد؟) أو ``None``.
+
+    سطر مشارك/محادثة/جدول: كلمتان أو ثلاث اسمًا (لاتيني بحرف كبير أو
+    عربي)، وقد يرافقه وسم واجهة أو أحرف أفاتار أولى. الاسم خارج كل
+    القوائم («Priya Nair» قبل إضافتها، أي اسم أجنبي في جدول) لا دليل
+    عليه وحده — الدليل عمودُه: أسطر بالشكل نفسه محاذاةً، فيها اسمان
+    مؤكدان فأكثر. قائمة تطبيقات تحت اسم المستخدم فيها مؤكد واحد فقط
+    فلا تُمسّ (حالة PowerSchool المقيسة).
+    """
+    content: list[tuple[dict, str]] = []
+    ui_count = 0
+    for word in items:
+        token = _token(word["text"])
+        if not token or _INITIALS.match(token) \
+                or not re.search(r"[A-Za-z؀-ۿ]", token):
+            continue
+        if _TRUNCATED_NAME.match(strip_bidi(word["text"]).strip()):
+            content.append((word, token))
+        elif _NAME_WORD.match(token) and token.lower() not in _UI_WORDS \
+                and token.lower() not in _EN_STOPWORDS:
+            content.append((word, token))
+        elif _AR_WORD.match(token) and not _ar_is_ui(token):
+            content.append((word, token))
+        elif token.lower() in _UI_WORDS or _ar_is_ui(token) \
+                or token.lower() in _EN_STOPWORDS:
+            ui_count += 1
+        else:
+            return None
+    if ui_count > 2 or not (2 <= len(content) <= 3 or (
+            len(content) == 1 and _TRUNCATED_NAME.match(
+                strip_bidi(content[0][0]["text"]).strip()))):
+        return None
+    tokens = [t for _w, t in content]
+    arabic = [bool(_AR_WORD.match(t)) for t in tokens]
+    if any(arabic) and not all(arabic):
+        return None
+    confirmed = (
+        _is_name_line(tokens)
+        or _arabic_name_run(tokens, 0) >= 2
+        or any(_TRUNCATED_NAME.match(strip_bidi(w["text"]).strip())
+               for w, _t in content))
+    return content, confirmed
+
+
+def _name_column_rows(lines, hidden: list[dict],
+                      names: list[str]) -> list[dict]:
+    """أسطر اسمٍ بالشكل في عمود مشاركين/محادثة/جدول فيه أسماء مؤكدة."""
+    hidden_ids = {id(w) for w in hidden}
+    shaped = []
+    for items in lines.values():
+        shape = _shape_content(items)
+        if shape is None:
+            continue
+        content, confirmed = shape
+        if all(id(w) in hidden_ids for w, _t in content):
+            confirmed = True
+        left = min(w["left"] for w, _t in content)
+        right = max(w["left"] + w["width"] for w, _t in content)
+        height = sorted(w["height"] for w, _t in content)[len(content) // 2]
+        shaped.append({"content": content, "confirmed": confirmed,
+                       "left": left, "right": right, "height": height,
+                       "top": min(w["top"] for w, _t in content)})
+    extra: list[dict] = []
+    for edge in ("left", "right"):
+        groups: dict[int, list[dict]] = {}
+        for row in shaped:
+            groups.setdefault(round(row[edge] / 16), []).append(row)
+        for group in groups.values():
+            if len(group) < 3 or sum(r["confirmed"] for r in group) < 2:
+                continue
+            heights = sorted(r["height"] for r in group)
+            median_h = heights[len(heights) // 2]
+            # صندوق الكلمة العربية أطول بتشكيلها من اللاتينية في العمود
+            # نفسه؛ حدّ ضيق كان يُسقط سطرًا مؤكدًا فينهار الاستنتاج.
+            group = [r for r in group
+                     if 0.5 <= r["height"] / max(1.0, median_h) <= 2.3]
+            if len(group) < 3 or sum(r["confirmed"] for r in group) < 2:
+                continue
+            for row in group:
+                taken = [w for w, _t in row["content"]
+                         if id(w) not in hidden_ids]
+                if taken:
+                    extra.extend(taken)
+                    hidden_ids.update(id(w) for w in taken)
+                    names.append(" ".join(t for _w, t in row["content"]))
+    return extra
+
+
 def _soft_name_words(lines, hidden: list[dict], names: list[str]) -> list[dict]:
     """أدلّة أضعف من السطر الكامل — انظر ``_TRUNCATED_NAME`` و``_INLINE_NAME_LABELS``."""
     hide: list[dict] = []
     hidden_here = {id(w) for w in hidden}
     for items in lines.values():
-        tokens = [w["text"].strip(".,:;()[]!|") for w in items]
+        tokens = [_token(w["text"]) for w in items]
 
         def take(position: int, items: list[dict] = items) -> bool:
             if 0 <= position < len(items) and id(items[position]) not in hidden_here:
@@ -237,8 +522,14 @@ def _soft_name_words(lines, hidden: list[dict], names: list[str]) -> list[dict]:
                 return True
             return False
 
+        # أحرف الأفاتار الأولى ملاصقةً لاسم مكشوف في السطر نفسه
+        # («PN» بجانب Priya Nair) تعرّف بصاحبها كالاسم تمامًا.
+        if any(id(w) in hidden_here for w in items):
+            for position, token in enumerate(tokens):
+                if _INITIALS.match(token):
+                    take(position)
         for position, (w, token) in enumerate(zip(items, tokens)):
-            raw_token = w["text"].strip()
+            raw_token = strip_bidi(w["text"]).strip()
             # اسم عرضٍ مقصوص («Hanaa...»): هو وجاره الملاصق إن كان كلمة
             # بحرفٍ كبير (الشطر الثاني من الاسم: «Mohame... Hesha»).
             if _TRUNCATED_NAME.match(raw_token):
@@ -272,10 +563,10 @@ def _labelled_next_lines(lines, hidden: list[dict], names: list[str]) -> list[di
     ordered = list(lines.values())
     extra: list[dict] = []
     for current, following in zip(ordered, ordered[1:]):
-        label = " ".join(w["text"].strip() for w in current)
+        label = " ".join(strip_bidi(w["text"]).strip() for w in current)
         if not _LINE_NAME_LABELS.match(label):
             continue
-        tokens = [w["text"].strip(".,:;()[]!|") for w in following]
+        tokens = [_token(w["text"]) for w in following]
         run = _name_run(tokens, 0)
         if run == 0:
             continue
@@ -321,15 +612,22 @@ def _same_column_rows(lines, hidden: list[dict]) -> list[dict]:
     listed_right = [(edge, height) for edge, height in every_right
                     if sum(1 for x in rights if abs(x - edge) <= COLUMN_TOLERANCE_PX) >= 2]
     hidden_ids = {id(w) for w in hidden}
+    hidden_spans = []
+    for items in lines.values():
+        here = [w for w in items if id(w) in hidden_ids]
+        if here:
+            hidden_spans.append(max(w["left"] + w["width"] for w in here)
+                                - min(w["left"] for w in here))
+    hidden_spans.sort()
     extra: list[dict] = []
     for items in lines.values():
         if any(id(w) in hidden_ids for w in items):
             continue
-        texts = [w for w in items if w["text"].strip("©®@|_-—")]
+        texts = [w for w in items if strip_bidi(w["text"]).strip("©®@|_-—")]
         if not texts:
             continue
         first = texts[0]
-        cleaned = [w["text"].strip(".,:;()[]!|") for w in texts]
+        cleaned = [_token(w["text"]) for w in texts]
         person = _is_person(cleaned)
         anchors = every if person else listed
         in_column = any(abs(first["left"] - left) <= COLUMN_TOLERANCE_PX
@@ -343,41 +641,69 @@ def _same_column_rows(lines, hidden: list[dict]) -> list[dict]:
                             for right, height in right_anchors)
         if not in_column:
             continue
+        # حرّاس التمويه الزائد (إعادة فحص اليوم 2): الاستنتاج بالعمود
+        # وحده ابتلع عنوان الجدول وسطرًا تعليميًا ووسوم حقول وسطر خطة
+        # مشروعًا. سطر الاسم قصير، بلا أرقام، وأغلب كلماته ليست واجهة،
+        # وعرضه قريب من عرض الأسماء المكشوفة في العمود نفسه.
+        letter_tokens = [t for t in cleaned
+                         if re.search(r"[A-Za-z؀-ۿ]", t)]
+        if not 1 <= len(letter_tokens) <= 4:
+            continue
+        if any(any(ch.isdigit() for ch in t) for t in cleaned):
+            continue
+        ui_like = sum(1 for t in letter_tokens
+                      if t.lower() in _UI_WORDS or _ar_is_ui(t)
+                      or t.lower() in _EN_STOPWORDS)
+        if ui_like * 2 >= len(letter_tokens):
+            continue
+        span = (max(w["left"] + w["width"] for w in texts)
+                - min(w["left"] for w in texts))
+        if hidden_spans and span > 1.9 * hidden_spans[len(hidden_spans) // 2]:
+            continue
         # سطرٌ بلا كلمةٍ تشبه اسمًا (أزمنة، أرقام، كلمات واجهة) ليس اسمًا:
         # «12:15 PM - 12:45 PM» في بطاقةٍ يوافق يسارُها يسارَ اسم مصادفةً.
+        # لكن صفّ مشاركٍ قرأه OCR مشوَّهًا كلّه («كم loc ا» مكان
+        # «عبدالله الشمري» وأفاتاره) في عمودٍ مؤكد بأسطر عدة يُخفى:
+        # لا كلمة واجهة فيه وعرضه عرض اسم.
         looks_named = any(
             (_NAME_WORD.match(t) and len(t) >= 3 and t.lower() not in _UI_WORDS)
-            or re.search(r"[\u0600-\u06FF]{3,}", t)
+            or re.search(r"[؀-ۿ]{3,}", t)
             # لقبٌ منفرد بحرفٍ صغير كما تعرضه PowerSchool («aljamal»)
             or (person and _LOWER_NAME_WORD.match(t))
             for t in cleaned)
-        if not looks_named:
+        if not looks_named and not (len(letter_tokens) >= 2 and ui_like == 0):
             continue
         for w, t in zip(texts, cleaned):
-            if t.lower() not in _UI_WORDS:
+            if t.lower() not in _UI_WORDS and not _ar_is_ui(t):
                 extra.append(w)
     return extra
 
 
 def blur_boxes(image_path: Path, boxes: list[dict], pad: int = 3) -> bool:
-    """يُبكسل المستطيلات في الصورة ويحفظها مكانها."""
+    """يطمس المستطيلات بتعبئة صلبة ويحفظ الصورة مكانها.
+
+    تدقيق اليوم 2: البكسلة ÷8 تحتفظ بنمط لوني قد يُقرأ عند التكبير
+    للأسماء الكبيرة؛ التعبئة الصلبة لا رجعة فيها بصريًا. الهامش نسبي
+    لارتفاع النص فلا ينجو حرف أول/أخير في الخطوط الكبيرة.
+    """
     if not boxes:
         return False
-    from PIL import Image
+    from PIL import Image, ImageDraw
 
     with Image.open(image_path) as source:
         image = source.convert("RGB")
+    draw = ImageDraw.Draw(image)
     for box in boxes:
-        left = max(0, int(box["left"]) - pad)
-        top = max(0, int(box["top"]) - pad)
-        right = min(image.width, int(box["left"] + box["width"]) + pad)
-        bottom = min(image.height, int(box["top"] + box["height"]) + pad)
+        # سقف للهامش: صندوق QR ارتفاعه مئات البكسلات، وهامش ربع ارتفاعه
+        # كان يبتلع شرحًا مشروعًا تحته («امسح الرمز للربط»).
+        margin = max(pad, min(12, int(box["height"]) // 4))
+        left = max(0, int(box["left"]) - margin)
+        top = max(0, int(box["top"]) - margin)
+        right = min(image.width, int(box["left"] + box["width"]) + margin)
+        bottom = min(image.height, int(box["top"] + box["height"]) + margin)
         if right - left < 2 or bottom - top < 2:
             continue
-        region = image.crop((left, top, right, bottom))
-        small = region.resize((max(1, region.width // 8),
-                               max(1, region.height // 8)))
-        image.paste(small.resize(region.size, Image.Resampling.NEAREST), (left, top))
+        draw.rectangle([left, top, right - 1, bottom - 1], fill=(38, 42, 52))
     suffix = image_path.suffix.lower()
     if suffix in (".jpg", ".jpeg"):
         image.save(image_path, quality=88)
@@ -400,6 +726,15 @@ def scrub_person_terms(glossary: str) -> str:
             continue
         if looks_like_person_name(term):
             continue
+        # مصطلح من كلمتين بحرف كبير ليستا واجهة: اسم مجهول محتمل.
+        words_all = term.split()
+        if len(words_all) >= 2 and all(
+                _NAME_WORD.match(w) and w.lower() not in _UI_WORDS
+                for w in words_all[:2]):
+            continue
+        from video.sensitive import scrub_sensitive_text
+        if scrub_sensitive_text(term) != term:
+            continue
         words = term.split()
         if len(words) == 1 and words[0].lower() in _FIRST_NAMES:
             continue
@@ -407,14 +742,38 @@ def scrub_person_terms(glossary: str) -> str:
     return "، ".join(kept)
 
 
+def scrub_names_from_text(text: str, names: Iterable[str]) -> str:
+    """يحذف الأسماء من نصّ بمرونة ترقيم واتجاه.
+
+    النص المنقّى كان يسرّب أسماء مكشوفة حرفيًا لأن النص يحمل علامات
+    اتجاه وفواصل («Sara Alotaibi, Khalid…») بينما الاسم المكتشف
+    كلمات مفصولة بمسافات. يُحذف الاسم كاملًا بفواصل مرنة، ثم كل كلمة
+    مميزة منه وحدها (ليست واجهة ولا وظيفية) أينما ظهرت في النص.
+    """
+    text = strip_bidi(text or "")
+    tokens: set[str] = set()
+    for name in sorted({strip_bidi(n).strip() for n in names if n.strip()},
+                       key=len, reverse=True):
+        parts = [re.escape(_token(part)) for part in name.split()
+                 if _token(part)]
+        if not parts:
+            continue
+        pattern = r"[\s,،:;.\-]*".join(parts)
+        text = re.sub(rf"(?<![\w]){pattern}(?![\w])", "", text)
+        for part in name.split():
+            token = _token(part)
+            if len(token) >= 4 and token.lower() not in _UI_WORDS \
+                    and token.lower() not in _EN_STOPWORDS \
+                    and not _ar_is_ui(token):
+                tokens.add(token)
+    for token in sorted(tokens, key=len, reverse=True):
+        text = re.sub(rf"(?<![\w]){re.escape(token)}(?![\w])", "", text)
+    return text
+
+
 def scrub_text(text: str, names: Iterable[str]) -> str:
     """يحذف الأسماء المكتشفة وعناوين البريد من نصّ الشاشة."""
-    # حدود كلمة لا استبدالٌ حرفي: الأسماء المنفردة («Ali») صارت تُكشف،
-    # و``replace`` كان سيحذفها من داخل «Alignment».
-    for name in sorted(set(names), key=len, reverse=True):
-        if not name.strip():
-            continue
-        text = re.sub(rf"(?<![\w]){re.escape(name)}(?![\w])", "", text)
+    text = scrub_names_from_text(text, names)
     text = _EMAIL.sub("", text)
     lines = [" ".join(line.split()) for line in text.splitlines()]
     return "\n".join(line for line in lines if len(line) >= 2)
@@ -429,6 +788,56 @@ def redact_keyframe(image_path: Path, words: list[dict], text: str, *,
     """
     boxes, names = find_name_boxes(words)
     if boxes:
+        # الأفاتار ملاصق للاسم (يسارًا في LTR ويمينًا في RTL) يعرّف
+        # بصاحبه ولو طُمس الاسم. المربع متمركز على سطر الاسم وينكمش
+        # عند أول كلمة مشروعية في طريقه (وسم حقل في RTL، توقيع، عنوان):
+        # المربع القديم (2.6× الارتفاع مزاحًا لأعلى) محا وسوم إعدادات
+        # وعنوانها وسطر الخطة في إعادة فحص اليوم 2.
+        hidden_ids = {id(b) for b in boxes}
+        lines: dict = {}
+        for box in boxes:
+            lines.setdefault(box.get("line"), []).append(box)
+        avatars = []
+        for group in lines.values():
+            height = max(b["height"] for b in group)
+            side = height * 2.4
+            centre = (min(b["top"] for b in group)
+                      + max(b["top"] + b["height"] for b in group)) / 2
+            top = centre - side / 2
+            left_edge = min(b["left"] for b in group)
+            right_edge = max(b["left"] + b["width"] for b in group)
+            for direction in (-1, 1):
+                start = right_edge + 2 if direction > 0 else left_edge - 2
+                reach = side
+                for word in words:
+                    if id(word) in hidden_ids:
+                        continue
+                    token = _token(word["text"])
+                    if _INITIALS.match(token):
+                        continue        # أحرف الأفاتار نفسه — تُطمس
+                    # رمز قصير داخل منطقة الأفاتار («6» قراءة PN) محتوى
+                    # الأفاتار نفسه لا نص مشروع يوقف المربع.
+                    offset = (word["left"] - start if direction > 0
+                              else start - (word["left"] + word["width"]))
+                    if len(token) <= 3 and offset <= side * 0.5 \
+                            and word["width"] <= side:
+                        continue
+                    # مركز الكلمة داخل المربع لا مجرد ملامسة حافته:
+                    # سطر رسالة أسفل اسم الإشعار كان يلغي صندوق أفاتاره.
+                    w_centre = word["top"] + word["height"] / 2
+                    if not top <= w_centre <= top + side:
+                        continue
+                    if direction > 0 and start <= word["left"] < start + reach:
+                        reach = min(reach, word["left"] - start - 2)
+                    elif direction < 0 and start - reach < \
+                            word["left"] + word["width"] <= start:
+                        reach = min(reach,
+                                    start - (word["left"] + word["width"]) - 2)
+                if reach >= height * 0.7:
+                    avatars.append({
+                        "left": start if direction > 0 else start - reach,
+                        "top": top, "width": reach, "height": side})
+        boxes = boxes + avatars
         try:
             blur_boxes(image_path, boxes)
         except Exception as exc:                     # noqa: BLE001

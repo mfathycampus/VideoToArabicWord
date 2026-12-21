@@ -42,16 +42,50 @@ def is_audio(path: Path) -> bool:
     return path.suffix.lower() in AUDIO_SUFFIXES
 
 
-def iter_media(folder: Path, recursive: bool = False) -> List[Path]:
-    """يجمع ملفات الوسائط في مجلد، مرتّبة بالاسم لتكون النتيجة متوقّعة."""
+def ignored_files(folder: Path, recursive: bool = False) -> List[Path]:
+    """ملفات ظاهرة في المجلد لن تدخل المعالجة لامتدادها.
+
+    كانت تُتجاهل صامتًا: من أسقط فيديو بامتداد غير مدرج (ولو سليمًا)
+    في مجلد دفعة/مراقبة انتظر مخرجًا لا يأتي بلا أي رسالة.
+    """
     folder = Path(folder)
     if not folder.is_dir():
         return []
     walker = folder.rglob("*") if recursive else folder.iterdir()
     return sorted(
         (p for p in walker
+         if p.is_file() and not p.name.startswith(".")
+         and p.suffix.lower() not in MEDIA_SUFFIXES),
+        key=lambda p: p.name)
+
+
+def unsupported_message(path: Path) -> str:
+    """رسالة عربية واحدة بالحلّ لملف تجاهلته الدفعة/المراقب."""
+    suffix = path.suffix.lower() or "بلا امتداد"
+    return (f"لن يُعالج «{path.name}»: امتداده ({suffix}) غير مدعوم "
+            "في الدفعات ومجلد المراقبة. أعد تسميته إلى .mp4 إن كان "
+            "فيديو MP4، أو حوّله إلى MP4 (H.264)، ثم أعده إلى المجلد.")
+
+
+def iter_media(folder: Path, recursive: bool = False) -> List[Path]:
+    """يجمع ملفات الوسائط في مجلد، مرتّبة بالاسم لتكون النتيجة متوقّعة."""
+    folder = Path(folder)
+    if not folder.is_dir():
+        return []
+    walker = folder.rglob("*") if recursive else folder.iterdir()
+    media = sorted(
+        (p for p in walker
          if p.is_file() and p.suffix.lower() in MEDIA_SUFFIXES),
         key=lambda p: p.name)
+    ignored = ignored_files(folder, recursive)
+    if ignored:
+        names = "، ".join(p.name for p in ignored[:5])
+        more = f" وغيرها {len(ignored) - 5}" if len(ignored) > 5 else ""
+        logger.warning(
+            f"تُركت {len(ignored)} ملفات بلا معالجة لامتداد غير "
+            f"مدعوم: {names}{more}. أعد تسمية الفيديو منها إلى .mp4 "
+            "إن كان MP4 أو حوّله إلى MP4 (H.264).")
+    return media
 
 
 def process_folder(

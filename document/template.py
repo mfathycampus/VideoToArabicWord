@@ -13,12 +13,13 @@
 """
 from __future__ import annotations
 
+import io
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 from docx.document import Document
-from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK, WD_LINE_SPACING
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Mm, Pt, RGBColor
@@ -49,6 +50,21 @@ def _set_logo_alt(picture) -> None:
         picture._inline.docPr.set("descr", LOGO_ALT)
     except Exception:
         pass
+
+
+def _add_logo_picture(run, logo: Path, width):
+    """يضمّن الشعار مجرّدًا من EXIF/البيانات الوصفية، أو ``None``.
+
+    شعار جهةٍ مخصّص قد يحمل بيانات كاميرا/موقع كأي صورة؛ التضمين الخام
+    كان يسرّبها في كل DOCX ولو جُرّدت اللقطات. شعارٌ لا يُقرأ يُتخطّى
+    (غياب الشعار لا يُفشل التوليد) ولا يخرج خامًا.
+    """
+    from document.privacy import stripped_image_bytes
+
+    data = stripped_image_bytes(Path(logo))
+    if data is None:
+        return None
+    return run.add_picture(io.BytesIO(data), width=width)
 
 
 @dataclass(frozen=True)
@@ -127,14 +143,20 @@ def _set_style_fonts(style, theme: Theme, size_pt: float, *,
 
 def _style_paragraph_format(style, *, space_before: float = 0,
                             space_after: float = 6, line_spacing: float = 1.35,
-                            keep_with_next: bool = False) -> None:
+                            keep_with_next: bool = False,
+                            keep_together: bool = False) -> None:
     paragraph_format = style.paragraph_format
     paragraph_format.space_before = Pt(space_before)
     paragraph_format.space_after = Pt(space_after)
     paragraph_format.line_spacing = line_spacing
     paragraph_format.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    # لا سطر يتيم أعلى الصفحة التالية ولا سطر وحيد أسفل الحالية:
+    # فقرة طويلة تنقسم طبيعيًا، لكن ليس بسطر واحد في أي طرف.
+    paragraph_format.widow_control = True
     if keep_with_next:
         paragraph_format.keep_with_next = True
+    if keep_together:
+        paragraph_format.keep_together = True
 
     pPr = style.element.get_or_add_pPr()
     if pPr.find(qn("w:bidi")) is None:
@@ -158,9 +180,11 @@ def build_styles(document: Document, theme: Theme) -> None:
         style = document.styles[f"Heading {level}"]
         _set_style_fonts(style, theme, size, bold=True, color=color,
                          font=theme.heading_font)
+        # keep_with_next: العنوان لا يبقى وحيدًا أسفل صفحة ومحتواه في
+        # التالية. keep_together: عنوان متعدد الأسطر لا ينقسم هو نفسه.
         _style_paragraph_format(style, space_before=16 if level == 1 else 12,
                                 space_after=6, line_spacing=1.2,
-                                keep_with_next=True)
+                                keep_with_next=True, keep_together=True)
 
     styles = document.styles
 
@@ -184,7 +208,7 @@ def build_styles(document: Document, theme: Theme) -> None:
     caption.base_style = normal
     _set_style_fonts(caption, theme, 9.5, color=theme.muted)
     _style_paragraph_format(caption, space_before=3, space_after=12,
-                            line_spacing=1.05)
+                            line_spacing=1.05, keep_together=True)
     caption.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
     timecode = ensure(TIMECODE)
@@ -253,9 +277,10 @@ def add_header(document: Document, theme: Theme, title: str) -> None:
     if logo:
         # شعار الترويسة علامةٌ لا عنوان: ‏0.95 بوصة كانت تأكل سطرين من
         # كل صفحة فوق المحتوى.
-        _set_logo_alt(
-            paragraph.add_run().add_picture(str(logo), width=Inches(0.55)))
-        style_arabic_run(paragraph.add_run("   "), theme.font, 9)
+        picture = _add_logo_picture(paragraph.add_run(), logo, Inches(0.55))
+        if picture is not None:
+            _set_logo_alt(picture)
+            style_arabic_run(paragraph.add_run("   "), theme.font, 9)
 
     if dominant_direction(title) == "rtl":
         add_mixed_text(paragraph, title, theme.font, 9, color=theme.muted)
@@ -347,23 +372,38 @@ def add_cover_page(document: Document, theme: Theme, *, title: str,
         set_paragraph_rtl(logo_paragraph, WD_ALIGN_PARAGRAPH.CENTER)
         logo_paragraph.paragraph_format.space_before = Pt(30)
         logo_paragraph.paragraph_format.space_after = Pt(22)
-        _set_logo_alt(logo_paragraph.add_run().add_picture(
-            str(logo), width=Inches(theme.logo_width_inches)))
+        logo_paragraph.paragraph_format.keep_with_next = True
+        picture = _add_logo_picture(
+            logo_paragraph.add_run(), logo, Inches(theme.logo_width_inches))
+        if picture is not None:
+            _set_logo_alt(picture)
     else:
         for _ in range(2):
             document.add_paragraph()
 
     band = document.add_paragraph()
     set_paragraph_rtl(band, WD_ALIGN_PARAGRAPH.CENTER)
+    # ارتفاع سطر واسع: التظليل يغطي ارتفاع السطر فقط، وبخط عربي
+    # تُقصّ أجزاء الحروف السفلية في تحويل LibreOffice بسطر ضيّق.
+    band.paragraph_format.line_spacing_rule = WD_LINE_SPACING.EXACTLY
+    band.paragraph_format.line_spacing = Pt(24)
+    band.paragraph_format.space_before = Pt(2)
     band.paragraph_format.space_after = Pt(2)
+    band.paragraph_format.keep_with_next = True
     _shaded_band(band, theme.accent_hex)
-    style_arabic_run(band.add_run(f"  {kicker}  "), theme.font, 10.5,
+    kicker_run = band.add_run(f"  {kicker}  ")
+    style_arabic_run(kicker_run, theme.font, 10.5,
                      bold=True, color=RGBColor(0xFF, 0xFF, 0xFF))
+    # رفع خط الأساس: ذيول الحروف العربية تتجاوز مقياس نزول الخط البديل
+    # في LibreOffice فتُقصّ عند حافة التظليل السفلية.
+    kicker_run.font.position = Pt(3)
 
     document.add_paragraph().paragraph_format.space_after = Pt(6)
 
     heading = document.add_paragraph()
     heading.paragraph_format.space_after = Pt(4)
+    heading.paragraph_format.keep_with_next = True
+    heading.paragraph_format.keep_together = True
     if dominant_direction(title) == "rtl":
         set_paragraph_rtl(heading, WD_ALIGN_PARAGRAPH.CENTER)
         add_mixed_text(heading, title, theme.heading_font, 26, bold=True,
@@ -376,11 +416,13 @@ def add_cover_page(document: Document, theme: Theme, *, title: str,
     if subtitle:
         sub = document.add_paragraph()
         sub.paragraph_format.space_after = Pt(10)
+        sub.paragraph_format.keep_with_next = True
         _write_value(sub, subtitle, theme, 12, color=theme.muted,
                      align=WD_ALIGN_PARAGRAPH.CENTER)
 
     rule = document.add_paragraph()
     rule.paragraph_format.space_after = Pt(18)
+    rule.paragraph_format.keep_with_next = True
     set_paragraph_rtl(rule, WD_ALIGN_PARAGRAPH.CENTER)
     _horizontal_rule(rule, theme.rule, 12)
 
@@ -395,6 +437,8 @@ def add_cover_page(document: Document, theme: Theme, *, title: str,
         caption = document.add_paragraph()
         set_paragraph_rtl(caption, WD_ALIGN_PARAGRAPH.CENTER)
         caption.paragraph_format.space_after = Pt(0)
+        # تسمية بيان المصدر لا تنفصل عن قيمتها بسطر في صفحة تالية
+        caption.paragraph_format.keep_with_next = True
         style_arabic_run(caption.add_run(label), theme.font, 9,
                          bold=True, color=theme.muted)
         line = document.add_paragraph()
@@ -412,107 +456,130 @@ def add_cover_page(document: Document, theme: Theme, *, title: str,
     document.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
 
 
+def add_bookmark(paragraph, name: str) -> None:
+    """علامة مرجعية على فقرة — هدف رابط الفهرس وحقل PAGEREF."""
+    body = paragraph._p.getroottree().getroot()
+    used = [int(e.get(qn("w:id"))) for e in body.iter(qn("w:bookmarkStart"))
+            if (e.get(qn("w:id")) or "").lstrip("-").isdigit()]
+    bid = str(max(used, default=0) + 1)
+    start = OxmlElement("w:bookmarkStart")
+    start.set(qn("w:id"), bid)
+    start.set(qn("w:name"), name)
+    end = OxmlElement("w:bookmarkEnd")
+    end.set(qn("w:id"), bid)
+    pPr = paragraph._p.find(qn("w:pPr"))
+    paragraph._p.insert(1 if pPr is not None else 0, start)
+    paragraph._p.append(end)
+
+
+#: موضع تبويب رقم الصفحة في مدخل الفهرس (twips من هامش البداية).
+#: عرض النص A4 بهوامشنا ‏9458؛ ‏9000 يترك مكانًا لرقم من ثلاث خانات
+#: عند الهامش الأيسر دون أن ينزل الرقم سطرًا (رُصد بصريًا عند 9450).
+_INDEX_TAB_POS = "9000"
+
+
+def _index_entry(document: Document, theme: Theme, text: str,
+                 bookmark: str, number: Optional[int]) -> None:
+    """مدخل فهرس: عنوان رابط + نقاط + رقم صفحة بحقل PAGEREF.
+
+    **لماذا لا حقل TOC واحد يغلّف المداخل؟** جرّبنا: LibreOffice لا
+    يحدّث PAGEREF داخل نتيجة حقل TOC عند التحويل إلى PDF، فيخرج
+    الفهرس بلا أرقام — وهو المخرج الأساسي (PDF المجانية). PAGEREF
+    المستقل يحدّثه LibreOffice وWord معًا (Word عند الفتح بفضل
+    ``updateFields``)، فالأرقام صحيحة في كل محوّل. الثمن المعلن:
+    عنوان المدخل ثابت النص؛ إضافة قسم يدويًا في Word لا تضيف مدخلًا.
+    """
+    paragraph = document.add_paragraph()
+    set_paragraph_rtl(paragraph)
+    paragraph.paragraph_format.space_after = Pt(4)
+    # مدخل طويل يلتف أسطره معًا ولا ينفصل رقمه عنه، بلا سلسلة ربط
+    # بين المداخل (فهرس طويل مربوط يُدفع ويترك بياضًا).
+    paragraph.paragraph_format.keep_together = True
+    pPr = paragraph._p.get_or_add_pPr()
+    tabs = OxmlElement("w:tabs")
+    tab = OxmlElement("w:tab")
+    tab.set(qn("w:val"), "left")
+    tab.set(qn("w:leader"), "dot")
+    tab.set(qn("w:pos"), _INDEX_TAB_POS)
+    tabs.append(tab)
+    # w:tabs بعد w:pBdr/w:shd وقبل w:bidi في مخطط pPr
+    pPr.insert_element_before(tabs, *_PPR_AFTER_SHD)
+    if number is not None:
+        style_arabic_run(paragraph.add_run(f"{number}.  "), theme.font,
+                         theme.body_pt, bold=True, color=theme.accent_soft)
+    before = list(paragraph._p)
+    add_mixed_text(paragraph, text, theme.font, theme.body_pt,
+                   color=theme.accent)
+    if bookmark:
+        # العنوان نفسه رابط داخلي للقسم — في Word وPDF معًا.
+        link = OxmlElement("w:hyperlink")
+        link.set(qn("w:anchor"), bookmark)
+        for element in list(paragraph._p):
+            if element not in before:
+                paragraph._p.remove(element)
+                link.append(element)
+        paragraph._p.append(link)
+    paragraph.add_run("\t")
+    if bookmark:
+        _field(paragraph, f" PAGEREF {bookmark} \\h ", "…",
+               theme, theme.body_pt, theme.accent_soft)
+
+
+def _normalize_entries(entries) -> list:
+    """مداخل الفهرس: (نص، علامة) أو (نص، علامة، مرقّم؟)."""
+    normalized = []
+    for entry in entries or []:
+        if isinstance(entry, (tuple, list)):
+            text = str(entry[0]).strip()
+            bookmark = str(entry[1]) if len(entry) > 1 else ""
+            numbered = bool(entry[2]) if len(entry) > 2 else True
+        else:
+            text, bookmark, numbered = str(entry).strip(), "", True
+        if text:
+            normalized.append((text, bookmark, numbered))
+    return normalized
+
+
 def add_table_of_contents(document: Document, theme: Theme,
                           heading: str = "المحتويات",
                           entries: Optional[list] = None) -> None:
-    """فهرس تلقائي يتحدّث داخل Word بـ F9 أو عند الطباعة.
+    """فهرس بعناوين الأقسام وأرقام صفحاتها وروابط داخلية.
 
-    **ونتيجته المخزّنة تُملأ بعناوين الأقسام فعلًا.** الحقل الفارغ كان
-    يُظهر «اضغط داخل هذا الإطار ثم F9» — على صفحة كاملة، في كل مستند،
-    ولكل من يفتحه في LibreOffice أو يحوّله PDF أو يعرضه في المتصفّح أو
-    على هاتف: أي كل مكان لا يُحدِّث الحقول. رُصد على كل مخرجات خطّ
-    الأساس. الآن يرى القارئ الأقسام نفسها، وWord يُحدّثها بأرقام
-    الصفحات عند F9 كما كان.
+    الأرقام حقول PAGEREF على علامات العناوين: تظهر صحيحة في PDF
+    المحوّل بـLibreOffice أو Word، وتتحدّث في Word عند الفتح/الطباعة.
     """
     title = document.add_paragraph()
     set_paragraph_rtl(title, WD_ALIGN_PARAGRAPH.RIGHT)
+    title.paragraph_format.keep_with_next = True
     style_arabic_run(title.add_run(heading), theme.heading_font, 17,
                      bold=True, color=theme.accent)
 
-    entries = [str(e).strip() for e in (entries or []) if str(e).strip()]
-    if not entries:
-        holder = document.add_paragraph()
-        set_paragraph_rtl(holder)
-        _field(holder, ' TOC \\o "1-3" \\h \\z \\u ',
-               "اضغط داخل هذا الإطار ثم F9 لتحديث الفهرس",
-               theme, theme.body_pt, theme.muted)
-        document.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
-        return
-
-    _multi_paragraph_field(document, ' TOC \\o "1-3" \\h \\z \\u ',
-                           entries, theme)
-    # فهرسٌ مملوء لا يحتاج صفحة لنفسه: الملخّص يليه في الصفحة نفسها.
-    # كانت صفحة الفهرس بخمسة أسطر ثم صفحة ملخّص نصفها أبيض.
-    spacer = document.add_paragraph()
-    spacer.paragraph_format.space_after = Pt(18)
-    _horizontal_rule(spacer, theme.rule, 6)
-
-
-def _fld_char(kind: str, dirty: bool = False):
-    element = OxmlElement("w:fldChar")
-    element.set(qn("w:fldCharType"), kind)
-    if dirty:
-        element.set(qn("w:dirty"), "true")
-    return element
-
-
-def _multi_paragraph_field(document: Document, instruction: str,
-                           lines: list, theme: Theme) -> None:
-    """حقل تمتدّ نتيجته المخزّنة على عدّة فقرات — شكل فهرس Word نفسه.
-
-    بداية الحقل وتعليمته في أوّل فقرة، ونهايته في آخرها، وما بينهما
-    سطر لكل مدخل. ‏Word يستبدل ما بين الحدّين كلّه عند التحديث.
-    """
-    count = len(lines)
-    for index, line in enumerate(lines):
-        paragraph = document.add_paragraph()
-        set_paragraph_rtl(paragraph)
-        paragraph.paragraph_format.space_after = Pt(4)
-        if index == 0:
-            run = paragraph.add_run()
-            run._r.append(_fld_char("begin", dirty=True))
-            instr = OxmlElement("w:instrText")
-            instr.set(qn("xml:space"), "preserve")
-            instr.text = instruction
-            run._r.append(instr)
-            run._r.append(_fld_char("separate"))
-        number = paragraph.add_run(f"{index + 1}.  ")
-        style_arabic_run(number, theme.font, theme.body_pt, bold=True,
-                         color=theme.accent_soft)
-        add_mixed_text(paragraph, line, theme.font, theme.body_pt,
-                       color=theme.accent)
-        if index == count - 1:
-            paragraph.add_run()._r.append(_fld_char("end"))
+    normalized = _normalize_entries(entries)
+    number = 0
+    for text, bookmark, numbered in normalized:
+        number += 1 if numbered else 0
+        _index_entry(document, theme, text, bookmark,
+                     number if numbered else None)
+    if normalized:
+        # فهرسٌ مملوء لا يحتاج صفحة لنفسه: الملخّص يليه في الصفحة نفسها.
+        spacer = document.add_paragraph()
+        spacer.paragraph_format.space_after = Pt(18)
+        _horizontal_rule(spacer, theme.rule, 6)
 
 
 def add_figure_index(document: Document, theme: Theme,
                      heading: str = "فهرس الأشكال",
                      entries: Optional[list] = None) -> None:
-    """قائمة بكل الأشكال، تُبنى من حقول SEQ في التسميات.
-
-    لمراجعة محاضرة، هذه القائمة هي أسرع طريق إلى اللقطة المطلوبة: تُقرأ
-    كفهرس بصري للفيديو كله. تتحدّث داخل Word بـ F9 مثل جدول المحتويات،
-    ونتيجتها المخزّنة تُملأ بتعليقات الأشكال فلا يرى القارئ «اضغط F9».
-
-    المعرّف ``Figure`` لاتيني عمدًا رغم أن التسمية المعروضة عربية:
-    معرّفات SEQ العربية تعمل في Word لكنها تنكسر عند فتح الملف في
-    محرّرات أخرى، والمعرّف لا يظهر للقارئ أصلًا.
-    """
+    """قائمة بكل الأشكال مع أرقام صفحاتها وروابطها — كفهرس المحتويات."""
     title = document.add_paragraph()
     set_paragraph_rtl(title, WD_ALIGN_PARAGRAPH.RIGHT)
+    title.paragraph_format.keep_with_next = True
     style_arabic_run(title.add_run(heading), theme.heading_font, 14,
                      bold=True, color=theme.accent)
 
-    entries = [str(e).strip() for e in (entries or []) if str(e).strip()]
-    if entries:
-        _multi_paragraph_field(document, ' TOC \\h \\z \\c "Figure" ',
-                               entries, theme)
-    else:
-        holder = document.add_paragraph()
-        set_paragraph_rtl(holder)
-        _field(holder, ' TOC \\h \\z \\c "Figure" ',
-               "اضغط داخل هذا الإطار ثم F9 لتحديث فهرس الأشكال",
-               theme, theme.body_pt, theme.muted)
+    for index, (text, bookmark, _numbered) in enumerate(
+            _normalize_entries(entries), 1):
+        _index_entry(document, theme, text, bookmark, index)
 
     document.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
 
@@ -565,8 +632,72 @@ def _modernize_compatibility(document: Document) -> None:
             setting.set(qn("w:val"), "0")
 
 
+def _update_fields_on_open(document: Document) -> None:
+    """Word يحدّث الحقول (PAGEREF/SEQ/PAGE) عند فتح المستند.
+
+    بلا هذا يرى من يفتح DOCX أرقامًا نائبة («…») في الفهرس حتى يضغط
+    F9 بنفسه. LibreOffice يحدّثها عند التحويل أصلًا.
+    """
+    settings = document.settings.element
+    if settings.find(qn("w:updateFields")) is not None:
+        return
+    element = OxmlElement("w:updateFields")
+    element.set(qn("w:val"), "true")
+    # موضعه في مخطط CT_Settings قبل hdrShapeDefaults وcompat وما بعدهما
+    settings.insert_element_before(
+        element, "w:hdrShapeDefaults", "w:footnotePr", "w:endnotePr",
+        "w:compat", "w:docVars", "w:rsids", "w:mathPr",
+        "w:uiCompat97To2003", "w:attachedSchema", "w:themeFontLang",
+        "w:clrSchemeMapping", "w:doNotIncludeSubdocsInStats",
+        "w:doNotAutoCompressPictures", "w:forceUpgrade", "w:captions",
+        "w:readModeInkLockDown", "w:smartTagType", "w:schemaLibrary",
+        "w:shapeDefaults", "w:doNotEmbedSmartTags", "w:decimalSymbol",
+        "w:listSeparator")
+
+
+def _font_fallback(document: Document, theme: Theme) -> None:
+    """بديل متطابق القياس عند غياب خط المستند على جهاز التحويل.
+
+    Arial موجود على ويندوز، وغيابه على لينكس/ماك يجعل LibreOffice
+    يختار بديلًا قد يغيّر التقطيع. Liberation Sans متطابق قياسًا مع
+    Arial، فيبقى التقطيع نفسه على كل جهاز.
+    """
+    if theme.font != "Arial":
+        return
+    # python-docx لا تعرض fontTable كعنصر؛ الجزء عامّ يحمل blob فقط.
+    from lxml import etree
+
+    part = next((p for p in document.part.package.iter_parts()
+                 if str(p.partname) == "/word/fontTable.xml"), None)
+    if part is None:
+        return
+    font_table = etree.fromstring(part.blob)
+    arial = next((f for f in font_table.findall(qn("w:font"))
+                  if f.get(qn("w:name")) == "Arial"), None)
+    if arial is None:
+        arial = OxmlElement("w:font")
+        arial.set(qn("w:name"), "Arial")
+        family = OxmlElement("w:family")
+        family.set(qn("w:val"), "swiss")
+        arial.append(family)
+        pitch = OxmlElement("w:pitch")
+        pitch.set(qn("w:val"), "variable")
+        arial.append(pitch)
+        font_table.append(arial)
+    if arial.find(qn("w:altName")) is not None:
+        return
+    alt = OxmlElement("w:altName")
+    alt.set(qn("w:val"), "Liberation Sans")
+    # altName أول أبناء w:font في المخطط
+    arial.insert(0, alt)
+    part._blob = etree.tostring(font_table, xml_declaration=True,
+                                 encoding="UTF-8", standalone=True)
+
+
 def configure_page(document: Document, theme: Theme) -> None:
     _modernize_compatibility(document)
+    _update_fields_on_open(document)
+    _font_fallback(document, theme)
     section = document.sections[0]
     set_section_rtl(section)
     # A4 لا Letter: قالب python-docx الافتراضي أمريكيّ (8.5×11)، والمدارس

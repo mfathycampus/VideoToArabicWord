@@ -85,6 +85,10 @@ def resolve(tier: str, extra: dict | None = None) -> Entitlements:
                 target[key] = value
     if (extra or {}).get("watermark") is not None:
         base["watermark"] = bool((extra or {})["watermark"]) or base["watermark"]
+    if (tier or "") in ("free", "solo", "managed"):
+        # «سجّلني» للتعليمية والفرق فقط، بلا تجربة لمرة واحدة.
+        base["screen_guide"] = False
+        base["screen_guide_trial_uses"] = 0
     if (tier or "") == "free":
         # سقفٌ صارم للمجانية: عقدٌ قديم/موقّع بصلاحيات أوسع لا يفتح ما
         # خارج الاتفاق (PDF فقط بعلامة، جهاز واحد، بلا «سجّلني» إطلاقًا).

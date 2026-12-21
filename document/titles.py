@@ -193,6 +193,13 @@ def title_defects(candidate: str, min_chars: int = JUDGE_MIN_CHARS) -> List[str]
         defects.append("طويل جدًّا")
     if ORDINAL_TITLE.match(candidate):
         defects.append("ترتيبي")
+    if re.fullmatch(
+            r"(?:(?:الجزء|القسم|المرحلة|الباب|الفصل|الخطوة|الخطوات)"
+            r"(?:\s+(?:الأول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|"
+            r"الثامن|التاسع|العاشر|الأولى|الثانية|الثالثة|\d+|[٠-٩]+))?"
+            r"|(?:شرح|دليل)\s+(?:الأول|الثاني|الثالث|الرابع|الخامس|\d+|[٠-٩]+))",
+            candidate):
+        defects.append("عام")
     if _URL_LIKE.search(candidate):
         defects.append("مسار إنترنت")
     if _BROWSER_CHROME.search(candidate):

@@ -70,6 +70,21 @@ def _metadata(tmp_path: Path) -> VideoMetadata:
         codec="h264", has_audio=True, has_video=True)
 
 
+def _real_docx(path: Path) -> Path:
+    """DOCX حقيقي: بوّابة PDF ترفض الحزمة الوهمية (``PK`` وحدها)."""
+    from docx import Document
+
+    document = Document()
+    document.add_paragraph("محتوى تجريبي للتحويل.")
+    document.save(str(path))
+    return path
+
+
+def _pdf_bytes(marker: bytes = b"body") -> bytes:
+    """PDF يجتاز تحقق الترويسة/الخاتمة (``%PDF-`` … ``%%EOF``)."""
+    return b"%PDF-1.7\n" + marker + b"\n%%EOF"
+
+
 @pytest.fixture
 def ctx(tmp_path: Path) -> ExportContext:
     images = tmp_path / "keyframes"
@@ -175,7 +190,8 @@ def test_html_links_images_when_they_exceed_the_embed_cap(ctx, monkeypatch):
 
     monkeypatch.setattr(html_export, "MAX_EMBEDDED_IMAGE_BYTES", 10)
     text = _without_brand(html_export.render_html(ctx))
-    assert 'src="keyframes/f1.jpg"' in text
+    # مجلد توزيع منفصل عن أصول المهمة: لا يُرفق الأصل غير المرجعي
+    assert 'src="lecture_files/f1.jpg"' in text
     assert "base64" not in text
 
 
@@ -235,7 +251,7 @@ def test_pdf_is_skipped_when_libreoffice_is_absent(ctx, monkeypatch, tmp_path):
 
     monkeypatch.setattr(pdf_export, "find_soffice", lambda: None)
     ctx.docx_path = tmp_path / "lecture.docx"
-    ctx.docx_path.write_bytes(b"PK\x03\x04")
+    _real_docx(ctx.docx_path)
     assert pdf_export.export(ctx) is None
 
 
@@ -259,7 +275,7 @@ def test_pdf_reports_failure_when_soffice_exits_zero_without_a_file(
         pdf_export, "_run",
         lambda cmd, timeout, env=None: subprocess.CompletedProcess(cmd, 0, "", ""))
     ctx.docx_path = tmp_path / "lecture.docx"
-    ctx.docx_path.write_bytes(b"PK\x03\x04")
+    _real_docx(ctx.docx_path)
     assert pdf_export.export(ctx) is None
 
 
@@ -337,12 +353,12 @@ def test_pdf_falls_back_to_word_when_libreoffice_is_missing(monkeypatch, tmp_pat
     from document.exporters import pdf_export
 
     source = tmp_path / "درس.docx"
-    source.write_bytes(b"docx")
+    _real_docx(source)
     calls = {}
 
     def fake_word(docx, target):
         calls["args"] = (docx, target)
-        Path(target).write_bytes(b"%PDF")
+        Path(target).write_bytes(_pdf_bytes())
         return Path(target)
 
     monkeypatch.setattr(pdf_export, "find_soffice", lambda: None)
@@ -367,7 +383,7 @@ def test_word_conversion_passes_paths_through_the_environment(monkeypatch, tmp_p
 
     def fake_run(cmd, timeout, env=None):
         seen["cmd"], seen["env"] = cmd, env
-        target.write_bytes(b"%PDF")
+        Path(env["VTAD_PDF"]).write_bytes(_pdf_bytes())
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(pdf_export, "_run", fake_run)
@@ -493,15 +509,15 @@ def test_pdf_result_is_replaced_atomically_and_leaves_no_partial(
 
     def fake_run(cmd, timeout, env=None):
         out = Path(cmd[cmd.index("--outdir") + 1])
-        (out / "lecture.pdf").write_bytes(b"%PDF-new")
+        (out / "lecture.pdf").write_bytes(_pdf_bytes(b"new"))
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(pdf_export, "_run", fake_run)
     ctx.docx_path = tmp_path / "lecture.docx"
-    ctx.docx_path.write_bytes(b"PK\x03\x04")
-    (tmp_path / "lecture.pdf").write_bytes(b"%PDF-old")      # تشغيل سابق
+    _real_docx(ctx.docx_path)
+    (tmp_path / "lecture.pdf").write_bytes(_pdf_bytes(b"old"))  # تشغيل سابق
     result = pdf_export.export(ctx)
-    assert result.read_bytes() == b"%PDF-new"
+    assert result.read_bytes() == _pdf_bytes(b"new")
     assert not list(tmp_path.glob("*.part"))
 
 

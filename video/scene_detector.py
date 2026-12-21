@@ -87,6 +87,13 @@ def structural_similarity_fast(a_gray: np.ndarray, b_gray: np.ndarray) -> float:
     return float(np.mean((numerator / denominator)[pad:-pad, pad:-pad]))
 
 
+def _fmt_seconds(seconds: float) -> str:
+    """مدة مقروءة لرسالة المستخدم — «0 دقيقة» لملف 12 ثانية لا تُفهم."""
+    if seconds < 90:
+        return f"{seconds:.0f} ثانية"
+    return f"{seconds / 60:.1f} دقيقة"
+
+
 @dataclass
 class Scene:
     scene_id: int
@@ -204,24 +211,32 @@ class SceneDetector:
             if not fps or fps <= 0 or fps != fps:  # 0 أو NaN لبعض الحاويات
                 raise MediaValidationError(
                     "معدل إطارات غير صالح؛ اقرأ fps من ffprobe ومرّره صراحةً.")
-            frame_step = max(1, int(round(fps / self.config.analysis_fps)))
             total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
             duration = (duration_hint if (duration_hint and duration_hint > 0)
                         else (total_frames / fps if total_frames > 0 else 0.0))
             size = (self.config.analysis_width, self.config.analysis_height)
 
-            # نطاق جزئي: قفزة واحدة إلى البداية بدل قراءة ما قبلها
-            start_index = max(0, int(round(start_seconds * fps)))
-            end_index = (int(round(end_seconds * fps))
-                         if end_seconds is not None else None)
-            if start_index:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, start_index)
+            # نطاق جزئي: قفزة واحدة إلى البداية بدل قراءة ما قبلها.
+            # القفزة بالزمن لا برقم الإطار: في VFR رقمُ الإطار ÷ متوسط
+            # المعدّل ليس زمنًا (عيّنة اليوم 2: مقطع 5fps ثم 30fps بمتوسط
+            # 16.6، فإطار عند 3.0ث حقيقية كان يُوسم 0.9ث وتنحرف كل
+            # التوقيتات والمطابقة مع التفريغ).
+            if start_seconds > 0:
+                cap.set(cv2.CAP_PROP_POS_MSEC, start_seconds * 1000.0)
             if end_seconds is not None:
                 duration = min(duration, end_seconds) if duration else end_seconds
 
             samples: List[_Sample] = []
             prev_small: Optional[np.ndarray] = None
-            frame_idx = start_index
+            grabbed = 0
+            last_timestamp: Optional[float] = None
+            # أخذ العيّنات بالزمن الحقيقي (CAP_PROP_POS_MSEC بعد grab
+            # هو زمن الإطار الملتقط — مُتحقَّق على CFR وVFR) لا بعدّ
+            # الإطارات. إن أعادت الحاوية زمنًا غير صالح/غير متزايد
+            # نرجع لعدّ الإطارات ÷ المعدّل كما قبل.
+            sample_interval = 1.0 / self.config.analysis_fps
+            next_sample_at = start_seconds
+            msec_reliable = True
             last_emit = -1e9   # خنق إشارات التقدّم
 
             # ---- المرور الأول: حساب الدرجات بقراءة تسلسلية ----
@@ -230,20 +245,38 @@ class SceneDetector:
                     cancel_token.raise_if_cancelled()
                     cancel_token.wait_if_paused()
 
-                if end_index is not None and frame_idx > end_index:
-                    break
-
                 # grab() يتقدّم دون فك تشفير كامل ولا نسخ إلى numpy
                 if not cap.grab():
                     break
+                grabbed += 1
 
-                if frame_idx % frame_step == 0:
+                msec = cap.get(cv2.CAP_PROP_POS_MSEC)
+                if msec_reliable and msec == msec and msec >= 0:
+                    timestamp = msec / 1000.0
+                    if (last_timestamp is not None
+                            and timestamp < last_timestamp - 0.001):
+                        msec_reliable = False
+                else:
+                    msec_reliable = False
+                    timestamp = start_seconds + (grabbed - 1) / fps
+                if not msec_reliable and last_timestamp is not None:
+                    timestamp = max(timestamp, last_timestamp)
+                if end_seconds is not None and timestamp > end_seconds:
+                    break
+                last_timestamp = timestamp
+
+                if timestamp + 1e-6 >= next_sample_at:
+                    # شبكة زمنية ثابتة من البداية: اشتقاق الموعد التالي
+                    # من زمن العيّنة الفعلي يُراكم انحرافًا (عند 10fps
+                    # صارت العيّنات كل 0.4ث بدل 0.33 وتأخرت حدود
+                    # المشاهد 0.2ث فاختلّ اختيار اللقطات بعدها).
+                    while next_sample_at <= timestamp + 1e-6:
+                        next_sample_at += sample_interval
                     ok, frame = cap.retrieve()
                     if not ok:
                         break
                     frame = rotation_plan.apply(frame)
                     small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
-                    timestamp = frame_idx / fps
                     if prev_small is not None:
                         samples.append(_Sample(
                             timestamp=timestamp,
@@ -259,10 +292,30 @@ class SceneDetector:
                         progress_callback(
                             min(100.0, timestamp / duration * 100.0),
                             f"تحليل المشاهد: {timestamp:.0f}s / {duration:.0f}s")
-                frame_idx += 1
 
+            # نهاية المفكوك فعليًا: زمن آخر إطار + مدّته التقريبية.
+            decoded = ((last_timestamp + 1.0 / fps)
+                       if last_timestamp is not None else 0.0)
+            # حارس المقطوع يعمل على القصير أيضًا: كان مشروطًا بـ>60ث
+            # فمرّ ملفّ ترويسته 12ث ومفكوكه 3.2ث كأنه كامل وسُلّم مخرج
+            # جزئي بصمت (عيّنة truncated_faststart). حدّا الأمان ضد
+            # إيجابية كاذبة من تقريب الترويسة: لا حكم تحت 4ث، ولا
+            # إن كان المفقود أقلّ من ثانيتين.
+            if (end_seconds is None and start_seconds <= 0
+                    and duration >= 4.0
+                    and decoded < 0.75 * duration
+                    and duration - decoded >= 2.0):
+                raise MediaValidationError(
+                    f"الملف مقطوع: الترويسة تقول {_fmt_seconds(duration)} "
+                    f"والمفكوك فعليًا {_fmt_seconds(decoded)} فقط، فبقيّة "
+                    "التسجيل مفقودة. أعد تصدير التسجيل كاملًا أو انسخه "
+                    "من جديد ثم حاول مجددًا.")
             if duration <= 0.0:
-                duration = frame_idx / fps
+                duration = decoded
+            elif end_seconds is None and decoded > duration:
+                # الترويسة تنقص عن المفكوك (VFR/حاويات بلا فهرس):
+                # المشهد الأخير يمتدّ لنهاية ما قُرئ فعلًا لا لرقمها.
+                duration = decoded
         finally:
             cap.release()
 

@@ -150,14 +150,21 @@ def render_vtt(transcript: TranscriptionResult) -> str:
 
 
 def write_subtitles(transcript: TranscriptionResult, base_path: Path,
-                    formats: Sequence[str] = ("srt", "vtt")) -> List[Path]:
+                    formats: Sequence[str] = ("srt", "vtt"),
+                    cancel_token=None, anonymize: bool = False) -> List[Path]:
     """يكتب ملفات الترجمة بجوار المستند ويعيد مساراتها.
 
     لا يُفشل المهمة عند الخطأ: الترجمة مخرج إضافي لا شرط نجاح.
     """
+    from document.privacy import (atomic_write_text, check_cancel,
+                                  scrub_transcript)
+
+    if anonymize:
+        transcript = scrub_transcript(transcript, anonymize=True)
     renderers = {"srt": render_srt, "vtt": render_vtt}
     written: List[Path] = []
     for name in formats:
+        check_cancel(cancel_token)
         render = renderers.get(name.lower())
         if render is None:
             continue
@@ -165,7 +172,6 @@ def write_subtitles(transcript: TranscriptionResult, base_path: Path,
         if not content.strip() or content.strip() == "WEBVTT":
             continue
         path = base_path.with_suffix(f".{name.lower()}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        atomic_write_text(path, content)
         written.append(path)
     return written

@@ -21,6 +21,22 @@ from utils.logger import logger
 
 MARK_LATIN = "MAEEN · TRIAL"
 MARK_ARABIC = "نسخة تجريبية من «معين» — فعّل باقة مدفوعة لمستند بلا علامة مائية"
+# الخطة المجانية ليست «تجربة 7 أيام»: صياغتها باسمها حتى لا يلتبس الأمر
+# على مستخدمها، والترقية هي الطريق لمستند بلا علامة.
+MARK_LATIN_FREE = "MAEEN · FREE"
+MARK_ARABIC_FREE = "الخطة المجانية من «معين» — رقِّ باقتك لمستند بلا علامة مائية"
+
+
+def mark_texts() -> tuple[str, str]:
+    """(لاتيني، عربي) بحسب الباقة الحالية؛ الافتراضي صياغة التجربة."""
+    try:
+        from licensing import app_gate
+
+        if app_gate.is_free():
+            return MARK_LATIN_FREE, MARK_ARABIC_FREE
+    except Exception:                                   # noqa: BLE001
+        pass
+    return MARK_LATIN, MARK_ARABIC
 _HTML_FLAG = "data-maeen-trial"
 
 
@@ -69,14 +85,16 @@ def _add_to_header(header, counter: int, force: bool) -> None:
 
     if header.is_linked_to_previous and not force:
         return                                  # يرثها من القسم الأول
+    latin, arabic = mark_texts()
     element = etree.fromstring(
         _WATERMARK_XML.replace("{n}", str(counter + 1))
-        .replace("{spid}", str(2049 + counter)))
+        .replace("{spid}", str(2049 + counter))
+        .replace(MARK_LATIN, latin))
     header._element.insert(0, element)
     # سطر عربي مرئي في الترويسة
     paragraph = header.add_paragraph()
     paragraph.alignment = 1                     # وسط
-    run = paragraph.add_run(MARK_ARABIC)
+    run = paragraph.add_run(arabic)
     run.font.size = _pt(8)
     run.font.color.rgb = _rgb(0xB0, 0x30, 0x30)
 
@@ -110,14 +128,16 @@ def mark_docx_object(document) -> bool:
 
 
 # ── HTML ──────────────────────────────────────────────────────────────
-_HTML_SNIPPET = (
+def _html_snippet() -> str:
+    latin, arabic = mark_texts()
+    return (
     f'<div {_HTML_FLAG}="1" style="position:fixed;inset:0;pointer-events:none;z-index:2147483647;'
     'display:flex;align-items:center;justify-content:center;overflow:hidden">'
     f'<span style="transform:rotate(-30deg);font:700 min(14vw,120px)/1 Arial,sans-serif;'
-    f'color:rgba(120,120,120,.18);white-space:nowrap">{MARK_LATIN}</span></div>'
+    f'color:rgba(120,120,120,.18);white-space:nowrap">{latin}</span></div>'
     f'<div {_HTML_FLAG}="1" style="position:fixed;top:0;left:0;right:0;background:#b03030;color:#fff;'
     'font:12px/1.6 system-ui,sans-serif;text-align:center;padding:3px 8px;z-index:2147483647" dir="rtl">'
-    f'{MARK_ARABIC}</div>')
+    f'{arabic}</div>')
 
 
 def mark_html_text(text: str) -> str:
@@ -126,8 +146,8 @@ def mark_html_text(text: str) -> str:
     lowered = text.lower()
     index = lowered.rfind("</body>")
     if index < 0:
-        return text + _HTML_SNIPPET
-    return text[:index] + _HTML_SNIPPET + text[index:]
+        return text + _html_snippet()
+    return text[:index] + _html_snippet() + text[index:]
 
 
 def _mark_html_file(path: Path) -> None:
@@ -148,7 +168,7 @@ def _mark_pptx(path: Path) -> None:
                                        int(width * 0.8), int(height * 0.24))
         box.rotation = -25
         frame = box.text_frame
-        frame.text = MARK_LATIN
+        frame.text = mark_texts()[0]
         paragraph = frame.paragraphs[0]
         paragraph.alignment = 2                         # وسط
         run = paragraph.runs[0]
@@ -180,6 +200,29 @@ def _mark_zip(path: Path) -> None:
         tmp.unlink(missing_ok=True)
 
 
+#: امتدادات تحمل العلامة فعلًا. ما خارجها (PDF يأتي من Word المعلَّم،
+#: وSRT/VTT/CSV صيغ آلية لا تحتمل سطرًا إضافيًا) لا يدّعي العلامة.
+MARKABLE_SUFFIXES = (".html", ".htm", ".pptx", ".zip", ".txt", ".md")
+
+
+def requires_mark(path: Optional[Path]) -> bool:
+    """هل يجب أن يحمل هذا الملف العلامة قبل تسليمه؟
+
+    بوابة التسليم (fail-closed): باقة موسومة + امتداد قابل للوسم يعني
+    أن فشل الوسم يمنع التسليم، لا أن يمرّ الملف نظيفًا بصمت.
+    """
+    return bool(path is not None and is_trial()
+                and Path(path).suffix.lower() in MARKABLE_SUFFIXES)
+
+
+def _mark_text_file(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    arabic = mark_texts()[1]
+    if arabic in text:
+        return
+    path.write_text(f"{arabic}\n\n{text}", encoding="utf-8")
+
+
 def mark_file(path: Optional[Path]) -> bool:
     """يضع العلامة على ملف مُصيَّر حسب امتداده. لا يرمي أبدًا."""
     if path is None or not is_trial():
@@ -193,6 +236,8 @@ def mark_file(path: Optional[Path]) -> bool:
             _mark_pptx(path)
         elif suffix == ".zip":
             _mark_zip(path)
+        elif suffix in (".txt", ".md"):
+            _mark_text_file(path)
         else:
             return False                                # PDF يأتي من Word المعلَّم
         return True

@@ -62,8 +62,14 @@ class KeyframeSelector:
         «Failed to get pixel format»، فيخرج المستند بلا صور إطلاقًا رغم
         سلامة الفيديو. FFmpeg يفكّه ويحترم الدوران أصلًا.
         """
-        cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, int(timestamp * fps)))
+        # البحث بالزمن لا برقم الإطار: timestamp×fps بمتوسط المعدّل
+        # يقع على إطار آخر تمامًا في VFR (تسجيلات هاتف/شاشة). البحث
+        # برقم الإطار يبقى احتياطيًا لحاوية لا تبحث بالزمن.
+        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, timestamp * 1000.0))
         ok, frame = cap.read()
+        if not (ok and frame is not None):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, int(timestamp * fps)))
+            ok, frame = cap.read()
         if ok and frame is not None:
             return self._crop(rotation_plan.apply(frame))
 
@@ -115,13 +121,13 @@ class KeyframeSelector:
         اللحظة الثانية تقع بعد الأولى بأقل من ثانية عادةً، فالتقدّم إليها
         بـ ``grab()`` (بلا نسخ إلى numpy) أرخص بكثير من قفزة ثانية.
         """
-        first_index = max(0, int(first * fps))
-        cap.set(cv2.CAP_PROP_POS_FRAMES, first_index)
+        # بالزمن لا برقم الإطار — VFR، انظر ``_read_at``.
+        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, first * 1000.0))
         ok, frame = cap.read()
 
         if ok and frame is not None:
             frame = self._crop(rotation_plan.apply(frame))
-            # المؤشر الآن عند first_index + 1 بالضبط — وهذا وحده ما يجعل
+            # المؤشر الآن عند الإطار التالي بالضبط — وهذا وحده ما يجعل
             # التقدّم التسلسلي صحيحًا.
             sequential = True
         else:
@@ -134,8 +140,9 @@ class KeyframeSelector:
         if frame is None or second is None or second <= first:
             return frame, None
 
-        second_index = max(0, int(second * fps))
-        gap = second_index - first_index
+        # تقدير عدد الإطارات بالمتوسط يكفي لقرار «قفزة أم تقدّم»؛
+        # التقدّم نفسه يتوقف بزمن الإطار الملتقط لا بعدّها.
+        gap = int(round((second - first) * fps))
         if gap <= 0:
             return frame, None
         if not sequential or gap > self.MAX_SEQUENTIAL_GAP:
@@ -143,10 +150,18 @@ class KeyframeSelector:
             return frame, self._read_at(cap, second, fps, rotation_plan,
                                         video_path, ffmpeg, temp_dir)
 
-        for _ in range(gap - 1):
+        probe = None
+        for _ in range(self.MAX_SEQUENTIAL_GAP):
             if not cap.grab():
                 return frame, None
-        ok, probe = cap.read()
+            msec = cap.get(cv2.CAP_PROP_POS_MSEC)
+            if msec == msec and msec >= second * 1000.0:
+                ok, probe = cap.retrieve()
+                break
+        if probe is None:
+            # زمن الحاوية لا يتقدّم كما يجب: قفزة صريحة أضمن.
+            return frame, self._read_at(cap, second, fps, rotation_plan,
+                                        video_path, ffmpeg, temp_dir)
         if not ok or probe is None:
             return frame, None
         # الإطار المرجعي يُقصّ أيضًا: مقارنة مقصوصٍ بغير مقصوص تُنتج
@@ -162,9 +177,11 @@ class KeyframeSelector:
         count = max(1, self.config.candidates_per_scene)
         if span < 0.6:
             return [scene.start + span / 2.0]
-        # من 45% إلى 92% من المشهد
-        return [scene.start + span * f
-                for f in np.linspace(0.45, 0.92, count)]
+        # مرشّحات مبكرة أيضًا: قائمة تُفتح أول المشهد ثم تُغلق هي
+        # الخطوة نفسها، ونافذة 45-92% وحدها تفقدها.
+        fractions = sorted({0.18, 0.32}
+                           | {float(f) for f in np.linspace(0.45, 0.92, count)})
+        return [scene.start + span * f for f in fractions]
 
     def _evaluate(self, cap, timestamp: float, fps: float,
                   rotation_plan: RotationPlan, scene_end: float,
@@ -190,7 +207,9 @@ class KeyframeSelector:
         if quality.is_blank(self.config.min_content_density,
                             self.config.max_dominant_color_ratio):
             return None
-        if quality.brightness < self.config.min_brightness:
+        if quality.brightness < self.config.min_brightness \
+                and quality.content_density < 0.01:
+            # شاشة داكنة غنية بالمحتوى (محرّر كود) لا تُرفض لظلامها.
             return None
         if quality.sharpness < self.config.min_variance:
             return None
@@ -213,7 +232,7 @@ class KeyframeSelector:
         if instability > self.config.max_instability:
             # عقوبة متدرّجة: الشاشة ما زالت تتحرك
             score -= min(8.0, instability * 200.0)
-        return score, frame, quality
+        return score, frame, quality, instability
 
     @staticmethod
     def _drop_weak_outliers(candidates: list, floor_ratio: float) -> list:
@@ -228,7 +247,55 @@ class KeyframeSelector:
         scores = sorted(c["score"] for c in candidates)
         median = scores[len(scores) // 2]
         threshold = median * floor_ratio
-        return [c for c in candidates if c["score"] >= threshold]
+
+        def keep(candidate: dict) -> bool:
+            if candidate["score"] >= threshold:
+                return True
+            # قسم داكن غنيّ وسط فيديو فاتح درجته أدنى بنيويًا لا
+            # لأنه فارغ — إسقاطه يُغيّب قسمًا كاملًا بصمت (عيّنة
+            # اليوم 2: 2.13 مقابل وسيط 3.75). الداكن الغنيّ يُعرَف
+            # بكثافة محتوى حقيقية ولون غالب غير مهيمن؛ شاشة تحميل
+            # داكنة كثافتها قرب الصفر فلا يشملها الإعفاء.
+            return (candidate.get("brightness", 255.0) < 80.0
+                    and candidate.get("content_density", 0.0) >= 0.008
+                    and candidate.get("dominant_color_ratio", 1.0) < 0.9)
+
+        return [c for c in candidates if keep(c)]
+
+    @staticmethod
+    def _drop_transient_overlays(candidates: list) -> tuple[list, int]:
+        """يُسقط تراكبًا عابرًا عاد بعده المشهد كما كان.
+
+        قائمة منسدلة فُتحت ثانية واحدة ثم أُغلقت على الشاشة نفسها
+        (عيّنة اليوم 2): اختيرت لقطتها فحجبت زر الحفظ وحقل المدة،
+        والشاشة المستقرة قبلها وبعدها واحدة. الشروط ضيّقة عمدًا —
+        قائمة تبقى مفتوحة أطول هي خطوة بذاتها في تسجيلات حقيقية
+        (انظر ``vision_dedup_similarity``) فلا تُمسّ:
+        مشهد ≤1.2ث، والمرشّح التالي شبه مطابق للسابق، والحالي يختلف
+        عن السابق اختلافًا محليًا (تراكب) لا شاشة جديدة كاملة.
+        """
+        if len(candidates) < 3:
+            return candidates, 0
+
+        def local_diff(a: dict, b: dict) -> float:
+            return float(np.mean(cv2.absdiff(a["thumb"], b["thumb"]))) / 255.0
+
+        kept: list = []
+        dropped = 0
+        for index, candidate in enumerate(candidates):
+            scene = candidate["scene"]
+            transient = (
+                0 < index < len(candidates) - 1
+                and scene.end - scene.start <= 1.2
+                and local_diff(candidates[index + 1],
+                               candidates[index - 1]) <= 0.008
+                and 0.008 < local_diff(candidate,
+                                       candidates[index - 1]) <= 0.08)
+            if transient:
+                dropped += 1
+                continue
+            kept.append(candidate)
+        return kept, dropped
 
     # ------------------------------------------------------------------
     def extract(
@@ -250,7 +317,8 @@ class KeyframeSelector:
             raise MediaValidationError(f"تعذر فتح الفيديو: {video_path}")
 
         keyframes: List[KeyframeMetadata] = []
-        rejected = {"blank": 0, "duplicate": 0, "too_close": 0, "unreadable": 0}
+        rejected = {"blank": 0, "duplicate": 0, "too_close": 0,
+                    "unreadable": 0, "transient": 0}
 
         try:
             fps = fps_hint if (fps_hint and fps_hint > 0) else cap.get(cv2.CAP_PROP_FPS)
@@ -286,23 +354,33 @@ class KeyframeSelector:
                         cap, scene.end - 0.4, fps, rotation_plan,
                         video_path, ffmpeg, temp_dir)
 
-                best = None
+                evaluated_all = []
                 for timestamp in self._candidate_times(scene):
                     evaluated = self._evaluate(cap, timestamp, fps,
                                                rotation_plan, scene.end,
                                                video_path, ffmpeg, temp_dir,
                                                scene_reference=scene_reference)
-                    if evaluated is None:
-                        continue
-                    if best is None or evaluated[0] > best[0]:
-                        best = (evaluated[0], evaluated[1], timestamp)
+                    if evaluated is not None:
+                        evaluated_all.append(
+                            (evaluated[0], evaluated[1], timestamp,
+                             evaluated[3], evaluated[2]))
+                # المستقرّ يهزم المتحرك الغني متى وُجد مستقرّ.
+                stable = [e for e in evaluated_all
+                          if e[3] <= self.config.max_instability]
+                pool = stable or evaluated_all
+                # تعادل تقريبي في الدرجة: الأحدث يفوز — الشاشة أشدّ
+                # استقرارًا آخر المشهد، واختيار أبكر مرشّح متعادل كان
+                # يُسقط المشهد التالي بقاعدة التباعد (قسم داكن بعد
+                # شاشة مستقرة: مرشّحه المبكر على بُعد 1.8ث منها).
+                best = (max(pool, key=lambda e: (round(e[0], 1), e[2]))
+                        if pool else None)
 
                 if best is None:
                     rejected["blank"] += 1
                     logger.debug(f"المشهد {scene.scene_id}: لا إطار صالح")
                     continue
 
-                score, frame, chosen_time = best
+                score, frame, chosen_time, instability, quality = best
                 # التباعد يُقاس بين اللحظتين المختارتين فعليًا. قياسه من
                 # بداية المشهد إلى اللحظة المختارة السابقة خطأ: اللحظة
                 # المختارة تقع متأخرة داخل مشهدها، فيبدو المشهد التالي
@@ -314,10 +392,19 @@ class KeyframeSelector:
                 candidates.append({
                     "score": score, "timestamp": chosen_time, "scene": scene,
                     "signature": dhash(frame),
+                    "unstable": instability > self.config.max_instability,
+                    "thumb": cv2.resize(
+                        cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (64, 36),
+                        interpolation=cv2.INTER_AREA),
+                    "brightness": quality.brightness,
+                    "content_density": quality.content_density,
+                    "dominant_color_ratio": quality.dominant_color_ratio,
                 })
                 last_time = chosen_time
 
-            # --- التصفية: الشواذ الضعيفة ثم التكرار ثم السقف ---
+            # --- التصفية: التراكب العابر، الشواذ الضعيفة، التكرار، السقف ---
+            candidates, rejected["transient"] = \
+                self._drop_transient_overlays(candidates)
             before = len(candidates)
             filtered = self._drop_weak_outliers(
                 candidates, self.config.relative_score_floor)
@@ -330,18 +417,37 @@ class KeyframeSelector:
 
             unique: list[dict] = []
             for candidate in candidates:
-                if any(hamming_similarity(candidate["signature"], kept["signature"])
-                       >= self.config.dedup_similarity for kept in unique):
+                duplicate = False
+                for kept in unique:
+                    if hamming_similarity(candidate["signature"],
+                                          kept["signature"]) \
+                            < self.config.dedup_similarity:
+                        continue
+                    # تغيّر محلي صغير (خانة/قيمة/تبويب) خطوةٌ لا تكرار.
+                    local = float(np.mean(cv2.absdiff(
+                        candidate["thumb"], kept["thumb"]))) / 255.0
+                    if local <= 0.008:
+                        duplicate = True
+                        break
+                if duplicate:
                     rejected["duplicate"] += 1
                     continue
                 unique.append(candidate)
 
             if len(unique) > self.config.max_keyframes:
-                # عند التجاوز نُبقي الأقوى محتوى، لا الأوائل زمنيًا
-                strongest = sorted(unique, key=lambda c: -c["score"])
-                unique = sorted(strongest[: self.config.max_keyframes],
-                                key=lambda c: c["timestamp"])
-                logger.warning(f"بلغ سقف الصور ({self.config.max_keyframes}).")
+                # سقف موزّع زمنيًا: الأقوى داخل كل نافذة، فلا يملأ
+                # النصف الغني السقف ويبقى الثاني بلا لقطات.
+                cap = self.config.max_keyframes
+                buckets: list[list[dict]] = [[] for _ in range(cap)]
+                for position, candidate in enumerate(unique):
+                    buckets[min(cap - 1, position * cap // len(unique))].append(
+                        candidate)
+                unique = sorted(
+                    (max(bucket, key=lambda c: c["score"])
+                     for bucket in buckets if bucket),
+                    key=lambda c: c["timestamp"])
+                logger.warning(
+                    f"بلغ سقف الصور ({cap}) — أُبقيت موزّعة على الزمن.")
 
             # --- المرور الثاني: قراءة الإطارات المقبولة وحفظها ---
             for index, candidate in enumerate(unique, start=1):
@@ -367,8 +473,10 @@ class KeyframeSelector:
                     scene_id=scene.scene_id,
                     change_score=scene.change_score,
                     width=image_width, height=image_height,
-                    selection_reason="stable_frame_major" if scene.is_major
-                    else "stable_frame",
+                    selection_reason=("unstable_frame"
+                                      if candidate.get("unstable") else
+                                      "stable_frame_major" if scene.is_major
+                                      else "stable_frame"),
                     checksum=hashlib.sha256(path.read_bytes()).hexdigest()[:16],
                 ))
         finally:
@@ -377,7 +485,8 @@ class KeyframeSelector:
         logger.info(
             f"حُفظت {len(keyframes)} صورة من {len(scenes)} مشهد "
             f"(مستبعَد: {rejected['blank']} فارغ/تحميل، "
-            f"{rejected['duplicate']} مكرر، {rejected['too_close']} متقارب)")
+            f"{rejected['duplicate']} مكرر، {rejected['too_close']} متقارب، "
+            f"{rejected['transient']} تراكب عابر)")
         return keyframes
 
     # ------------------------------------------------------------------

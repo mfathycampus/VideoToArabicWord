@@ -57,6 +57,21 @@ LANGUAGES = "ara+eng"
 #: وينال من بوابة الجودة 100٪ لأن شرطها كان «هل قرأ Tesseract شيئًا؟».
 MIN_LINE_CONFIDENCE = 75.0
 
+#: علامات اتجاه يزرعها Tesseract حول النص المختلط («‏Noura Alharbi‏»).
+#: بقاؤها في الكلمة أسقط أسماء مقروءة صحيحة من كل قواعد التمويه
+#: (إعادة فحص اليوم 2) — تُنزع عند المصدر، والقواعد تنزعها أيضًا
+#: دفاعًا عن كلمات من مصادر أخرى.
+_BIDI_MARKS = None
+
+
+def _strip_bidi(text: str) -> str:
+    global _BIDI_MARKS
+    if _BIDI_MARKS is None:
+        import re
+        _BIDI_MARKS = re.compile(r"[‎‏‪-‮⁦-⁩﻿]")
+    return _BIDI_MARKS.sub("", text or "")
+
+
 _cached_exe: Optional[str] = ""   # "" = لم يُفحص بعد، None = غير موجود
 _cached_langs: Optional[str] = None   # None = لم تُحسب بعد
 
@@ -249,7 +264,9 @@ def install_hint_html() -> str:
     return re.sub(r"(https?://\S+)", r'<a href="\1">\1</a>', text)
 
 
-def _ocr_tsv(image_path: Path, timeout_seconds: float) -> Optional[tuple[str, float]]:
+def _ocr_tsv(image_path: Path, timeout_seconds: float,
+             psm: str = "3",
+             max_upscale: float = None) -> Optional[tuple[str, float]]:
     """يشغّل Tesseract ويعيد (نص TSV، معامل التكبير) أو ``None``.
 
     المعامل يُرجع إحداثيات الكلمات إلى أبعاد الصورة الأصلية — يحتاجه
@@ -261,7 +278,8 @@ def _ocr_tsv(image_path: Path, timeout_seconds: float) -> Optional[tuple[str, fl
 
     with tempfile.TemporaryDirectory(prefix="ocr_") as tmp:
         out_base = Path(tmp) / "out"
-        source = _prepare_for_ocr(Path(image_path), Path(tmp))
+        source = _prepare_for_ocr(Path(image_path), Path(tmp),
+                                  max_upscale=max_upscale)
         scale = 1.0
         if source != Path(image_path):
             try:
@@ -279,7 +297,7 @@ def _ocr_tsv(image_path: Path, timeout_seconds: float) -> Optional[tuple[str, fl
             # ناجحًا بملفّ ``out.txt`` وحده، فتُعدّ كل لقطة غير مقروءة.
             result = subprocess.run(
                 [exe, str(source), str(out_base),
-                 "-l", ocr_languages(), "--psm", "3",
+                 "-l", ocr_languages(), "--psm", psm,
                  "-c", "tessedit_create_tsv=1", "-c", "tessedit_create_txt=0"],
                 capture_output=True, text=True, encoding="utf-8",
                 errors="replace", timeout=timeout_seconds,
@@ -343,16 +361,71 @@ def extract_text(image_path: Path, timeout_seconds: float = 20.0) -> str:
     return OcrText(result[0])
 
 
+def _merge_words(main: list[dict], extra: list[dict]) -> list[dict]:
+    """يدمج كلمات التمريرة الثانية بلا تكرار ما قرأته الأولى."""
+    merged = list(main)
+    for word in extra:
+        cx = word["left"] + word["width"] / 2
+        cy = word["top"] + word["height"] / 2
+        duplicate = False
+        for other in merged:
+            ox = other["left"] + other["width"] / 2
+            oy = other["top"] + other["height"] / 2
+            if abs(cx - ox) <= max(word["width"], other["width"]) / 2 \
+                    and abs(cy - oy) <= max(word["height"],
+                                            other["height"]) * 0.75:
+                duplicate = True
+                break
+        if not duplicate:
+            merged.append(word)
+    return merged
+
+
 def extract_text_and_words(image_path: Path, timeout_seconds: float = 20.0
                            ) -> tuple[str, list[dict]]:
-    """النصّ الموثوق + كل كلمة بإحداثياتها في الصورة الأصلية — بتشغيلٍ واحد."""
+    """النصّ الموثوق + كل كلمة بإحداثياتها في الصورة الأصلية.
+
+    تمريرتان: psm 3 (تخطيط صفحة) ثم psm 11 (نص متناثر) وتُدمج
+    كلماتهما. إعادة فحص اليوم 2: psm 3 وحده أسقط أسماء مشاركين
+    ومحادثة وعنوانًا كبيرًا وأحرف أفاتار، وpsm 11 قرأها؛ وبريد
+    إشعار عابر واسم ملف في شريط عنوان بقيا خارج التمريرتين (حدّ
+    موثّق). التمريرة الثانية بمهلة إضافية حتى 75٪ من مهلة الأولى،
+    وتُتخطّى إن استهلكت الأولى أكثر من 80٪ من مهلتها حمايةً لزمن
+    الأجهزة البطيئة؛ فشل الأولى يبقى ``failed`` كما كان (fail-closed).
+    """
+    import time
+
+    started = time.monotonic()
     ran = _ocr_tsv(Path(image_path), timeout_seconds)
     if ran is None:
         failed = OcrResult(("", []))
         failed.failed = True
         return failed
     raw, scale = ran
-    return OcrResult((_clean(_confident_lines(raw)), _words(raw, scale)))
+    text = _clean(_confident_lines(raw))
+    words = _words(raw, scale)
+    elapsed = time.monotonic() - started
+    if elapsed <= timeout_seconds * 0.8:
+        # تكبير أكبر في التمريرة الثانية: بريد إشعار صغير واسم مشارك
+        # في لوحة داكنة قُرئا عند ×3 ولم يُقرآ عند ×2 (قياس اليوم 2).
+        second = _ocr_tsv(Path(image_path),
+                          max(5.0, timeout_seconds * 0.75), psm="11",
+                          max_upscale=3.0)
+        if second is not None:
+            raw2, scale2 = second
+            extra_words = _words(raw2, scale2)
+            for word in extra_words:
+                block, par, line = word["line"]
+                word["line"] = (f"11-{block}", par, line)
+            words = _merge_words(words, extra_words)
+            known = {" ".join(line.split()) for line in text.splitlines()}
+            additions = [line for line in
+                         _clean(_confident_lines(raw2)).splitlines()
+                         if " ".join(line.split()) not in known]
+            if additions:
+                text = "\n".join([text, *additions]) if text else \
+                    "\n".join(additions)
+    return OcrResult((text, words))
 
 
 def _words(tsv_text: str, scale: float) -> list[dict]:
@@ -360,7 +433,7 @@ def _words(tsv_text: str, scale: float) -> list[dict]:
                             quoting=csv.QUOTE_NONE)
     words: list[dict] = []
     for row in reader:
-        text = (row.get("text") or "").strip()
+        text = _strip_bidi(row.get("text") or "").strip()
         try:
             conf = float(row.get("conf") or -1)
             box = [int(row[k]) / scale for k in ("left", "top", "width", "height")]
@@ -386,7 +459,8 @@ OCR_TARGET_WIDTH = 2732
 OCR_MAX_UPSCALE = 2.0
 
 
-def _prepare_for_ocr(image_path: Path, workdir: Path) -> Path:
+def _prepare_for_ocr(image_path: Path, workdir: Path,
+                     max_upscale: float = None) -> Path:
     """تدرّج رمادي وتكبير إلى ``OCR_TARGET_WIDTH`` وحفظ PNG بلا فقد.
 
     أي فشل يُرجع الصورة الأصلية: المعالجة تحسينٌ لا شرط.
@@ -396,8 +470,16 @@ def _prepare_for_ocr(image_path: Path, workdir: Path) -> Path:
 
         with Image.open(image_path) as image:
             gray = ImageOps.grayscale(image)
-            scale = max(1.0, min(OCR_MAX_UPSCALE,
-                                 OCR_TARGET_WIDTH / float(gray.width)))
+            # وضع داكن: Tesseract يقرأ الأسود على الأبيض؛ القلب يرفع
+            # قراءة شاشات الكود/الوضع الليلي بدل صفر كلمات.
+            histogram = gray.histogram()
+            mean = sum(i * n for i, n in enumerate(histogram)) / max(
+                1, sum(histogram))
+            if mean < 90:
+                gray = ImageOps.invert(gray)
+            cap = OCR_MAX_UPSCALE if max_upscale is None else max_upscale
+            scale = max(1.0, min(cap, OCR_TARGET_WIDTH * cap
+                                 / OCR_MAX_UPSCALE / float(gray.width)))
             if scale > 1.0:
                 gray = gray.resize(
                     (int(gray.width * scale), int(gray.height * scale)),
@@ -420,7 +502,7 @@ def _confident_lines(tsv_text: str) -> str:
                             quoting=csv.QUOTE_NONE)
     lines: "OrderedDict[tuple, list]" = OrderedDict()
     for row in reader:
-        word = (row.get("text") or "").strip()
+        word = _strip_bidi(row.get("text") or "").strip()
         if not word:
             continue
         try:
@@ -434,6 +516,10 @@ def _confident_lines(tsv_text: str) -> str:
 
     kept = []
     for words in lines.values():
+        # كلمة مشوّشة بثقة صفر لا تمرّ بمتوسط سطرها العالي.
+        words = [(w, c) for w, c in words if c >= 40]
+        if not words:
+            continue
         mean = sum(c for _, c in words) / len(words)
         if mean >= MIN_LINE_CONFIDENCE:
             kept.append(" ".join(w for w, _ in words))

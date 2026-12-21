@@ -269,3 +269,28 @@ def test_attempted_version_is_not_retried_automatically(tmp_path):
     record_attempt(state, "1.6.0")
     assert not should_attempt(state, "1.6.0")   # لا حلقة تحديث
     assert should_attempt(state, "1.6.1")
+
+
+def test_failed_attempt_is_retried_after_a_day_not_never(tmp_path):
+    # المنع الدائم كان يحبس المستخدم على نسخة قديمة بصمت إن فشل
+    # التثبيت مرة واحدة (ملاحظة محمد 2026-12-21).
+    import time
+
+    state = tmp_path / "update_state.json"
+    record_attempt(state, "1.6.0")
+    now = time.time()
+    assert not should_attempt(state, "1.6.0", now=now + 3600)
+    assert should_attempt(state, "1.6.0", now=now + 25 * 3600)
+
+
+def test_update_notification_does_not_block_on_a_dialog():
+    window = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
+    found = window.split("def _on_auto_update_found")[1].split("def ")[0]
+    ready = window.split("def _on_auto_update_ready")[1].split("def ")[0]
+    assert "QMessageBox" not in found
+    assert "QMessageBox" not in ready
+    # فشل التحديث ظاهر في الشريط لا ممسوح بصمت، وإعادة فحص دورية
+    # لبرنامج يبقى مفتوحًا.
+    failed = window.split("def _on_auto_update_failed")[1].split("def ")[0]
+    assert 'setText("")' not in failed
+    assert "_update_timer" in window

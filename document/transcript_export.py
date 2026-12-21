@@ -85,12 +85,18 @@ def render_markdown(transcript: TranscriptionResult, title: str) -> str:
 def write_transcript(transcript: TranscriptionResult, base_path: Path,
                      title: str,
                      formats: Sequence[str] = ("txt", "md", "srt", "vtt"),
-                     with_timecodes: bool = False) -> List[Path]:
+                     with_timecodes: bool = False, cancel_token=None,
+                     anonymize: bool = False) -> List[Path]:
     """يكتب صيغ التفريغ المطلوبة بجوار بعضها ويعيد المسارات المكتوبة."""
+    from document.privacy import (atomic_write_text, check_cancel,
+                                  scrub_transcript, scrub_value)
     from document.subtitles import render_srt, render_vtt
 
     if not transcript.segments:
         return []
+    if anonymize:
+        transcript = scrub_transcript(transcript, anonymize=True)
+        title = scrub_value(title)
 
     renderers = {
         "txt": lambda: render_text(transcript, with_timecodes),
@@ -99,8 +105,8 @@ def write_transcript(transcript: TranscriptionResult, base_path: Path,
         "vtt": lambda: render_vtt(transcript),
     }
     written: List[Path] = []
-    base_path.parent.mkdir(parents=True, exist_ok=True)
     for name in formats:
+        check_cancel(cancel_token)
         render = renderers.get(name.lower())
         if render is None:
             continue
@@ -108,6 +114,6 @@ def write_transcript(transcript: TranscriptionResult, base_path: Path,
         if not content.strip() or content.strip() == "WEBVTT":
             continue
         path = base_path.with_suffix(f".{name.lower()}")
-        path.write_text(content, encoding="utf-8")
+        atomic_write_text(path, content)
         written.append(path)
     return written

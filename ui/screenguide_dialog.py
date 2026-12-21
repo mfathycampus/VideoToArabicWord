@@ -56,8 +56,9 @@ PRIVACY = ("كل ما يظهر على الشاشة يدخل في الصور، م
            "ملؤه، وحقل كلمة المرور يُغطّى في الصورة.")
 LIVE = ("نفّذ العمل في أي برنامج، وكل نقرة تصبح خطوة مرقّمة. الشريط أعلى الشاشة "
         "فيه إيقاف مؤقت وتراجع عن آخر خطوة وإنهاء وحفظ، أو استخدم Ctrl+Shift+F9 "
-        "للإيقاف المؤقت وCtrl+Shift+F10 للإنهاء. البرنامج الذي يعمل «كمسؤول» "
-        "تُسجَّل خطواته باسم نافذته وصورتها فقط.")
+        "للإيقاف المؤقت وCtrl+Shift+F10 للإنهاء. التمرير بعجلة الفأرة وحده لا "
+        "يصبح خطوة. البرنامج الذي يعمل «كمسؤول» تُسجَّل خطواته باسم نافذته "
+        "وصورتها فقط، وكتابته واختصاراته قد لا تصل.")
 
 PAGE_SETUP, PAGE_LIVE, PAGE_REVIEW = 0, 1, 2
 
@@ -188,13 +189,18 @@ class ScreenGuideDialog(QDialog):
             return
         enabled = self.config.screen_guide.enabled
         supported = screen_guide_supported()
-        ready = enabled and supported and not self._busy
+        from licensing import app_gate
+        allowed, _ = app_gate.screen_guide_status()
+        ready = enabled and supported and allowed and not self._busy
         self.start_button.setEnabled(
             ready and bool(self._guide_title()) and bool(self.journey_edit.text().strip()))
         existing = self._guide_title() in list_guides(self.output_dir)
         self.open_button.setEnabled(existing and not self._busy)
         if not enabled:
             self.status.setText("«سجّلني» معطّل بسياسة الجهاز. راجع مسؤول تقنية المعلومات.")
+        elif not allowed:
+            from licensing import app_gate
+            self.status.setText(app_gate.upgrade_message("screen_guide"))
         elif not supported:
             self.status.setText("تسجيل الشاشة كاملة خطوةً خطوة يحتاج معين على Windows.")
 
@@ -217,6 +223,9 @@ class ScreenGuideDialog(QDialog):
         self.finish_button = QPushButton("إنهاء وحفظ")
         self.finish_button.clicked.connect(self._on_finish)
         row.addWidget(self.finish_button)
+        self.cancel_button = QPushButton("إلغاء التسجيل")
+        self.cancel_button.clicked.connect(self._on_cancel_recording)
+        row.addWidget(self.cancel_button)
         row.addStretch(1)
         box.addLayout(row)
         return page
@@ -227,9 +236,33 @@ class ScreenGuideDialog(QDialog):
         if not (title and journey):
             return
         language = self.language_combo.currentData() or "ar"
-        guide = Guide.open(self.output_dir, title, language)
+        try:
+            guide = Guide.open(self.output_dir, title, language)
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
+        if guide.order and guide.language != language:
+            language = guide.language
+            index = self.language_combo.findData(language)
+            self.language_combo.setCurrentIndex(max(0, index))
+            self.status.setText("لغة هذا الدليل محفوظة من قبل — سيُسجَّل بها.")
         if not guide.order:
             guide.language = language
+        # بقايا تسجيل انقطع (انهيار/إغلاق قسري): صور خاصة لا تبقى يتيمة.
+        journeys = guide.folder / "journeys"
+        if journeys.is_dir():
+            for orphan in journeys.glob("_new-*"):
+                if orphan.is_dir() and not orphan.is_symlink():
+                    shutil.rmtree(orphan, ignore_errors=True)
+        try:
+            free = shutil.disk_usage(guide.folder if guide.folder.exists()
+                                     else self.output_dir).free
+        except OSError:
+            free = None
+        if free is not None and free < 500 * 1024 * 1024:
+            self.status.setText(
+                "مساحة القرص الحرة أقل من 500 ميغابايت — حرّر مساحة قبل التسجيل.")
+            return
         self.guide = guide
         cfg = self.config.screen_guide
         cfg.last_guide, cfg.language = title, language
@@ -284,6 +317,12 @@ class ScreenGuideDialog(QDialog):
                               log=lambda m: progress(1.0, m))
         return {"recording": recording, "outputs": outputs, "replaced": replaced}
 
+    def _on_cancel_recording(self) -> None:
+        self._cancel.cancel()
+        self.cancel_button.setEnabled(False)
+        self.finish_button.setEnabled(False)
+        self.live_last.setText("جارٍ إلغاء التسجيل…")
+
     def _on_finish(self) -> None:
         source = self._source
         if source is not None:
@@ -303,6 +342,8 @@ class ScreenGuideDialog(QDialog):
         app_gate.consume_screen_guide_trial()
         note = (f" · استُبدل التسجيل الأقدم «{result['replaced']}»"
                 if result.get("replaced") else "")
+        if recording.warnings:
+            note += " · تحذير: " + " ".join(recording.warnings)
         self._show_review(
             f"سُجّلت {len(recording.steps)} خطوة · الدليل يضم "
             f"{self.outputs.procedures if self.outputs else 0} إجراء{note}")
@@ -489,7 +530,7 @@ class ScreenGuideDialog(QDialog):
                 continue
             index, generated = item.data(Qt.ItemDataRole.UserRole)
             edit = guide.edit(jid, index)
-            text = " ".join(item.text().split())
+            text = item.text().strip()
             edit.text = "" if text == generated else text
             edit.no_picture = self.steps_table.item(row, 1).checkState() == Qt.CheckState.Checked
             edit.deleted = self.steps_table.item(row, 2).checkState() == Qt.CheckState.Checked
@@ -512,7 +553,11 @@ class ScreenGuideDialog(QDialog):
         has = self.journey_list.count() > 0
         for button in (self.rebuild_button, self.delete_journey_button):
             button.setEnabled(idle and has)
-        self.another_button.setEnabled(idle and screen_guide_supported()
+        from licensing import app_gate
+        allowed, _ = app_gate.screen_guide_status()
+        self.another_button.setEnabled(idle and allowed and screen_guide_supported()
+                                       and self.config.screen_guide.enabled)
+        self.rebuild_button.setEnabled(idle and has and allowed
                                        and self.config.screen_guide.enabled)
         docs = ([p for pattern in ("*.docx", "*.pdf")
                  for p in self.guide.folder.glob(pattern)]
@@ -660,4 +705,8 @@ class ScreenGuideDialog(QDialog):
             event.ignore()
             self.reject()
             return
+        if self.guide is not None and self.pages.currentIndex() == PAGE_REVIEW:
+            self._store_steps()
+            self._store_systems()
+            self.guide.save()
         super().closeEvent(event)

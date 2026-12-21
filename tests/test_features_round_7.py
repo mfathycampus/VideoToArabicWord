@@ -505,7 +505,9 @@ def test_collect_images_prefixes_and_avoids_collisions(tmp_path):
     for prefix in ("p01", "p02"):
         source = tmp_path / prefix
         source.mkdir()
-        (source / "0001_00-00-05-000.jpg").write_bytes(b"img")
+        from PIL import Image
+        Image.new("RGB", (40, 30), (10, 20, 30)).save(
+            source / "0001_00-00-05-000.jpg")
         parts.append(MergePart(plan=_plan(prefix), title=prefix,
                                images_dir=source, prefix=prefix))
 

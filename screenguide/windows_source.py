@@ -78,6 +78,8 @@ WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 WM_RBUTTONDOWN = 0x0204
 WM_RBUTTONUP = 0x0205
+WM_MBUTTONDOWN = 0x0207
+WM_MBUTTONUP = 0x0208
 WM_APP = 0x8000
 WM_BAR_REFRESH = WM_APP + 1
 HTCLIENT = 1
@@ -118,7 +120,7 @@ DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
 
 VK_BACK, VK_TAB, VK_RETURN, VK_ESCAPE = 0x08, 0x09, 0x0D, 0x1B
 VK_SHIFT, VK_CONTROL, VK_MENU = 0x10, 0x11, 0x12
-VK_LBUTTON, VK_RBUTTON = 0x01, 0x02
+VK_LBUTTON, VK_RBUTTON, VK_MBUTTON = 0x01, 0x02, 0x04
 VK_LWIN, VK_RWIN = 0x5B, 0x5C
 VK_F1, VK_F9, VK_F10, VK_F12 = 0x70, 0x78, 0x79, 0x7B
 _MODIFIERS = frozenset({VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN,
@@ -146,12 +148,12 @@ _ROLES = {
     23: "status", 24: "table", 25: "columnheader", 26: "rowheader", 28: "row",
     29: "cell", 30: "link", 33: "list", 34: "option", 35: "tree", 36: "treeitem",
     37: "tab", 40: "image", 41: "text", 42: "textbox", 43: "button", 44: "checkbox",
-    45: "radio", 46: "combobox", 47: "combobox", 50: "slider", 52: "spinbutton",
+    45: "radio", 46: "combobox", 47: "combobox", 50: "textbox", 51: "slider", 52: "spinbutton",
     56: "button", 57: "button", 60: "tablist", 62: "button",
 }
 #: A role that is worth naming a step by. Anything else defers to its parent.
 _NAMED_ROLES = frozenset({
-    "menuitem", "cell", "link", "option", "treeitem", "tab", "textbox", "button",
+    "menu", "menuitem", "cell", "link", "option", "treeitem", "tab", "textbox", "button",
     "checkbox", "radio", "combobox", "slider", "spinbutton", "columnheader",
     "rowheader", "image", "text",
 })
@@ -418,10 +420,10 @@ class Programs:
 
     def program(self, pid: int) -> tuple[str, str, bool]:
         """(friendly name, process stem, protected)."""
-        known = self._by_pid.get(pid)
-        if known is not None:
-            return known
         path = _image_path(pid)
+        known = self._by_pid.get(pid)
+        if known is not None and known[1] == (Path(path).stem.casefold() if path else ""):
+            return known
         stem = Path(path).stem.casefold() if path else ""
         name = file_description(path) or (Path(path).stem if path else "")
         protected = (not self._elevated_self) and process_elevated(pid)
@@ -808,9 +810,11 @@ class WindowsScreenRecorder(ScreenEventSource):
     def __init__(self, *, language: str = "ar", title: str = "") -> None:
         self._language = "ar" if language.startswith("ar") else "en"
         self._title = title
-        self._events: queue.Queue[ScreenEvent] = queue.Queue()
-        self._raw: queue.Queue[tuple[Any, ...]] = queue.Queue()
-        self._described: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self._events: queue.Queue[ScreenEvent] = queue.Queue(maxsize=128)
+        self._raw: queue.Queue[tuple[Any, ...]] = queue.Queue(maxsize=128)
+        self._described: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=64)
+        self._dropped = 0
+        self._finish_emitted = threading.Event()
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._error: BaseException | None = None
@@ -878,10 +882,72 @@ class WindowsScreenRecorder(ScreenEventSource):
             user32.PostMessageW(self._bar, WM_BAR_REFRESH, 0, 0)
 
     def request_finish(self) -> None:
-        self._raw.put(("finish", "app"))
+        self._queue_raw(("finish", "app"), control=True)
+        self._finish_watchdog()
+
+    def _queue_raw(self, item: tuple[Any, ...], *, control: bool = False) -> None:
+        try:
+            self._raw.put_nowait(item)
+        except queue.Full:
+            if control:
+                try:
+                    self._raw.get_nowait()
+                except queue.Empty:
+                    pass
+                self._dropped += 1
+                self._raw.put_nowait(item)
+            else:
+                self._dropped += 1
+
+    def _put_described(self, item: dict[str, Any] | None, *, control: bool = False) -> None:
+        try:
+            self._described.put_nowait(item)
+        except queue.Full:
+            if not control:
+                self._dropped += 1
+                return
+            try:
+                self._described.get_nowait()
+            except queue.Empty:
+                pass
+            self._dropped += 1
+            self._described.put_nowait(item)
+
+    def _finish_watchdog(self) -> None:
+        # وصف عنصر عالق (COM) لا يحبس المستخدم: بعد مهلة يصل الإنهاء مباشرة
+        # بما سُجّل قبل العالق، ويُعلن الإسقاط في الرحلة.
+        def watch() -> None:
+            if not self._finish_emitted.wait(6):
+                self._dropped += 1
+                self._emit(ScreenEvent(kind="finish", dropped=self._dropped))
+        threading.Thread(target=watch, name="moeen-screen-finish", daemon=True).start()
+
+    def _set_paused(self, value: bool) -> None:
+        if value == self._paused:
+            return
+        self._paused = value
+        self._typing_hwnd = None
+        self._queue_raw(("resume" if not value else "pause",), control=True)
+        self._refresh_bar()
 
     def _emit(self, event: ScreenEvent) -> None:
-        self._events.put_nowait(event)
+        if event.kind == "finish":
+            if self._finish_emitted.is_set():
+                return
+            self._finish_emitted.set()
+            if self._dropped and not event.dropped:
+                event = ScreenEvent(kind="finish", frame=event.frame,
+                                    window=event.window, dropped=self._dropped)
+        try:
+            self._events.put_nowait(event)
+        except queue.Full:
+            self._dropped += 1
+            if event.kind in ("finish", "undo", "pause", "resume", "switch"):
+                try:
+                    self._events.get_nowait()
+                except queue.Empty:
+                    pass
+                self._events.put_nowait(event)
 
     # ------------------------------------------------------------- hook thread
     def _hook_loop(self) -> None:
@@ -930,10 +996,12 @@ class WindowsScreenRecorder(ScreenEventSource):
     def _on_mouse(self, code: int, wparam: int, lparam: int) -> int:
         try:
             if code >= 0 and wparam in (WM_LBUTTONDOWN, WM_LBUTTONUP,
-                                        WM_RBUTTONDOWN, WM_RBUTTONUP):
+                                        WM_RBUTTONDOWN, WM_RBUTTONUP,
+                                        WM_MBUTTONDOWN, WM_MBUTTONUP):
                 info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
-                self._raw.put_nowait(("mouse", int(wparam), int(info.pt.x), int(info.pt.y),
-                                      int(info.time), "hook"))
+                if not self._paused:
+                    self._queue_raw(("mouse", int(wparam), int(info.pt.x), int(info.pt.y),
+                                     int(info.time), "hook"))
         except Exception:
             pass
         result: int = user32.CallNextHookEx(None, code, wparam, lparam)
@@ -948,14 +1016,20 @@ class WindowsScreenRecorder(ScreenEventSource):
                 shift = _down(VK_SHIFT)
                 alt = _down(VK_MENU) or bool(info.flags & 0x20)
                 win = _down(VK_LWIN) or _down(VK_RWIN)
+                if ctrl and shift and not alt and vk in (HOTKEY_PAUSE, HOTKEY_FINISH):
+                    now = int(info.time)
+                    if 0 <= ((now - getattr(self, "_last_hotkey", -10000)) & 0xFFFFFFFF) < 600:
+                        return 1
+                    self._last_hotkey = now
                 if ctrl and shift and not alt and vk == HOTKEY_PAUSE:
-                    self._paused = not self._paused
-                    self._refresh_bar()
+                    self._set_paused(not self._paused)
                     return 1
                 if ctrl and shift and not alt and vk == HOTKEY_FINISH:
-                    self._raw.put_nowait(("finish", "hotkey"))
+                    self._queue_raw(("finish", "hotkey"), control=True)
+                    self._finish_watchdog()
                     return 1
-                self._raw.put_nowait(("key", vk, ctrl, alt, shift, win, int(info.time)))
+                if not self._paused:
+                    self._queue_raw(("key", vk, ctrl, alt, shift, win, int(info.time)))
         except Exception:
             pass
         result: int = user32.CallNextHookEx(None, code, wparam, lparam)
@@ -1005,7 +1079,9 @@ class WindowsScreenRecorder(ScreenEventSource):
             user32.SendMessageW(child, WM_SETFONT, self._font or 0, 1)
         with contextlib.suppress(AttributeError, OSError):
             # Not in the pictures: the bar is the recorder, not the procedure.
-            user32.SetWindowDisplayAffinity(bar, WDA_EXCLUDEFROMCAPTURE)
+            if not user32.SetWindowDisplayAffinity(bar, WDA_EXCLUDEFROMCAPTURE):
+                logger.warning("screen guide: display affinity unsupported; "
+                               "the bar may appear in screenshots on old Windows")
         self._refresh_bar()
         user32.ShowWindow(bar, 4)  # SW_SHOWNOACTIVATE
 
@@ -1027,14 +1103,12 @@ class WindowsScreenRecorder(ScreenEventSource):
         if msg == WM_COMMAND:
             ident = wparam & 0xFFFF
             if ident == _ID_PAUSE:
-                self._paused = not self._paused
-                self._refresh_bar()
+                self._set_paused(not self._paused)
             elif ident == _ID_UNDO:
-                # Through the same line as the steps, so it undoes the step the
-                # person saw last, not one still being described.
-                self._raw.put_nowait(("undo",))
+                self._queue_raw(("undo",), control=True)
             elif ident == _ID_FINISH:
-                self._raw.put_nowait(("finish", "bar"))
+                self._queue_raw(("finish", "bar"), control=True)
+                self._finish_watchdog()
             return 0
         if msg == WM_NCHITTEST:
             hit: int = user32.DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1079,19 +1153,22 @@ class WindowsScreenRecorder(ScreenEventSource):
         programs = self._programs
         assert programs is not None
         kind = item[0]
-        if kind == "undo":
-            self._described.put({"kind": "undo"})
+        if kind in ("undo", "pause", "resume", "switch"):
+            self._put_described({"kind": kind}, control=True)
             return
         if kind == "finish":
             if self._finished:
                 return
+            final = self._final_frame(programs, source=item[1])
             self._finished = True
-            self._described.put(self._final_frame(programs, source=item[1]))
+            self._put_described(final, control=True)
             return
         if kind == "mouse":
             _, message, x, y, tick, origin = item
-            button = "right" if message in (WM_RBUTTONDOWN, WM_RBUTTONUP) else "left"
-            down = message in (WM_LBUTTONDOWN, WM_RBUTTONDOWN)
+            button = ("right" if message in (WM_RBUTTONDOWN, WM_RBUTTONUP)
+                      else "middle" if message in (WM_MBUTTONDOWN, WM_MBUTTONUP)
+                      else "left")
+            down = message in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN)
             if down:
                 # The watch and the hook can both see one press (whether a program
                 # with administrator rights reaches the hook varies): keep the first.
@@ -1103,7 +1180,7 @@ class WindowsScreenRecorder(ScreenEventSource):
                         return
             if not down:
                 if self._down_sent.pop(button, False):
-                    self._described.put({"kind": "up", "button": button, "x": x, "y": y,
+                    self._put_described({"kind": "up", "button": button, "x": x, "y": y,
                                          "tick": tick})
                 return
             if self._paused:
@@ -1111,23 +1188,30 @@ class WindowsScreenRecorder(ScreenEventSource):
             hwnd = user32.WindowFromPoint(wt.POINT(x, y))
             root = user32.GetAncestor(hwnd, GA_ROOT) or hwnd
             pid = window_pid(root)
-            if programs.is_own(pid):
-                return   # Moeen's own window or its bar
+            if programs.is_own(pid) or programs.program(pid)[1] in (
+                    "tabtip", "textinputhost"):
+                return   # Moeen/bar, or the on-screen keyboard (typed letters)
             rect = monitor_rect(point=(x, y))
             frame = grab(rect)   # FIRST: before the program reacts to the press
             self._typing_hwnd = None
             self._last_foreign = root
             self._down_sent[button] = True
-            self._described.put({"kind": "click", "button": button, "x": x, "y": y,
+            self._put_described({"kind": "click", "button": button, "x": x, "y": y,
                                  "tick": tick, "rect": rect, "frame": frame,
                                  "hwnd": hwnd})
             return
         if kind == "key":
             _, vk, ctrl, alt, shift, win, tick = item
+            if alt and not ctrl and vk in (VK_TAB, VK_ESCAPE):
+                self._typing_hwnd = None
+                self._put_described({"kind": "switch"}, control=True)
+                return
             if self._paused or vk in _MODIFIERS:
                 return
             foreground = user32.GetForegroundWindow()
-            if not foreground or programs.is_own(window_pid(foreground)):
+            if not foreground or programs.is_own(window_pid(foreground)) or \
+                    programs.program(window_pid(foreground))[1] in (
+                        "tabtip", "textinputhost"):
                 return
             self._last_foreign = foreground
             shortcut = _shortcut(vk, ctrl=ctrl, alt=alt, shift=shift, win=win)
@@ -1147,18 +1231,27 @@ class WindowsScreenRecorder(ScreenEventSource):
             rect = monitor_rect(hwnd=foreground)
             frame = grab(rect)
             caret = _caret(foreground)
-            self._described.put({"kind": record, "keys": shortcut or "", "tick": tick,
+            self._put_described({"kind": record, "keys": shortcut or "", "tick": tick,
                                  "rect": rect, "frame": frame, "hwnd": foreground,
                                  "caret": caret})
 
     def _final_frame(self, programs: Programs, *, source: str) -> dict[str, Any]:
+        if self._paused:
+            # الإنهاء أثناء الإيقاف لا يلتقط الشيء الخاص الذي أُوقف من أجله.
+            return {"kind": "finish", "frame": None, "hwnd": self._last_foreign}
         foreground = user32.GetForegroundWindow()
         window = foreground
         if not foreground or programs.is_own(window_pid(foreground)):
-            # Finished from Moeen's own window: that is not where the journey ended.
-            return {"kind": "finish", "frame": None, "hwnd": self._last_foreign}
+            window = self._last_foreign
+            if not window:
+                return {"kind": "finish", "frame": None, "hwnd": None}
         rect = monitor_rect(hwnd=window)
-        return {"kind": "finish", "frame": grab(rect), "rect": rect, "hwnd": window,
+        try:
+            frame = grab(rect)
+        except Exception:
+            logger.warning("screen guide: final frame grab failed", exc_info=True)
+            frame = None
+        return {"kind": "finish", "frame": frame, "rect": rect, "hwnd": window,
                 "source": source}
 
     # --------------------------------------------------------- describe thread
@@ -1188,8 +1281,8 @@ class WindowsScreenRecorder(ScreenEventSource):
         programs = self._programs
         assert programs is not None
         kind = item["kind"]
-        if kind == "undo":
-            return ScreenEvent(kind="undo")
+        if kind in ("undo", "pause", "resume", "switch"):
+            return ScreenEvent(kind=kind)
         if kind == "up":
             return ScreenEvent(kind="up", at_ms=item["tick"], button=item["button"],
                                screen_point=(float(item["x"]), float(item["y"])))
@@ -1234,7 +1327,7 @@ class WindowsScreenRecorder(ScreenEventSource):
         per_monitor_dpi()
         programs = self._programs
         assert programs is not None
-        pressed = {"left": False, "right": False}
+        pressed = {"left": False, "right": False, "middle": False}
         while not self._stop.wait(0.025):
             try:
                 foreground = user32.GetForegroundWindow()
@@ -1242,12 +1335,13 @@ class WindowsScreenRecorder(ScreenEventSource):
                 for button, vk, down_msg, up_msg in (
                     ("left", VK_LBUTTON, WM_LBUTTONDOWN, WM_LBUTTONUP),
                     ("right", VK_RBUTTON, WM_RBUTTONDOWN, WM_RBUTTONUP),
+                    ("middle", VK_MBUTTON, WM_MBUTTONDOWN, WM_MBUTTONUP),
                 ):
                     now = _down(vk)
                     if now != pressed[button] and protected:
                         point = wt.POINT()
                         user32.GetCursorPos(ctypes.byref(point))
-                        self._raw.put_nowait(("mouse", down_msg if now else up_msg,
+                        self._queue_raw(("mouse", down_msg if now else up_msg,
                                               int(point.x), int(point.y),
                                               int(kernel32.GetTickCount()), "watch"))
                     pressed[button] = now
@@ -1262,7 +1356,8 @@ def _down(vk: int) -> bool:
 
 def _typing_key(vk: int) -> bool:
     return (0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A or 0x60 <= vk <= 0x6F
-            or vk == 0x20 or 0xBA <= vk <= 0xC0 or 0xDB <= vk <= 0xDF or vk == 0xE2)
+            or vk in (0x20, VK_BACK, 0x2E, 0xE5, 0xE7)  # Space/Back/Delete/IME
+            or 0xBA <= vk <= 0xC0 or 0xDB <= vk <= 0xDF or vk == 0xE2)
 
 
 def _key_name(vk: int) -> str:

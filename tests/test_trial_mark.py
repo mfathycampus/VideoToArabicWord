@@ -123,3 +123,38 @@ def test_tier_from_lease(monkeypatch):
         assert app_gate.current_tier() == expected
         assert app_gate.is_trial() == (expected == "trial")
         assert app_gate.managed_allowed() == (expected == "managed")
+
+
+def test_text_file_marked_once(trial, tmp_path):
+    page = tmp_path / "chapters.txt"
+    page.write_text("00:00 مقدمة", encoding="utf-8")
+    assert trial_mark.requires_mark(page) is True
+    assert trial_mark.mark_file(page) is True
+    first = page.read_text(encoding="utf-8")
+    assert "نسخة تجريبية" in first and first.endswith("00:00 مقدمة")
+    trial_mark.mark_file(page)
+    assert page.read_text(encoding="utf-8") == first
+
+
+def test_write_exports_blocks_unmarked_output(trial, tmp_path, monkeypatch):
+    """fail-closed: فشل الوسم يحجب المخرج ويحذفه، لا يسلّمه نظيفًا."""
+    from document import exporters
+
+    def fake_exporter(ctx):
+        path = tmp_path / "out.html"
+        path.write_text("<body>دليل</body>", encoding="utf-8")
+        return path
+
+    monkeypatch.setitem(exporters._REGISTRY, "html", fake_exporter)
+    monkeypatch.setattr(exporters, "_LOADED", True)
+    monkeypatch.setattr(trial_mark, "mark_file", lambda path: False)
+    monkeypatch.setattr("licensing.app_gate.export_allowed", lambda fmt: True)
+    failures = []
+    written = exporters.write_exports(
+        exporters.ExportContext(plan=None, metadata=None,
+                                images_dir=tmp_path,
+                                base_path=tmp_path / "out.docx"),
+        ["html"], failures=failures)
+    assert written == []
+    assert failures == ["html"]
+    assert not (tmp_path / "out.html").exists()

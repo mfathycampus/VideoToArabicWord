@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from config.schemas import DocumentPlan
-from document.exporters import ExportContext, register
+from document.exporters import ExportContext, register, sanitized_context
 from utils.logger import logger
 
 MIN_CHAPTERS = 3
@@ -85,6 +85,10 @@ def render_chapters(chapters: List[Tuple[float, str]]) -> str:
 
 
 def export(ctx: ExportContext) -> Optional[Path]:
+    from document.privacy import atomic_write_text, check_cancel
+
+    check_cancel(ctx.cancel_token)
+    ctx = sanitized_context(ctx)
     chapters = build_chapters(ctx.plan, ctx.metadata.duration_seconds)
     if not chapters:
         logger.info(
@@ -92,11 +96,9 @@ def export(ctx: ExportContext) -> Optional[Path]:
             "تُخطّى قائمة الفصول (يوتيوب يرفض الأقصر).")
         return None
     path = ctx.sibling(".chapters.txt")
-    path.parent.mkdir(parents=True, exist_ok=True)
     header = ("# الصق ما تحت هذا السطر في وصف الفيديو لتصير الفصول "
               "قابلة للنقر على شريط التقدّم.\n")
-    path.write_text(header + render_chapters(chapters) + "\n",
-                    encoding="utf-8")
+    atomic_write_text(path, header + render_chapters(chapters) + "\n")
     return path
 
 

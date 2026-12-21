@@ -113,8 +113,12 @@ def test_candidates_combine_screen_and_corrections_without_known_terms(tmp_path)
     assert "Attendance" not in by_text                        # موجود في القاموس
     assert by_text["PowerSchool"].source == "correction"       # التصحيح يغلب الشاشة
     assert by_text["Gradebook"].source == "screen" and by_text["Gradebook"].count == 4
-    assert "اسم شخص" in by_text["Sara Alharbi"].blocked
-    assert candidates[0].text == "PowerSchool" and candidates[-1].text == "Sara Alharbi"
+    # تدقيق اليوم 2: اسم الشخص لا يُحفظ مرشّحًا أصلًا — لا في القائمة
+    # ولا في ملف المرشّحات على القرص.
+    assert "Sara Alharbi" not in by_text
+    assert "Sara" not in (job_dir / gs.CANDIDATES_FILE).read_text(
+        encoding="utf-8")
+    assert candidates[0].text == "PowerSchool"
 
 
 def test_a_job_without_suggestions_has_none(tmp_path):

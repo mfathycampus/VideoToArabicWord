@@ -32,7 +32,7 @@ class OutputsMixin:
 
     @staticmethod
     def _write_transcript_files(transcript, base_path: Path,
-                                title: str) -> List[Path]:
+                                title: str, cancel_token=None) -> List[Path]:
         """يكتب النص وMarkdown والترجمات — بلا مستند Word.
 
         كلّها صيغ تصدير تخضع للباقة: المجانية PDF فقط فلا txt/md/srt/vtt.
@@ -44,7 +44,8 @@ class OutputsMixin:
             from licensing import app_gate
 
             raise ValueError(app_gate.upgrade_message("txt"))
-        return write_transcript(transcript, base_path, title, formats=formats)
+        return write_transcript(transcript, base_path, title, formats=formats,
+                                cancel_token=cancel_token)
 
     def _generate_document(self, plan, metadata, images_dir: Path,
                            target_docx: Path, generator=None) -> Path:
@@ -54,8 +55,21 @@ class OutputsMixin:
         العلامة منه): يُبنى موسومًا في مجلد مؤقت ويُحوَّل، وغياب المحوّل
         خطأ واضح بلا بديل Word.
         """
+        from document.privacy import (gate_plan_figures, scrub_metadata,
+                                      scrub_plan,
+                                      strip_referenced_images_in_place)
         from licensing import app_gate
 
+        anonymize = getattr(self.config.document, "anonymize_names", False)
+        withhold = getattr(self.config.document,
+                           "withhold_sensitive_screens", False)
+        plan = scrub_plan(plan, anonymize=anonymize)
+        plan, _dropped = gate_plan_figures(
+            plan, Path(images_dir).parent, Path(images_dir),
+            anonymize=anonymize, withhold=withhold,
+            manifest_required=False)
+        metadata = scrub_metadata(metadata, anonymize=anonymize)
+        strip_referenced_images_in_place(plan, Path(images_dir))
         if app_gate.export_allowed("docx"):
             gen = generator or self.document_generator
             gen.generate(plan, metadata, images_dir, target_docx)
@@ -74,7 +88,8 @@ class OutputsMixin:
         except PdfOnlyError as exc:
             raise DocumentGenerationError(str(exc)) from exc
 
-    def _write_subtitles(self, transcript, output_docx: Path, job) -> None:
+    def _write_subtitles(self, transcript, output_docx: Path, job,
+                         cancel_token=None) -> None:
         """يكتب SRT/VTT بجوار المستند من توقيت الكلمات المحفوظ."""
         if not self.config.document.export_subtitles or not transcript.segments:
             return
@@ -89,7 +104,8 @@ class OutputsMixin:
         try:
             from document.subtitles import write_subtitles
 
-            written = write_subtitles(transcript, output_docx, formats)
+            written = write_subtitles(transcript, output_docx, formats,
+                                      cancel_token=cancel_token)
             for path in written:
                 job.register_artifact(f"subtitles_{path.suffix.lstrip('.')}",
                                       path)
@@ -97,9 +113,14 @@ class OutputsMixin:
                 logger.info("ملفات الترجمة: "
                             + "، ".join(p.name for p in written))
         except Exception as exc:
+            if type(exc).__name__ == "PipelineCancelledError":
+                raise
             logger.warning(f"تعذّرت كتابة ملفات الترجمة: {exc}")
+            self._note_output_failure(
+                f"output: تعذّرت كتابة ملفات الترجمة — {exc}")
 
-    def _build_study_pack(self, plan, transcript, keyframes, job, emit):
+    def _build_study_pack(self, plan, transcript, keyframes, job, emit,
+                          cancel_token=None):
         """يبني حزمة المذاكرة ويحفظها في ``study.json`` — أو يعيد ``None``.
 
         **لا يُفشل المهمة أبدًا.** الحزمة مخرج إضافي كالترجمات تمامًا:
@@ -131,20 +152,39 @@ class OutputsMixin:
                 reason = _study_reuse_blocker(stored, fingerprint)
                 if reason is None:
                     logger.info("حزمة تعليمية محفوظة بالبصمة نفسها — أُعيد استعمالها.")
-                    return stored
+                    from document.privacy import scrub_study_pack
+
+                    return scrub_study_pack(
+                        stored, anonymize=getattr(
+                            self.config.document, "anonymize_names", False))
                 logger.info(f"لا تُعاد الحزمة التعليمية المحفوظة: {reason}")
             except Exception as exc:
                 logger.warning(f"تعذّرت قراءة study.json المحفوظ: {exc}")
 
         emit(Stage.DOCUMENT, 0.05, "توليد الحزمة التعليمية…")
         try:
-            pack = self._generate_study_pack(plan, transcript, keyframes, emit)
+            pack = self._generate_study_pack(plan, transcript, keyframes, emit,
+                                             cancel_token=cancel_token)
         except Exception as exc:
+            # الرصيد/الإلغاء لا يُبتلعان: رسالة تجدّد واضحة وإيقاف،
+            # لا مستند يكتمل بصمت بلا حزمة طلبها المستخدم ودفع لها.
+            from ai.providers import FatalProviderError
+
+            if type(exc).__name__ == "PipelineCancelledError" \
+                    or isinstance(exc, FatalProviderError):
+                raise
             logger.warning(f"تعذّرت الحزمة التعليمية: {exc}")
+            self._note_output_failure(
+                f"output: تعذّرت الحزمة التعليمية — {exc}")
             return None
 
         if pack is None or pack.is_empty():
             return None
+        from document.privacy import scrub_study_pack
+
+        pack = scrub_study_pack(
+            pack, anonymize=getattr(self.config.document,
+                                    "anonymize_names", False))
         pack.fingerprint = fingerprint
         try:
             atomic_write_text(study_path, pack.model_dump_json(indent=2))
@@ -219,7 +259,8 @@ class OutputsMixin:
                 f"تُبنى الحزمة بمزوّد الصياغة «{rewrite.provider}».")
         return provider
 
-    def _generate_study_pack(self, plan, transcript, keyframes, emit):
+    def _generate_study_pack(self, plan, transcript, keyframes, emit,
+                             cancel_token=None):
         """يختار المسار: نموذج لغوي، أو المسار الإحصائي عند تعذّره."""
         from ai.providers import provider_from_settings
         from ai.study_builder import (
@@ -270,9 +311,11 @@ class OutputsMixin:
                  f"توليد الحزمة التعليمية… ({done}/{total})")
 
         return StudyBuilder(provider, config).build(
-            plan, transcript, keyframes, progress=report)
+            plan, transcript, keyframes, progress=report,
+            cancel_token=cancel_token)
 
-    def _write_translations(self, transcript, output_docx: Path, job) -> None:
+    def _write_translations(self, transcript, output_docx: Path, job,
+                            cancel_token=None) -> None:
         """يترجم ملفّات الترجمة إلى اللغات المطلوبة — مخرج إضافي لا شرط.
 
         يستعمل مزوّد الحزمة التعليمية نفسه: مزوّدٌ ثانٍ بمفتاح ثانٍ
@@ -318,15 +361,26 @@ class OutputsMixin:
                         transcript, output_docx, provider,
                         TranslationConfig(
                             target=target,
-                            timeout_seconds=settings.timeout_seconds),
-                        self.config.document.subtitle_formats):
+                            timeout_seconds=settings.timeout_seconds,
+                            anonymize_names=getattr(
+                                self.config.document, "anonymize_names",
+                                False)),
+                        self.config.document.subtitle_formats,
+                        cancel_token=cancel_token):
                     job.register_artifact(f"translation_{target}", path)
             except Exception as exc:
+                if type(exc).__name__ == "PipelineCancelledError":
+                    raise
                 # FatalProviderError (رصيد/مفتاح) يُصيب كل لغة تالية: لا نكرّره.
                 logger.warning(f"تعذّرت الترجمة إلى «{target}»: {exc}")
                 failed.append(target)
-                from ai.providers import FatalProviderError
+                from ai.providers import CreditExhaustedError, FatalProviderError
+                if isinstance(exc, CreditExhaustedError):
+                    # رصيد الترجمة يصعد برسالة التجدّد نفسها، لا ملاحظة عامة.
+                    self._note_output_failure(f"output: {exc}")
+                    raise
                 if isinstance(exc, FatalProviderError):
+                    self._note_output_failure(f"output: {exc}")
                     failed.extend(t for t in targets[targets.index(target) + 1:])
                     break
         if failed:
@@ -347,7 +401,7 @@ class OutputsMixin:
                        docx_path: Optional[Path] = None,
                        transcript=None,
                        source_media: Optional[Path] = None,
-                       study_pack=None) -> List[Path]:
+                       study_pack=None, cancel_token=None) -> List[Path]:
         """يصيّر الصيغ الإضافية من الخطة نفسها — بعقد الترجمات ذاته.
 
         مخرجات إضافية لا شروط نجاح: ``write_exports`` يعزل كل مُصيِّر،
@@ -358,6 +412,7 @@ class OutputsMixin:
         if not formats:
             return []
         failures: List[str] = []
+        failure_reasons: Dict[str, str] = {}
         unavailable: Dict[str, str] = {}
         try:
             from document.exporters import ExportContext, write_exports
@@ -376,10 +431,15 @@ class OutputsMixin:
                         **({"study_pack": study_pack} if study_pack else {}),
                         "scorm_mastery": getattr(
                             self.config.document, "scorm_mastery", 70),
+                        "privacy_manifest_required": True,
                     },
+                    cancel_token=cancel_token,
                 ),
-                formats, failures=failures, unavailable=unavailable)
+                formats, failures=failures, unavailable=unavailable,
+                failure_reasons=failure_reasons)
         except Exception as exc:
+            if type(exc).__name__ == "PipelineCancelledError":
+                raise
             logger.warning(f"تعذّرت الصيغ الإضافية: {exc}")
             self._note_output_failure(
                 f"output: تعذّرت الصيغ الإضافية ({'، '.join(formats)}) — المستند "
@@ -390,9 +450,12 @@ class OutputsMixin:
             self._note_output_failure(
                 f"output: لم تُخرَج صيغة {name.upper()} — {reason}")
         if failures:
+            reasons = "؛ ".join(
+                f"{name.upper()}: {failure_reasons[name]}"
+                for name in failures if failure_reasons.get(name))
             self._note_output_failure(
                 f"output: تعذّر إخراج: {'، '.join(f.upper() for f in failures)} — "
-                "المستند كُتب كاملًا؛ التفاصيل في السجلّ")
+                f"المستند كُتب كاملًا{('؛ ' + reasons) if reasons else ''}")
 
         if job is not None:
             for path in written:
@@ -503,7 +566,7 @@ class OutputsMixin:
         return [k for k in keyframes if not getattr(k, "ocr_inconclusive", False)]
 
     def _build_plan(self, transcript, keyframes, video_path, metadata, emit,
-                    images_dir=None) -> DocumentPlan:
+                    images_dir=None, cancel_token=None) -> DocumentPlan:
         """يبني بنية الوثيقة — مرئيًّا، أو بإعادة صياغة، وإلا زمنيًا.
 
         الترتيب من الأغنى إلى الأبسط، وكل فشل يسقط إلى التالي ولا يُفشل
@@ -526,6 +589,21 @@ class OutputsMixin:
         #: الجودة. كان سقوط الوضع المرئي و14 دفعة خامًا يمرّان سطرًا في
         #: السجلّ وحده، والمستند يحمل وسم «ai:».
         self._plan_notes = []
+        # أسماء مكتشفة من التفريغ والشاشة والعنوان تُحذف عند حدود
+        # السحابة ولو لم يعرفها نمط التنقية وحده.
+        try:
+            from ai.providers import set_sensitive_names
+            from video.sensitive import detect_person_names
+
+            detected = detect_person_names(title)
+            for segment in transcript.segments:
+                detected += detect_person_names(
+                    segment.text_clean or segment.text_raw)
+            for kf in keyframes:
+                detected += detect_person_names(kf.ocr_text or "")
+            set_sensitive_names(detected)
+        except Exception:                               # noqa: BLE001
+            pass
         keyframes = self._withhold_sensitive(keyframes)
         try:
             from ai.providers import set_response_dump_dir
@@ -620,7 +698,8 @@ class OutputsMixin:
                             transcript, sent, Path(images_dir), title, "",
                             duration_seconds=metadata.duration_seconds,
                             progress_callback=lambda f, m: emit(
-                                Stage.MATCHING, 0.1 + f * 0.8, m))
+                                Stage.MATCHING, 0.1 + f * 0.8, m),
+                            cancel_token=cancel_token)
                         logger.info(f"كُتب المستند مرئيًّا عبر {plan.generated_by} "
                                     f"({author.images_sent} لقطة أُرسلت)")
                         return plan
@@ -655,7 +734,8 @@ class OutputsMixin:
                                       anonymize_names=anonymize))
                     plan = rewriter.build_plan(
                         transcript, keyframes, title, subtitle,
-                        lambda f, m: emit(Stage.MATCHING, 0.1 + f * 0.8, m))
+                        lambda f, m: emit(Stage.MATCHING, 0.1 + f * 0.8, m),
+                        cancel_token=cancel_token)
                     logger.info(f"أُعيدت الصياغة عبر {plan.generated_by}")
                     raw, total = rewriter.raw_batches, rewriter.total_batches
                     if raw:
@@ -681,6 +761,10 @@ class OutputsMixin:
                          "المتابعة بالنص الخام")
 
         emit(Stage.MATCHING, 0.9, "بناء بنية المستند…")
+        if not settings.enabled:
+            self._plan_notes.append(
+                "local_plan: إعادة الصياغة معطّلة — الدليل محلي من "
+                "التفريغ واللقطات، والخطوات الأمرية مرقّمة كما قيلت")
         return self.planner.build(transcript, keyframes, title, subtitle)
 
 

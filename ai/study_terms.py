@@ -130,6 +130,9 @@ def _is_noise_term(term: str, origin: str) -> bool:
         return True
     if looks_like_person_name(term):
         return True
+    # الاسم المجهول («Zxqvian Blorptastic») يُحذف عند تنقية الحزمة قبل
+    # الحفظ/التصدير، لا هنا: عبارات واجهة مشروعة («Drop Classes») بنفس
+    # الشكل، وحذفها هنا يُفرغ المسرد.
     if len(words) == 1:
         word = words[0]
         if word.lower() in _GENERIC_UI:

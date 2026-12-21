@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from config.schemas import DocumentPlan, StudyPack
-from document.exporters import ExportContext, register
+from document.exporters import ExportContext, register, sanitized_context
 from document.exporters import _design as D
 from document.exporters._design import esc
 from document.exporters._web import base_css
@@ -504,22 +504,29 @@ def _load_pack(ctx: ExportContext) -> Optional[StudyPack]:
     استدعاء واحد للنموذج — وهو المسار الوحيد في البرنامج الذي قد يكلّف
     مالًا أو دقائق انتظار.
     """
+    from document.privacy import scrub_study_pack
+
     pack = ctx.options.get("study_pack")
     if isinstance(pack, StudyPack):
-        return pack
+        return scrub_study_pack(pack, anonymize=ctx.anonymize)
     path = ctx.base_path.parent / "study.json"
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         return None
     try:
         import json
 
-        return StudyPack(**json.loads(path.read_text(encoding="utf-8")))
+        loaded = StudyPack(**json.loads(path.read_text(encoding="utf-8")))
+        return scrub_study_pack(loaded, anonymize=ctx.anonymize)
     except Exception as exc:
         logger.warning(f"تعذّرت قراءة study.json: {exc}")
         return None
 
 
 def export_study(ctx: ExportContext) -> Optional[Path]:
+    from document.privacy import atomic_write_text, check_cancel
+
+    check_cancel(ctx.cancel_token)
+    ctx = sanitized_context(ctx)
     pack = _load_pack(ctx)
     if pack is None:
         # الحزمة معطّلة أصلًا — الصمت هو الصحيح. سطرُ سجلٍّ هنا يظهر
@@ -529,13 +536,16 @@ def export_study(ctx: ExportContext) -> Optional[Path]:
         logger.info("الحزمة التعليمية فارغة — يُتخطّى دليل المذاكرة.")
         return None
     path = ctx.sibling(".study.html")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_study_html(pack, ctx.plan.subtitle, ctx.plan),
-                    encoding="utf-8")
+    atomic_write_text(path, render_study_html(pack, ctx.plan.subtitle,
+                                              ctx.plan))
     return path
 
 
 def export_flashcards(ctx: ExportContext) -> Optional[Path]:
+    from document.privacy import atomic_write_with, check_cancel
+
+    check_cancel(ctx.cancel_token)
+    ctx = sanitized_context(ctx)
     """بطاقات بصيغة يستوردها Anki مباشرةً.
 
     فاصلة لا جدولة، وترميز ``utf-8-sig``: بلا BOM يفتح Excel العربية
@@ -545,15 +555,19 @@ def export_flashcards(ctx: ExportContext) -> Optional[Path]:
     if pack is None or not pack.flashcards:
         return None
     path = ctx.sibling(".flashcards.csv")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8-sig", newline="") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(["الوجه", "الظهر", "التوقيت"])
-        for card in pack.flashcards:
-            writer.writerow([
-                card.front, card.back,
-                seconds_to_display(card.source_start)
-                if card.source_start is not None else ""])
+
+    def _write(tmp: Path) -> None:
+        with open(tmp, "w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["الوجه", "الظهر", "التوقيت"])
+            for card in pack.flashcards:
+                check_cancel(ctx.cancel_token)
+                writer.writerow([
+                    card.front, card.back,
+                    seconds_to_display(card.source_start)
+                    if card.source_start is not None else ""])
+
+    atomic_write_with(path, _write)
     return path
 
 

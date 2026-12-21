@@ -91,9 +91,10 @@ def test_toc_shows_section_titles_not_f9(tmp_path):
     assert "F9" not in text
     for n in (1, 2, 3):
         assert f"المهمّة {n}" in text
-    # والحقل ما زال حقل TOC يحدّثه Word
+    # وأرقام الصفحات حقول PAGEREF على علامات العناوين — تظهر في PDF
+    # المحوّل بـLibreOffice، بخلاف نتيجة حقل TOC التي لا يحدّثها
     instr = "".join(i.text or "" for i in root.iter(f"{W}instrText"))
-    assert "TOC" in instr
+    assert instr.count("PAGEREF _MaeenToc") >= 3
 
 
 def test_steps_are_numbered_per_section_and_notes_rendered(tmp_path):

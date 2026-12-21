@@ -20,13 +20,12 @@ from __future__ import annotations
 
 import base64
 import html
-import mimetypes
 from pathlib import Path
 from typing import List, Optional
 
 from config.schemas import DocumentBlock, DocumentPlan
 from document.alt_text import describe
-from document.exporters import ExportContext, register
+from document.exporters import ExportContext, register, sanitized_context
 from utils.logger import logger
 from utils.timestamps import seconds_to_display
 
@@ -259,27 +258,28 @@ def _esc(text: str) -> str:
 
 
 def _compact_bytes(path: Path) -> bytes:
-    import io
+    from document.privacy import stripped_image_bytes
 
-    from PIL import Image
-
-    with Image.open(path) as image:
-        image = image.convert("RGB")
-        if image.width > COMPACT_MAX_WIDTH:
-            ratio = COMPACT_MAX_WIDTH / image.width
-            image = image.resize((COMPACT_MAX_WIDTH, max(1, int(image.height * ratio))))
-        buffer = io.BytesIO()
-        image.save(buffer, "JPEG", quality=COMPACT_QUALITY, optimize=True)
-    return buffer.getvalue()
+    data = stripped_image_bytes(path, max_width=COMPACT_MAX_WIDTH,
+                                quality=COMPACT_QUALITY)
+    if data is None:
+        raise ValueError(f"صورة لا تُقرأ: {path.name}")
+    return data
 
 
 def _data_uri(path: Path, compact: bool = False) -> Optional[str]:
-    mime = mimetypes.guess_type(path.name)[0] or "image/jpeg"
+    mime = "image/jpeg"
     try:
         if compact:
-            data, mime = _compact_bytes(path), "image/jpeg"
+            data = _compact_bytes(path)
         else:
-            data = path.read_bytes()
+            # إعادة ترميز دائمًا: البايتات الخام تحمل EXIF حرفيًّا.
+            from document.privacy import stripped_image_bytes
+
+            data = stripped_image_bytes(path)
+            if data is None:
+                return None
+            mime = "image/png" if data.startswith(b"\x89PNG") else "image/jpeg"
         payload = base64.b64encode(data).decode("ascii")
     except Exception as exc:
         logger.warning(f"تعذّر تضمين الصورة {path.name}: {exc}")
@@ -292,8 +292,10 @@ def _total_image_bytes(plan: DocumentPlan, images_dir: Path) -> int:
     for section in plan.sections:
         for block in section.blocks:
             if block.kind == "figure" and block.image_filename:
-                candidate = images_dir / block.image_filename
-                if candidate.is_file():
+                from document.privacy import safe_image_path
+
+                candidate = safe_image_path(images_dir, block.image_filename)
+                if candidate is not None:
                     total += candidate.stat().st_size
     return total
 
@@ -316,7 +318,8 @@ def _review_mark(block: DocumentBlock) -> str:
 
 
 def _render_block(block: DocumentBlock, images_dir: Path,
-                  embed: bool, step_number: int = 0) -> str:
+                  embed: bool, step_number: int = 0,
+                  link_prefix: str = "keyframes") -> str:
     if block.kind == "paragraph":
         text = (block.text or "").strip()
         if not text:
@@ -337,7 +340,7 @@ def _render_block(block: DocumentBlock, images_dir: Path,
         return f'<blockquote data-searchable>{_esc(text)}</blockquote>'
 
     if block.kind == "figure":
-        return _render_figure(block, images_dir, embed)
+        return _render_figure(block, images_dir, embed, link_prefix)
 
     if block.kind == "step":
         text = (block.text or "").strip()
@@ -359,11 +362,13 @@ def _render_block(block: DocumentBlock, images_dir: Path,
 
 
 def _render_figure(block: DocumentBlock, images_dir: Path,
-                   embed: bool) -> str:
+                   embed: bool, link_prefix: str = "keyframes") -> str:
     if not block.image_filename:
         return ""
-    path = images_dir / block.image_filename
-    if not path.is_file():
+    from document.privacy import safe_image_path, scrub_value
+
+    path = safe_image_path(images_dir, block.image_filename)
+    if path is None:
         # صورة مفقودة لا تُنتج ``<img>`` مكسورًا: الشكل يُسقَط بصمت
         # ويبقى نصّ المستند كاملًا — وهذا هو اتجاه ADR-010 نفسه.
         logger.warning(f"صورة مفقودة، تُخطّت في HTML: {block.image_filename}")
@@ -373,12 +378,17 @@ def _render_figure(block: DocumentBlock, images_dir: Path,
         # مُصيِّر آخر (مشغّل SCORM) يقرّر مسار الصورة في حزمته
         src = embed(path)
     else:
-        src = (_data_uri(path, compact=embed == "compact") if embed
-               else f"keyframes/{block.image_filename}")
+        if embed:
+            src = _data_uri(path, compact=embed == "compact")
+        else:
+            from urllib.parse import quote
+
+            # basename مرمّز فقط: «../images/original.jpg» كان عبورًا حرفيًّا.
+            src = f"{link_prefix}/{quote(path.name)}"
     if src is None:
         return ""
 
-    caption = (block.caption or "").strip()
+    caption = scrub_value(block.caption or "").strip()
     # النصّ البديل ليس التسمية: التسمية قد تكون فارغة، والبديل لا يكون
     # فارغًا أبدًا (WCAG 1.1.1) — انظر ``document/alt_text``.
     alt = describe(block, block.image_id)
@@ -387,7 +397,7 @@ def _render_figure(block: DocumentBlock, images_dir: Path,
         parts.append('<figcaption><span data-searchable>'
                      f'{_esc(caption)}</span> {_stamp_button(block.timestamp)}'
                      '</figcaption>')
-    ocr = (block.ocr_text or "").strip()
+    ocr = scrub_value(block.ocr_text or "").strip()
     if ocr:
         # نصّ الشاشة قابل للبحث لكنه مطويّ: هو مادة بحثٍ لا مادة قراءة،
         # وبسطُه يُغرق الصفحة بنصٍّ آليٍّ متقطّع.
@@ -433,6 +443,10 @@ def _render_logo(ctx: ExportContext) -> str:
 
 def render_html(ctx: ExportContext) -> str:
     """يبني الصفحة كاملةً كنصّ — منفصلة عن الكتابة ليسهُل اختبارها."""
+    from document.privacy import check_cancel
+
+    check_cancel(ctx.cancel_token)
+    ctx = sanitized_context(ctx)
     plan = ctx.plan
     size = _total_image_bytes(plan, ctx.images_dir)
     embed: object = size <= MAX_EMBEDDED_IMAGE_BYTES
@@ -446,6 +460,14 @@ def render_html(ctx: ExportContext) -> str:
             "صور المهمة %.1f ميغابايت — تتجاوز سقف التضمين، "
             "فتُربط الصفحة بمجلد keyframes نسبيًّا.", size / 1024 ** 2)
 
+    # مجلد التوزيع منفصل عن مجلد أصول المهمة متى تطابقا، فلا يُرفق
+    # الأصل غير المرجعي ولا EXIF مع الصفحة عند إرسالها.
+    sibling_keyframes = ctx.base_path.parent / "keyframes"
+    try:
+        same_dir = sibling_keyframes.resolve() == Path(ctx.images_dir).resolve()
+    except OSError:
+        same_dir = False
+    link_prefix = f"{ctx.base_path.stem}_files" if same_dir else "keyframes"
     body: List[str] = []
     for index, section in enumerate(plan.sections, start=1):
         rendered: List[str] = []
@@ -453,7 +475,8 @@ def render_html(ctx: ExportContext) -> str:
         for block in section.blocks:
             if block.kind == "step":
                 step += 1
-            rendered.append(_render_block(block, ctx.images_dir, embed, step))
+            rendered.append(_render_block(block, ctx.images_dir, embed, step,
+                                      link_prefix))
         blocks = "".join(rendered)
         summary = (section.summary or "").strip()
         body.append(
@@ -512,12 +535,37 @@ def render_html(ctx: ExportContext) -> str:
 
 
 def export(ctx: ExportContext) -> Optional[Path]:
+    from document.privacy import (atomic_write_text, check_cancel,
+                                  safe_image_path, write_stripped_image)
+
+    check_cancel(ctx.cancel_token)
+    ctx = sanitized_context(ctx)
     if not ctx.plan.sections:
         logger.warning("خطة بلا أقسام — تُخطّى صفحة HTML.")
         return None
     path = ctx.sibling(".html")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_html(ctx), encoding="utf-8")
+    size = _total_image_bytes(ctx.plan, ctx.images_dir)
+    if size > MAX_EMBEDDED_IMAGE_BYTES * COMPACT_EMBED_FACTOR:
+        # بلا تضمين: تُنسخ المرجعية الآمنة وحدها مجرّدة إلى مجلد أخٍ
+        # للتوزيع — لا يُرفق مجلد keyframes بأصوله غير المرجعية.
+        sibling_keyframes = path.parent / "keyframes"
+        try:
+            same_dir = (sibling_keyframes.resolve()
+                        == Path(ctx.images_dir).resolve())
+        except OSError:
+            same_dir = False
+        linked_dir = (path.parent / f"{path.stem}_files" if same_dir
+                      else sibling_keyframes)
+        for section in ctx.plan.sections:
+            for block in section.blocks:
+                check_cancel(ctx.cancel_token)
+                if block.kind != "figure" or not block.image_filename:
+                    continue
+                source = safe_image_path(ctx.images_dir,
+                                         block.image_filename)
+                if source is not None:
+                    write_stripped_image(source, linked_dir / source.name)
+    atomic_write_text(path, render_html(ctx))
     return path
 
 

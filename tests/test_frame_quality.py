@@ -96,5 +96,5 @@ def test_defaults_favour_compact_output():
     """PNG بعرض كامل أنتج 8.5MB لـ 88 ثانية — محاضرة ساعة تتجاوز 300MB."""
     config = KeyframeConfig()
     assert config.format.lower() in ("jpg", "jpeg")
-    assert config.max_width <= 1600
+    assert config.max_width <= 1920  # نصّ الواجهة الصغير يضيع دون ذلك
     assert 70 <= config.jpg_quality <= 92

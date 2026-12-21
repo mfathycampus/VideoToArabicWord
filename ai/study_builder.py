@@ -146,7 +146,8 @@ class StudyBuilder:
     # ------------------------------------------------------------------
     def build(self, plan: DocumentPlan, transcript: TranscriptionResult,
               keyframes: Sequence[KeyframeMetadata] = (),
-              progress: Optional[ProgressFn] = None) -> StudyPack:
+              progress: Optional[ProgressFn] = None,
+              cancel_token=None) -> StudyPack:
         config = self.config
         pack = StudyPack(
             title=plan.title or "",
@@ -159,6 +160,8 @@ class StudyBuilder:
 
         failures = 0
         for index, batch in enumerate(batches, start=1):
+            if cancel_token is not None:
+                cancel_token.raise_if_cancelled()
             if progress:
                 progress(index, len(batches))
             if len(pack.questions) >= config.max_questions:
@@ -168,6 +171,11 @@ class StudyBuilder:
             try:
                 replies = self._request(batch, index)
             except RewriteUnavailableError as exc:
+                from ai.providers import FatalProviderError
+
+                if isinstance(exc, FatalProviderError):
+                    # رصيد نافد منتصف الحزمة يصعد برسالة التجدّد.
+                    raise
                 failures += 1
                 pack.failures.append(f"الدفعة {index}/{len(batches)}: {exc}")
                 logger.warning(
@@ -187,6 +195,8 @@ class StudyBuilder:
                     break
                 continue
             except Exception as exc:
+                if type(exc).__name__ == "PipelineCancelledError":
+                    raise
                 failures += 1
                 pack.failures.append(f"الدفعة {index}/{len(batches)}: {exc}")
                 logger.warning(f"عطل غير متوقّع في الدفعة {index}: {exc}")
@@ -209,6 +219,10 @@ class StudyBuilder:
         self._apply_caps(pack)
         if config.augment_glossary:
             _augment_glossary(pack, transcript, keyframes, config.max_glossary)
+        if config.anonymize_names:
+            from document.privacy import scrub_study_pack
+
+            pack = scrub_study_pack(pack, anonymize=True)
         _log_summary(pack)
         return pack
 
@@ -352,6 +366,8 @@ def build_without_model(plan: DocumentPlan, transcript: TranscriptionResult,
     """
     pack = StudyPack(title=plan.title or "", generated_by="screen")
     pack.glossary = build_glossary(transcript, keyframes, limit=limit)
+    from document.privacy import scrub_study_pack
+    pack = scrub_study_pack(pack, anonymize=True)
     _log_summary(pack)
     return pack
 

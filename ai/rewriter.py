@@ -38,6 +38,21 @@ from config.schemas import (
     KeyframeMetadata,
     TranscriptionResult,
 )
+from document.planner import (
+    _is_greeting_or_closing,
+    _is_person_text,
+    clean_step_sequence,
+    correct_step_count,
+    derived_section_title,
+    is_generic_title,
+    strip_enumeration,
+)
+from document.quality import (
+    _content_tokens,
+    _token_matches,
+    step_support,
+    unsupported_in_text,
+)
 from utils.logger import logger
 from utils.timestamps import seconds_to_display, timestamp_to_seconds
 
@@ -74,6 +89,12 @@ SYSTEM_PROMPT = """أنت محرّر عربي محترف. مهمتك تحويل 
     لا تخمّن له معنى، ولا تبنِ عليه جملة أو فقرة أو عنوانًا.
 11. إن كان الكلام شرحًا لخطوات على شاشة نظام أو برنامج، فاكتب الخطوات
     بترتيبها بصيغة إجرائية واضحة، وأبقِ أسماء الأزرار والقوائم كما تظهر.
+    كل خطوة فعل واحد فقط، ولا ترقّمها بنفسك، ولا تكرّرها أو شبهها.
+    التصحيح الذاتي («اضغط Delete. لا، اضغط Archive بدل Delete») يُكتب
+    بصورته النهائية وحدها. التحذير («لا تضغط Publish قبل المراجعة»)
+    يوضع في "notes" لا في الخطوات. الفقرات للسياق والغرض فقط ولا
+    تعيد شرح ما تقوله الخطوات. لا تحية ولا حشو ولا سؤال جانبي.
+    عنوان القسم يعكس المرحلة: لا «الجزء الأول» ولا اسم شخص.
 
 8. إن أُعطيت أزمنة لقطات شاشة، اكتب لكل زمن تعليقًا وصفيًا (6-14 كلمة)
    مأخوذًا مما يقوله النص عند ذلك الوقت — لا تصف ما لا يذكره النص.
@@ -83,6 +104,8 @@ SYSTEM_PROMPT = """أنت محرّر عربي محترف. مهمتك تحويل 
 {"title": "عنوان هذا القسم في 3-7 كلمات — يصف ما يُشرح فيه تحديدًا، ولا يكرّر عنوان التسجيل",
  "summary": "جملة واحدة تلخّص القسم",
  "paragraphs": ["الفقرة الأولى", "الفقرة الثانية"],
+ "steps": ["خطوة إجرائية واحدة بصيغة الأمر — فقط إن كان الكلام شرحًا لخطوات، وإلا قائمة فارغة"],
+ "notes": ["تحذير أو ملاحظة مهمة — وإلا قائمة فارغة"],
  "figures": [{"t": "00:00:17", "caption": "تعليق وصفي قصير للقطة"}]}"""
 
 #: يُلحق بالسياق حين يُطلب إخفاء الأسماء. الأسماء المنطوقة لا يكشفها
@@ -100,7 +123,8 @@ OUTLINE_PROMPT = """أنت محرّر عربي محترف. أمامك عناوي
  "abstract": "ملخّص تنفيذي في 2-4 جمل",
  "key_points": ["نقطة", "نقطة", "نقطة"]}
 
-لا تضف معلومات غير موجودة. 3-6 نقاط رئيسية."""
+لا تضف معلومات غير موجودة. 3-6 نقاط رئيسية. إن ذكرت عدد خطوات
+في الملخّص فليطابق عدد خطوات المستند فعليًا، وإلا فلا تذكره."""
 
 _JSON_BLOCK = re.compile(r"\{.*\}", re.S)
 
@@ -473,28 +497,91 @@ class TranscriptRewriter:
             failed = True
             self._last_failure = self._last_failure or "ردٌّ بلا فقرات قابلة للاستعمال"
 
+        corpus = source + " " + " ".join(
+            f.ocr_text or "" for f in figures)
         captions: dict[str, str] = {}
         for item in (parsed.get("figures") or []) if parsed else []:
             if not isinstance(item, dict):
                 continue
             stamp = str(item.get("t", "")).strip()
-            text = str(item.get("caption", "")).strip()
+            text = strip_enumeration(str(item.get("caption", "")).strip())
             if not (stamp and text):
                 continue
+            flagged = unsupported_in_text(text, corpus)
+            if flagged["latin"] or flagged["numbers"]:
+                continue          # تعليق مخترع: يسقط إلى تعليق OCR
             try:                       # نطبّع الزمن: قد يعيده النموذج MM:SS
                 key = seconds_to_display(timestamp_to_seconds(stamp))
             except (ValueError, IndexError):
                 continue
             captions[key] = text
 
+        raw_steps = [x.strip() for x in ((parsed or {}).get("steps") or [])
+                     if isinstance(x, str) and x.strip()]
+        raw_notes = [x.strip() for x in ((parsed or {}).get("notes") or [])
+                     if isinstance(x, str) and x.strip()]
+        sequence = clean_step_sequence(
+            [{"kind": "step", "text": x} for x in raw_steps]
+            + [{"kind": "note", "text": x} for x in raw_notes])
+        # وفاء للدفعة: رقم أو زرّ مخترع يُحجب ملاحظةَ مراجعة، وخطوة
+        # بلا تقاطع مع كلام الدفعة تُوسم مقترحة لا عادية.
+        for item in sequence:
+            verdict, flagged = step_support(item["text"], corpus)
+            if verdict == "blocked":
+                item["kind"] = "note"
+                item["text"] = ("يحتاج مراجعة — لم يرد في المصدر ("
+                                + "، ".join(flagged) + "): " + item["text"])
+                item["source"] = "inferred"
+            elif verdict == "marked":
+                item["source"] = "inferred"
+            else:
+                item["source"] = "transcript"
+        steps = [i["text"] for i in sequence if i["kind"] == "step"]
+
+        if steps:
+            # الفقرة للسياق لا لإعادة شرح الخطوات، والتحية لا تبقى.
+            step_tokens = _content_tokens(" ".join(
+                i["text"] for i in sequence))
+            cleaned_paragraphs = []
+            for paragraph in paragraphs:
+                if _is_greeting_or_closing(paragraph):
+                    continue
+                sentences = [part.strip() for part in re.split(
+                    r"(?<=[.؟!])\s+", paragraph) if part.strip()]
+                kept = []
+                for sentence in sentences:
+                    tokens = _content_tokens(sentence)
+                    concrete = {t for t in tokens
+                                if re.search(r"[A-Za-z0-9]", t)}
+                    if len(concrete) >= 2 and len(
+                            concrete & step_tokens) / len(concrete) >= 0.6:
+                        continue
+                    kept.append(sentence)
+                if kept:
+                    cleaned_paragraphs.append(" ".join(kept))
+            paragraphs = cleaned_paragraphs
+
+        title = (parsed.get("title") or "").strip() if parsed else ""
+        if not title or is_generic_title(title) or _is_person_text(title):
+            title = derived_section_title(steps) or \
+                self._fallback_title(figures, batch[0].start)
+        summary = (parsed.get("summary") or "").strip() if parsed else ""
+        flagged = unsupported_in_text(summary, corpus)
+        if flagged["latin"] or flagged["numbers"]:
+            summary = ""
+
         return {
             "failed": failed,
             "captions": captions,
-            "title": (parsed.get("title") or "").strip()
-                     or self._fallback_title(figures, batch[0].start),
-            "summary": (parsed.get("summary") or "").strip(),
+            "title": title,
+            "summary": summary,
             "paragraphs": paragraphs,
+            "steps": steps,
+            "sequence": sequence,
             "segment_ids": [s.id for s in batch],
+            "segments": [(s.id, s.start, s.end,
+                          (s.text_clean or s.text_raw or "").strip())
+                         for s in batch],
             "start": batch[0].start,
             "end": batch[-1].end,
             # مرجع زمني لتوزيع الفقرات: الصياغة تدمج عدة مقاطع في فقرة،
@@ -601,6 +688,8 @@ class TranscriptRewriter:
             raw = self._complete_with_retry(
                 OUTLINE_PROMPT, f"{head}أقسام الوثيقة:\n{listing}", max_tokens=800)
             parsed = _extract_json(raw) or {}
+        except FatalProviderError:
+            raise
         except Exception as exc:
             # الملخّص التنفيذي تحسين لا شرط: فشله لا يُفشل الصياغة كلها
             logger.warning(f"تعذّر بناء الملخّص التنفيذي: {exc}")
@@ -668,6 +757,7 @@ class TranscriptRewriter:
         fallback_title: str,
         subtitle: str = "",
         progress_callback: Optional[Callable[[float, str], None]] = None,
+        cancel_token=None,
     ) -> DocumentPlan:
         self._source_title = fallback_title
         batches = self._batch(transcript.segments)
@@ -678,6 +768,8 @@ class TranscriptRewriter:
                                          keyframes)
         rewritten: List[dict] = []
         for index, batch in enumerate(batches, start=1):
+            if cancel_token is not None:
+                cancel_token.raise_if_cancelled()
             self._current_index = index
             rewritten.append(self._rewrite_batch(batch, groups[index - 1]))
             if progress_callback:
@@ -703,11 +795,37 @@ class TranscriptRewriter:
             progress_callback(1.0, "اكتملت إعادة الصياغة")
 
         sections = self._assemble(rewritten, keyframes)
+        corpus = " ".join(
+            (seg.text_clean or seg.text_raw or "")
+            for seg in transcript.segments) + " " + " ".join(
+            k.ocr_text or "" for k in keyframes)
+        actual_steps = sum(1 for sec in sections for b in sec.blocks
+                           if b.kind == "step")
+        abstract_sentences = [
+            part.strip() for part in re.split(
+                r"(?<=[.؟!])\s+", outline["abstract"] or "") if part.strip()]
+        abstract = " ".join(
+            sentence for sentence in abstract_sentences
+            if not (unsupported_in_text(sentence, corpus)["latin"]
+                    or unsupported_in_text(sentence, corpus)["numbers"]))
+        abstract = correct_step_count(abstract, actual_steps)
+        if actual_steps and len(sections) > 1 and \
+                "يبدأ من 1 في كل قسم" not in abstract:
+            abstract = (abstract
+                        + " ترقيم الخطوات يبدأ من 1 في كل قسم.").strip()
+        key_points = [
+            correct_step_count(point, actual_steps)
+            for point in outline["key_points"]
+            if not (unsupported_in_text(point, corpus)["latin"]
+                    or unsupported_in_text(point, corpus)["numbers"])]
+        title = outline["title"]
+        if is_generic_title(title) or _is_person_text(title):
+            title = fallback_title
         plan = DocumentPlan(
-            title=outline["title"],
+            title=title,
             subtitle=subtitle,
-            abstract=outline["abstract"],
-            key_points=outline["key_points"],
+            abstract=abstract,
+            key_points=key_points,
             sections=sections,
             generated_by=(f"ai:{self.provider.info.name}/"
                           f"{getattr(self.provider, 'model', '') or 'default'}"),
@@ -719,12 +837,34 @@ class TranscriptRewriter:
 
     # ------------------------------------------------------------------
     @staticmethod
+    def _matched_time(text: str, entry: dict) -> Optional[float]:
+        """زمن المقطع الذي تقوله الخطوة بمطابقة المحتوى، أو لا زمن.
+
+        التوزيع المتساوي على الدفعة كان يخترع توقيتات ويضع الشكل بين
+        خطوتي تصحيح. مطابقة اسم زرّ أو رقم أو كلمتين محتوى تكفي؛
+        وما لا يطابق شيئًا يبقى بلا توقيت بدل توقيت كاذب.
+        """
+        tokens = _content_tokens(text)
+        if not tokens:
+            return None
+        best_time, best_score = None, 0
+        for _seg_id, start, _end, seg_text in entry.get("segments") or []:
+            seg_tokens = _content_tokens(seg_text)
+            score = 0
+            for token in tokens:
+                if _token_matches(token, seg_tokens):
+                    score += 3 if re.search(r"[A-Za-z0-9]", token) else 1
+            if score > best_score:
+                best_time, best_score = start, score
+        return best_time if best_score >= 2 else None
+
+    @staticmethod
     def _assemble(rewritten: List[dict],
                   keyframes: List[KeyframeMetadata]) -> List[DocumentSection]:
-        """يبني الأقسام ويحقن الصور في مواضعها الزمنية.
+        """يبني الأقسام ويحقن الصور بجوار خطواتها.
 
-        كل صورة تدخل قسمًا واحدًا بالضبط: القسم الذي يحوي زمنها، وإلا
-        فأقرب قسم سابق. الصور المتأخرة عن آخر قسم تلحق به.
+        كل صورة تدخل قسمًا واحدًا بالضبط. ترتيب الخطوات كما كتبها
+        النموذج، والشكل بعد آخر خطوة زمنها المطابق لا يتجاوز زمنه.
         """
         sections: List[DocumentSection] = []
         boundaries: List[float] = [entry["start"] for entry in rewritten]
@@ -734,43 +874,74 @@ class TranscriptRewriter:
             section = DocumentSection(
                 title=entry["title"], level=1, summary=entry["summary"],
                 start_timestamp=entry["start"], blocks=[])
-            # تُجمع الصور والفقرات في قائمة واحدة ثم تُرتَّب زمنيًا، بدل
-            # إضافة كل الصور ثم كل النص. الترتيب الثانوي يقدّم الصورة على
-            # النص عند تساوي الزمن: المتحدث يعرض الشاشة ثم يشرحها.
-            events: List[tuple[float, int, DocumentBlock]] = []
-
             captions = entry.get("captions") or {}
+            figures = []
             for keyframe in groups[index]:
                 stamp = seconds_to_display(keyframe.timestamp)
-                events.append((keyframe.timestamp, 0, DocumentBlock(
+                figures.append(DocumentBlock(
                     kind="figure",
                     timestamp=keyframe.timestamp,
                     image_id=keyframe.image_id,
                     image_filename=keyframe.filename,
-                    # تعليقٌ من النموذج إن وُجد، وإلا فمن نصّ الشاشة —
-                    # لا فراغ. رُصد على مخرج حقيقي: أربع صور بتعليق
-                    # فارغ (‏figure_captioning = 0٪) بينما نصّ الشاشة
-                    # لكلٍّ منها محفوظ وبين 34 و229 حرفًا. النموذج
-                    # صمت، فسقط المستند إلى لا شيء بدل السقوط إلى
-                    # البيانات التي في يده.
                     caption=(captions.get(stamp)
                              or _figure_caption(keyframe)),
-                    ocr_text=keyframe.ocr_text)))
+                    ocr_text=keyframe.ocr_text))
 
-            times = TranscriptRewriter._paragraph_times(entry)
+            sequence = entry.get("sequence") or [
+                {"kind": "step", "text": step, "source": ""}
+                for step in entry.get("steps") or []]
+            sequence_blocks = []
+            for item in sequence:
+                sequence_blocks.append(DocumentBlock(
+                    kind=item["kind"], text=item["text"],
+                    timestamp=TranscriptRewriter._matched_time(
+                        item["text"], entry),
+                    source=item.get("source") or ""))
+
+            paragraph_blocks = []
             for position, paragraph in enumerate(entry["paragraphs"]):
-                events.append((times[position], 1, DocumentBlock(
+                paragraph_blocks.append(DocumentBlock(
                     kind="paragraph", text=paragraph,
-                    timestamp=times[position],
-                    # معرّفات المصدر تُسجَّل على الفقرة الأولى فقط حتى لا
-                    # تتكرر، مع بقاء التتبّع ممكنًا للقسم كله
-                    segment_ids=entry["segment_ids"] if position == 0 else [])))
+                    timestamp=TranscriptRewriter._matched_time(
+                        paragraph, entry),
+                    segment_ids=entry["segment_ids"] if position == 0 else []))
+            if not paragraph_blocks and sequence_blocks:
+                sequence_blocks[0].segment_ids = list(entry["segment_ids"])
+            elif not paragraph_blocks and figures:
+                figures[0].segment_ids = list(entry["segment_ids"])
 
-            events.sort(key=lambda e: (e[0], e[1]))
-            section.blocks = merge_short_paragraphs(
-                [block for _, _, block in events])
+            if sequence_blocks:
+                blocks = list(paragraph_blocks)
+                pending = list(figures)
+                for block in sequence_blocks:
+                    if block.timestamp is not None:
+                        # الشكل قبل أول خطوة زمنها بعده: بجوار الخطوة
+                        # السابقة التي يوضحها، لا بعد خطوة لاحقة.
+                        ready = [f for f in pending
+                                 if (f.timestamp or 0) < block.timestamp]
+                        blocks.extend(ready)
+                        pending = [f for f in pending if f not in ready]
+                    blocks.append(block)
+                blocks.extend(pending)
+            else:
+                # بلا خطوات: فقرات وشكل بترتيب زمني تقديري للعرض فقط،
+                # والتوقيت المعروض مطابق أو فارغ.
+                times = TranscriptRewriter._paragraph_times(entry)
+                events = [(times[i] if i < len(times) else entry["start"],
+                           1, block)
+                          for i, block in enumerate(paragraph_blocks)]
+                events += [(f.timestamp or entry["start"], 0, f)
+                           for f in figures]
+                events.sort(key=lambda e: (e[0], e[1]))
+                blocks = [block for _, _, block in events]
+
+            section.blocks = merge_short_paragraphs(blocks)
             sections.append(section)
-        return sections
+
+        from document.planner import TimelinePlanner
+
+        sections = TimelinePlanner._clean_sections(sections)
+        return [section for section in sections if section.blocks]
 
     @staticmethod
     def _count_outputs(plan: DocumentPlan) -> None:

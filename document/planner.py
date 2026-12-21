@@ -70,6 +70,397 @@ def _is_break_point(segment, gap_after: dict) -> bool:
     return gap_after.get(segment.id, 0.0) >= PAUSE_BREAK_SECONDS
 
 
+# ── تنظيف الخطوات: تعريف واحد للمسارات الثلاثة ─────────────────────────
+#
+# رُصد في إعادة فحص اليوم 2 أن العيوب نفسها تتكرّر في المحلي والمرئي
+# والنصّي لأن كل مسار كان ينظّف وحده: تصحيح ذاتي يخرج خطوتين متناقضتين،
+# ترقيم مدمج يضاعف ترقيم المستند، تحذير يخرج خطوة مرقّمة، خطوة واحدة
+# بخمسة أفعال، وتكرار شبه حرفي يبقى. القواعد هنا واحدة ويستعملها
+# ``ai/visual_author`` و``ai/rewriter`` والمخطّط المحلي، فلا تتباعد.
+
+#: ترقيم مدمج في أول النص: «1.» «١.» «2-» «(2)» «الخطوة 1:»
+#: «الخطوة الثانية:» «أولًا:» «•» — المستند يرقّم بنفسه، فبقاء أيٍّ منها
+#: ترقيم مزدوج («1. الخطوة 1: راجع…»).
+_ENUM_PREFIX = re.compile(
+    r"^\s*(?:[•·▪◦*-]\s+)?(?:"
+    r"\(\s*(?:\d+|[٠-٩]+)\s*\)\s*[:.\-]?\s*"
+    r"|\[\s*(?:\d+|[٠-٩]+)\s*\]\s*[:.\-]?\s*"
+    r"|(?:\d+|[٠-٩]+)\s*[.)\-–:]\s*"
+    r"|(?:الخطوة|خطوة|step)\s+(?:\d+|[٠-٩]+|الأولى|الثانية|الثالثة|الرابعة|"
+    r"الخامسة|السادسة|السابعة|الثامنة|التاسعة|العاشرة)\s*[:.\-]?\s*"
+    r"|(?:أولًا|اولا|أولاً|ثانيًا|ثانيا|ثالثًا|ثالثا|رابعًا|رابعا|خامسًا|"
+    r"خامسا|أخيرًا|أخيرا)\s*[:،,]\s*"
+    r")",
+    re.IGNORECASE)
+
+#: أفعال أمرية بصيغها الفصيحة والعامّية الشائعة في الشرح المنطوق.
+#: «دوس على» و«قم بإدخال» كانتا تفلتان من القائمة الضيّقة فتخرجان فقرة
+#: لا خطوة — خطوة مهمة ساقطة من الترقيم.
+IMPERATIVES = (
+    "اضغط", "اضغطي", "انقر", "انقري", "دوس", "دوسي", "كبس", "اختر", "اختار",
+    "افتح", "أغلق", "اغلق", "ادخل", "أدخل", "اكتب", "حدّد", "حدد", "فعّل",
+    "عطّل", "انتقل", "ارجع", "احفظ", "أرسل", "ارسل", "حمّل", "ثبّت", "شغّل",
+    "أوقف", "اوقف", "أضف", "اضف", "احذف", "عدّل", "تأكد", "تحقق", "راجع",
+    "سجّل", "سجل", "ابحث", "صفِّ", "رتّب", "انسخ", "الصق", "اسحب", "مرّر",
+    "حرّك", "حرك", "أعد", "اعد", "قم", "يرجى", "عليك", "لازم", "امسح",
+    "غيّر", "بدّل", "أكّد", "اكد", "وافق", "ارفع", "نزّل", "صدّر", "اطبع",
+    "شارك", "عيّن", "ضع", "أدخل", "املأ", "اختر", "حدّث", "جدّد", "فعّل",
+    "ألغِ", "الغِ", "تجاهل", "انتظر", "تابع", "أكمل", "استعرض", "عاين",
+)
+_IMPERATIVE_SET = {w.strip("ّ") for w in IMPERATIVES}
+# صيغ بلا شدّة كما يكتبها النموذج والتفريغ غالبًا.
+_IMPERATIVE_SET |= {"اضغط", "انقر", "اختر", "افتح", "اكتب", "حدد", "فعل",
+                    "عطل", "احفظ", "ارسل", "حمل", "ثبت", "شغل", "اضف",
+                    "احذف", "عدل", "تاكد", "راجع", "سجل", "ابحث", "رتب",
+                    "مرر", "حرك", "غير", "بدل", "اكد", "صدر", "عين", "حدث"}
+
+_DIACRITICS_RE = re.compile(r"[ً-ٰٟـ]")
+
+
+def _bare(word: str) -> str:
+    """الكلمة بلا تشكيل ولا همزات، للمقارنة لا للعرض."""
+    word = _DIACRITICS_RE.sub("", word or "")
+    return (word.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+            .replace("ة", "ه").replace("ى", "ي").strip("«»\"'()[]،.:؛؟!"))
+
+
+def strip_enumeration(text: str) -> str:
+    """ينزع الترقيم المدمج من أول النص مرارًا («1. الخطوة 1: …»)."""
+    out = " ".join((text or "").split())
+    for _ in range(3):
+        stripped = _ENUM_PREFIX.sub("", out).strip()
+        if stripped == out:
+            break
+        out = stripped
+    return out
+
+
+def _head_word(text: str) -> str:
+    words = strip_enumeration(text).split()
+    return _bare(words[0]) if words else ""
+
+
+def is_imperative(text: str) -> bool:
+    """هل تبدأ الجملة بفعل أمر (فصيح أو عامّي أو «قم بـ»)؟"""
+    cleaned = strip_enumeration(text)
+    cleaned = re.sub(r"^(?:ثم|بعدها|بعد ذلك|وبعدها|الآن|الان)[،,]?\s*",
+                     "", cleaned)
+    if re.match(r"^(?:قم|قومي)\s+ب", cleaned):
+        return True
+    head = _head_word(cleaned)
+    if head.startswith("و") and len(head) > 2:
+        head = head[1:]
+    return head in _IMPERATIVE_SET
+
+
+#: تحذير لا يُنفَّذ بل يُنتبه له: يخرج ملاحظة مؤطرة لا خطوة مرقّمة.
+#: «لا تضغط Publish قبل مراجعة السعر» خطوةٌ مرقّمة تدعو لفعل ما تنهى عنه.
+_WARNING_PREFIX = re.compile(
+    r"^\s*(?:⚠\s*)?(?:انتبه|انتبهي|تحذير|تنبيه|احذر|احذري|حذارِ?|"
+    r"ملاحظة مهمة|ملحوظة مهمة|خطر)\b\s*[:،]?\s*")
+_NEGATED_IMPERATIVE = re.compile(
+    r"^\s*(?:لا|لأ|ما)\s+(?:تضغط|تنقر|تدوس|تحذف|تنشر|تفعّل|تفعل|تحفظ|"
+    r"ترسل|تغلق|تفتح|تختار|تكتب|تعدّل|تعدل|تضيف|تغيّر|تغير|تمسح|تلغي)\b")
+
+
+def is_warning(text: str) -> bool:
+    cleaned = strip_enumeration(text)
+    if _WARNING_PREFIX.match(cleaned):
+        return True
+    # نهيٌ صريح بلا بديل آمر بعده («لا تضغط X، اضغط Y» تصحيح لا تحذير).
+    if _NEGATED_IMPERATIVE.match(cleaned):
+        rest = re.split(r"[،,؛;]", cleaned, maxsplit=1)
+        if len(rest) > 1 and is_imperative(rest[1]):
+            return False
+        return True
+    return False
+
+
+#: حركة تافهة لا خطوة: «حرّك الماوس» و«مرّر للأسفل قليلًا» حدٌّ واحد.
+#: مرّر إلى موضع مسمّى («مرّر حتى قسم الأسعار») خطوة حقيقية تبقى.
+_TRIVIAL = re.compile(
+    r"^\s*(?:حرّك|حرك)\s+(?:الماوس|الفأرة|المؤشر)\b"
+    r"|^\s*(?:مرّر|مرر)\s+(?:للأسفل|لأعلى|لأسفل|قليلًا|قليلا|شوية|"
+    r"لتحت|لفوق)(?:\s+(?:قليلًا|قليلا|شوية))?\s*[.。]?\s*$"
+    r"|^\s*انتظر\s+(?:قليلًا|قليلا|شوية|لحظة)\s*[.。]?\s*$")
+
+
+def is_trivial_action(text: str) -> bool:
+    return bool(_TRIVIAL.match(strip_enumeration(text)))
+
+
+def classify_sentence(text: str) -> str:
+    """نوع الجملة في المسار المحلي: step | note | paragraph."""
+    cleaned = strip_enumeration(text)
+    if not cleaned:
+        return "paragraph"
+    if is_warning(cleaned):
+        return "note"
+    if is_trivial_action(cleaned):
+        return "paragraph"
+    if is_imperative(cleaned):
+        return "step"
+    # «لا، اضغط Archive بدل Delete» تصحيح آمر لا فقرة.
+    lead = _CORRECTION_LEAD.match(cleaned)
+    if lead and is_imperative(_CORRECTION_LEAD.sub("", cleaned)):
+        return "step"
+    return "paragraph"
+
+
+#: فواصل بين فعلين أمريين داخل جملة واحدة. الخطوة فعل واحد: «افتح
+#: Settings ثم اختر Users ثم اضغط Add User» ثلاث خطوات لا واحدة بخمسة
+#: أفعال. الفصل فقط حين تبدأ الشطرة التالية بفعل أمر، فلا تنكسر الشروط
+#: («اضغط حفظ ثم أغلق النافذة إن ظهرت» تبقى كما هي إن لم يبدأ أمر).
+_ACTION_SPLIT = re.compile(
+    r"\s+(?:ثم|وبعدها|بعدها|بعد ذلك|ومن ثم)\s+"
+    r"|\s*[،,]\s*(?:ثم\s+)?(?=و?(?:"
+    + "|".join(sorted(_IMPERATIVE_SET, key=len, reverse=True)) + r")\b)"
+    r"|\s+و(?=(?:"
+    + "|".join(sorted(_IMPERATIVE_SET, key=len, reverse=True)) + r")\b)")
+
+
+def split_actions(text: str) -> List[str]:
+    """يقسّم خطوة متعدّدة الأفعال إلى خطوات بفعل واحد لكلٍّ منها."""
+    cleaned = strip_enumeration(text).strip()
+    if not cleaned:
+        return []
+    parts = [p.strip(" ،,") for p in _ACTION_SPLIT.split(cleaned)
+             if p and p.strip(" ،,")]
+    if len(parts) <= 1:
+        return [cleaned]
+    # «لا، اضغط Archive…» ليست فعلين: «لا» تصحيح يلتصق بما بعده.
+    if len(parts) > 1 and _bare(parts[0]) in ("لا", "بل", "اقصد", "مش", "مو"):
+        parts = [f"{parts[0]}، {parts[1]}"] + parts[2:]
+    out: List[str] = []
+    for part in parts:
+        part = re.sub(r"^و(?=[\u0600-\u06FF])", "", part).strip()
+        # شطرة لا تبدأ بأمر تلحق بسابقتها (شرط أو تعليل)، لا خطوة وحدها.
+        if out and not is_imperative(part) and not is_warning(part):
+            out[-1] = f"{out[-1].rstrip('.')}، {part}"
+        else:
+            out.append(part)
+    # نقطة ختامية واحدة لكل خطوة إن كانت الأصلية منتهية بنقطة.
+    if cleaned.endswith("."):
+        out = [p if p.endswith(".") else p + "." for p in out]
+    return out
+
+
+#: تصحيح ذاتي: «لا، اضغط Archive بدل Delete» — الصورة النهائية وحدها
+#: تبقى، والسابقة المتناقضة تُحذف لا ترافقها.
+_CORRECTION_LEAD = re.compile(
+    r"^\s*(?:لا|لأ|مش|مو|ليس|بل|أقصد|اقصد|تصحيح)\b\s*[،,:]?\s*")
+_INSTEAD = re.compile(
+    r"\s*(?:بدلًا?\s+من|بدل|عوضًا?\s+عن|عوض)\s+"
+    r"(?:«([^»]+)»|\"([^\"]+)\"|(\S+))")
+
+
+def _step_key(text: str) -> str:
+    """مفتاح مقارنة الخطوة: بلا ترقيم ولا اقتباس ولا كلمات حشو إجرائية."""
+    cleaned = strip_enumeration(text).lower()
+    cleaned = re.sub(r"[«»\"'()\[\]،.:؛؟!⚠✓]", " ", cleaned)
+    words = [_bare(w) for w in cleaned.split()]
+    filler = {"زر", "الزر", "لحفظ", "قبل", "المتابعة", "الان", "الآن",
+              "مرة", "اخرى", "أخرى", "ثانية"}
+    return " ".join(w for w in words if w and w not in filler)
+
+
+def steps_similar(a: str, b: str) -> bool:
+    """تكرار حرفي أو شبه حرفي: «اضغط Save Draft» و«اضغط زر Save Draft
+    لحفظ المسودة قبل المتابعة» خطوة واحدة لا خطوتان."""
+    ka, kb = _step_key(a), _step_key(b)
+    if not ka or not kb:
+        return False
+    if ka == kb:
+        return True
+    wa, wb = set(ka.split()), set(kb.split())
+    if not wa or not wb:
+        return False
+    smaller, larger = (wa, wb) if len(wa) <= len(wb) else (wb, wa)
+    # الأصغر محتوى في الأكبر كله تقريبًا، والفعل والهدف مشتركان.
+    return len(smaller & larger) / len(smaller) >= 0.8 and \
+        _head_word(a) == _head_word(b)
+
+
+def clean_step_sequence(items: List[dict]) -> List[dict]:
+    """ينظّف تسلسل كتل (dicts فيها kind/text) في موضعه ويعيد الباقي.
+
+    يطبّق: نزع الترقيم المدمج من كل كتلة نصّية، تقسيم الخطوة متعدّدة
+    الأفعال، التحذير ملاحظةً، التصحيح الذاتي بصورته النهائية وحده،
+    وإزالة التكرار الحرفي وشبه الحرفي المتتالي (عبر حدود الأقسام إن
+    مرّر المتصل التسلسل كاملًا). الكتل غير النصّية تمرّ كما هي.
+    """
+    expanded: List[dict] = []
+    for item in items:
+        kind = item.get("kind")
+        if kind in ("step", "note", "paragraph", "quote"):
+            text = strip_enumeration(item.get("text") or "")
+            if kind == "step":
+                # «لا تضغط X، اضغط Y» تصحيح بصورته النهائية Y وحدها.
+                negated = re.match(
+                    r"^\s*(?:لا|لأ)\s+\S+\s+(?:«([^»]+)»|(\S+))[^،,؛;]*"
+                    r"[،,؛;]\s*(.+)$", text)
+                if negated and is_imperative(negated.group(3)):
+                    item = {**item, "_correction_target":
+                            negated.group(1) or negated.group(2) or ""}
+                    text = negated.group(3).strip()
+            if kind == "step" and is_warning(text):
+                kind = "note"
+            if kind == "step" and is_trivial_action(text):
+                kind = "paragraph"
+            pieces = split_actions(text) if kind == "step" else [text]
+            for piece in pieces:
+                if not piece:
+                    continue
+                piece_kind = "note" if kind == "step" and is_warning(piece) \
+                    else kind
+                expanded.append({**item, "kind": piece_kind, "text": piece})
+        elif kind == "bullets":
+            expanded.append({**item, "items": [
+                strip_enumeration(i) for i in item.get("items") or []
+                if strip_enumeration(i)]})
+        else:
+            expanded.append(item)
+
+    out: List[dict] = []
+    for item in expanded:
+        if item.get("kind") == "step":
+            text = item["text"]
+            instead = _INSTEAD.search(text)
+            lead = _CORRECTION_LEAD.match(text)
+            forced = item.pop("_correction_target", None)
+            if instead or forced is not None or (lead and is_imperative(
+                    _CORRECTION_LEAD.sub("", text))):
+                # احذف الخطوة السابقة المتناقضة: المستهدفة بـ«بدل X»،
+                # أو آخر خطوة بنفس الفعل إن كان التصحيح «لا، …» مجرّدًا.
+                target = forced or ""
+                if instead:
+                    target = next((g for g in instead.groups() if g), "")
+                for index in range(len(out) - 1, -1, -1):
+                    prev = out[index]
+                    if prev.get("kind") != "step":
+                        continue
+                    if target and _bare(target) not in _bare(prev["text"]) \
+                            and target.lower() not in prev["text"].lower():
+                        continue
+                    if not target and _head_word(prev["text"]) != \
+                            _head_word(_CORRECTION_LEAD.sub("", text)):
+                        continue
+                    del out[index]
+                    break
+                text = _CORRECTION_LEAD.sub("", text).strip()
+                text = _INSTEAD.sub("", text)
+                text = re.sub(r"\s{2,}", " ", text).strip(" ،,")
+                if text and not text.endswith("."):
+                    text += "."
+                item = {**item, "text": text}
+            # تكرار متتالٍ: لا خطوة أخرى بينهما (شكل أو ملاحظة لا يفصل).
+            previous_step = next(
+                (b for b in reversed(out) if b.get("kind") == "step"), None)
+            between = out[out.index(previous_step) + 1:] \
+                if previous_step is not None else []
+            if previous_step is not None and not any(
+                    b.get("kind") in ("paragraph", "bullets")
+                    for b in between) and steps_similar(
+                        previous_step["text"], item["text"]):
+                continue
+        out.append(item)
+    return out
+
+
+_STEP_COUNT_CLAIM = re.compile(r"(\d+|[٠-٩]+)(\s*)(خطوة|خطوات)")
+_AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+
+def correct_step_count(text: str, actual: int) -> str:
+    """يصحّح عدد الخطوات المدّعى في الملخّص إلى الفعلي في المستند.
+
+    «دليل من 12 خطوة» والفعلي 13 وعدٌ كاذب على الغلاف؛ الفحص التحذيري
+    وحده لا يصلح ما يقرأه المستخدم.
+    """
+    def replace(match: re.Match) -> str:
+        claimed = match.group(1).translate(_AR_DIGITS)
+        if claimed.isdigit() and int(claimed) == actual:
+            return match.group(0)
+        word = "خطوة" if actual == 1 or actual > 10 else "خطوات"
+        if actual == 2:
+            return word
+        return f"{actual}{match.group(2)}{word}"
+    return _STEP_COUNT_CLAIM.sub(replace, text or "")
+
+
+#: عنوان قسم عام لا يعكس مرحلة: «الجزء الأول» و«القسم 2» و«خطوات».
+_GENERIC_TITLE = re.compile(
+    r"^\s*(?:(?:الجزء|القسم|المرحلة|الباب|الفصل|الخطوة|الخطوات)"
+    r"(?:\s+(?:الأول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|"
+    r"التاسع|العاشر|الأولى|الثانية|الثالثة|\d+|[٠-٩]+))?"
+    r"|(?:شرح|دليل)\s+(?:الأول|الثاني|الثالث|الرابع|الخامس|\d+|[٠-٩]+))"
+    r"\s*$")
+
+
+def is_generic_title(title: str) -> bool:
+    return bool(_GENERIC_TITLE.match(" ".join((title or "").split())))
+
+
+#: مصدر الفعل الأمرى لعنوان قسم مشتقّ من أول خطوة فيه.
+_VERB_NOUN = {
+    "افتح": "فتح", "اختر": "اختيار", "اختار": "اختيار", "اضغط": "الضغط على",
+    "دوس": "الضغط على", "انقر": "النقر على", "اكتب": "كتابة",
+    "ادخل": "إدخال", "أدخل": "إدخال", "راجع": "مراجعة", "احفظ": "حفظ",
+    "اضف": "إضافة", "أضف": "إضافة", "احذف": "حذف", "عدل": "تعديل",
+    "عدّل": "تعديل", "تاكد": "التأكد من", "تأكد": "التأكد من",
+    "انتقل": "الانتقال إلى", "فعل": "تفعيل", "فعّل": "تفعيل",
+    "عطل": "تعطيل", "حدد": "تحديد", "حدّد": "تحديد", "ابحث": "البحث عن",
+    "ارسل": "إرسال", "أرسل": "إرسال", "حمل": "تحميل", "ثبت": "تثبيت",
+    "شغل": "تشغيل", "اوقف": "إيقاف", "أوقف": "إيقاف", "صدر": "تصدير",
+    "صدّر": "تصدير", "اطبع": "طباعة", "غير": "تغيير", "بدل": "تبديل",
+    "سجل": "تسجيل", "انسخ": "نسخ", "الصق": "لصق", "اسحب": "سحب",
+    "رتب": "ترتيب", "مرر": "التمرير إلى",
+}
+
+
+def derived_section_title(texts: List[str]) -> str:
+    """عنوان من أول خطوة: «افتح «Settings»» ← «فتح Settings».
+
+    عنوان مشتقّ من المحتوى أصدق من «الجزء الأول» ومن اسم شخص، ولا
+    يخترع مرحلة لم تقع. فارغ إن لا خطوة صالحة.
+    """
+    for text in texts:
+        cleaned = strip_enumeration(text or "")
+        if not is_imperative(cleaned):
+            continue
+        cleaned = re.sub(r"^(?:قم|قومي)\s+ب", "", cleaned)
+        words = cleaned.rstrip(".").split()
+        if not words:
+            continue
+        head = _bare(words[0])
+        noun = _VERB_NOUN.get(words[0]) or _VERB_NOUN.get(head)
+        rest = " ".join(words[1:6]).strip(" ،,.").replace("«", "").replace("»", "")
+        rest = re.sub(r"[✓⚠]", "", rest).strip()
+        rest = re.sub(r"\s+(?:ثم|وبعدها|بعدها)\b.*$", "", rest)
+        if noun and rest:
+            return f"{noun} {rest}"[:70].strip()
+        if rest:
+            return re.sub(r"[«»✓⚠]", "", " ".join(words[:6])).strip(" ،,.")[:70]
+    return ""
+
+
+_GREETING = re.compile(
+    r"أهلًا بالجميع|اهلا بالجميع|السلام عليكم|صباح الخير|مساء الخير|"
+    r"شكرًا لكم|شكرا لكم|وبكذا خلصنا|بكذا خلصنا|انتهى الشرح|"
+    r"حد عنده سؤال|أحد عنده سؤال|فيه أسئلة|في أسئلة")
+
+
+def _is_greeting_or_closing(text: str) -> bool:
+    """تحية أو ختام أو سؤال جانبي بلا محتوى إجرائي — لا يبقى في الدليل."""
+    cleaned = " ".join((text or "").split())
+    if not cleaned or not _GREETING.search(cleaned):
+        return False
+    # فيه اسم زرّ أو رقم أو أمر: محتوى، لا تحية.
+    if re.search(r"[A-Za-z]{2,}|\d", cleaned) or is_imperative(cleaned):
+        return False
+    return len(cleaned) <= 160
+
+
 def _ordinal_title(index: int, timestamp: float) -> str:
     """عنوان قسم مقروء بدل طابع زمني خام.
 
@@ -173,6 +564,12 @@ def _section_title(index: int, section: DocumentSection,
         candidate = _title_from_screen(section)
         if candidate:
             return candidate
+    # قسم خطوات بلا عنوان شاشة: عنوان مشتقّ من أول خطوة («فتح
+    # Settings») يعكس المرحلة، والترتيبي يبقى للمحاضرة بلا خطوات.
+    derived = derived_section_title(
+        [b.text for b in section.blocks if b.kind == "step"])
+    if derived and not _is_person_text(derived):
+        return derived
     return _ordinal_title(index, section.start_timestamp or 0.0)
 
 
@@ -185,9 +582,22 @@ def _figure_caption(payload) -> str:
     """
     stamp = seconds_to_display(payload.timestamp)
     for line in (payload.ocr_text or "").splitlines():
+        # سطر الشاشة كاملًا لا مقصوص الذيل: قصّ الشظايا كان يبتر
+        # «Done Archive Export CSV» إلى «Done Archive Export». الحكم
+        # بعيوب العنوان يرفض شريط المتصفّح والمسار والقراءة الفاشلة،
+        # والتوقيت لا يُلحق بالتعليق — المولّد يعرضه سطرًا مستقلًا،
+        # فإلحاقه تكرار مرئي مرتين.
+        from document.titles import strip_opening_noise, title_defects
+
+        candidate = " ".join(strip_opening_noise(line).split()).strip(" ،؛-—:")
+        if len(candidate) > 70:
+            candidate = candidate[:70].rsplit(" ", 1)[0].strip(" ،؛-—:")
+        if len(candidate) >= 12 and not title_defects(candidate, 12) \
+                and not _is_person_text(candidate):
+            return candidate
         candidate = clean_title_candidate(line)
         if candidate and not _is_person_text(candidate):
-            return f"{candidate} — {stamp}"
+            return candidate
     return f"لقطة عند {stamp}"
 
 
@@ -246,12 +656,22 @@ class TimelinePlanner:
             events, self._section_seconds(duration),
             _gaps_after(transcript))
 
+        step_count = sum(1 for s in sections for b in s.blocks
+                         if b.kind == "step")
+        # إعلان المحلي داخل المستند نفسه لا في تحذير pipeline وحده:
+        # القارئ يعرف أن لا إعادة صياغة بالذكاء الاصطناعي، وأن الخطوات
+        # كما قيلت، وأن ترقيمها يبدأ من 1 في كل قسم.
+        abstract = ("أُعدّ هذا المستند محليًا من التفريغ واللقطات دون إعادة "
+                    "صياغة بالذكاء الاصطناعي؛ الخطوات كما قيلت في التسجيل.")
+        if step_count and len(sections) > 1:
+            abstract += " ترقيم الخطوات يبدأ من 1 في كل قسم."
         plan = DocumentPlan(
             # حارسٌ أخير قبل الغلاف: اسمٌ خالٍ أو يصف الفراغ لا يُطبع.
             # المسار الطبيعي يمرّ بـ``humanize_title`` فيعطي اسم الملفّ،
             # لكن مسار الدمج ومسار إعادة البناء يمرّان من هنا أيضًا.
             title=_safe_title(title),
             subtitle=subtitle,
+            abstract=abstract,
             sections=sections,
             generated_by="timeline",
             total_segments_in=len(transcript.segments),
@@ -276,21 +696,89 @@ class TimelinePlanner:
         return events
 
     def _flush_paragraph(self, buffer: List, blocks: List[DocumentBlock]) -> None:
-        """يحوّل مقاطع متراكمة إلى فقرة واحدة مقروءة.
+        """يحوّل مقاطع متراكمة إلى فقرات وخطوات وملاحظات كما قيلت.
 
-        مقاطع Whisper قصيرة (3–10 ثوانٍ). عرض كل مقطع كفقرة مستقلة ينتج
-        مستندًا مفتّتًا يصعب قراءته.
+        كل جملة تُصنَّف من مقطعها هي: زمن الخطوة زمن مقطعها لا بداية
+        الدفعة كلها، ومعرّف المقطع على أول كتلة خرجت منه. الجملة
+        الأمرية — فصيحة أو عامّية («دوس على») أو «قم بإدخال» أو مرقّمة
+        منطوقًا («١. اضغط») — خطوة، والتحذير ملاحظة، والحركة التافهة
+        فقرة. التصحيح والتكرار يُحسمان في التنظيف الشامل بعد التجميع.
         """
         if not buffer:
             return
-        text = " ".join((s.text_clean or s.text_raw).strip() for s in buffer).strip()
-        if text:
-            blocks.append(DocumentBlock(
-                kind="paragraph", text=text,
-                timestamp=buffer[0].start,
-                source_start=buffer[0].start,
-                source_end=buffer[-1].end,
-                segment_ids=[s.id for s in buffer]))
+        paragraph: List[str] = []
+        paragraph_meta: dict = {}
+
+        def flush_text() -> None:
+            if paragraph:
+                blocks.append(DocumentBlock(
+                    kind="paragraph", text=" ".join(paragraph),
+                    timestamp=paragraph_meta.get("timestamp"),
+                    source_start=paragraph_meta.get("source_start"),
+                    source_end=paragraph_meta.get("source_end"),
+                    segment_ids=list(paragraph_meta.get("segment_ids") or [])))
+                paragraph.clear()
+                paragraph_meta.clear()
+
+        for segment in buffer:
+            text = (segment.text_clean or segment.text_raw or "").strip()
+            if not text:
+                # مقطع بلا نص لا يضيع حسابه: معرّفه على فقرة فارغة النص
+                # تُحذف لاحقًا بنقل المعرّف، أو يبقى وحده إن لا غيره.
+                flush_text()
+                blocks.append(DocumentBlock(
+                    kind="paragraph", text="", timestamp=segment.start,
+                    source_start=segment.start, source_end=segment.end,
+                    segment_ids=[segment.id]))
+                continue
+            sentences = [part.strip() for part in
+                         re.split(r"(?<=[.؟!])\s+", text) if part.strip()]
+            # «١. اضغط…» تنقسم عند النقطة فتترك فقرة يتيمة «١.» — تُلحق
+            # شظية الترقيم وحدها بالجملة التالية قبل التصنيف.
+            merged: List[str] = []
+            for sentence in sentences:
+                if merged and not strip_enumeration(merged[-1]):
+                    merged[-1] = f"{merged[-1]} {sentence}"
+                else:
+                    merged.append(sentence)
+            assigned = False
+            for sentence in merged:
+                kind = classify_sentence(sentence)
+                cleaned = strip_enumeration(sentence)
+                cleaned = re.sub(
+                    r"^(?:ثم|بعدها|بعد ذلك|وبعدها)[،,]?\s*", "", cleaned)
+                if not cleaned:
+                    continue
+                ids = [] if assigned else [segment.id]
+                assigned = True
+                if kind == "paragraph":
+                    if not paragraph:
+                        paragraph_meta.update(
+                            timestamp=segment.start,
+                            source_start=segment.start,
+                            source_end=segment.end, segment_ids=[])
+                    paragraph.append(cleaned)
+                    paragraph_meta["source_end"] = segment.end
+                    paragraph_meta["segment_ids"] += ids
+                    continue
+                flush_text()
+                pieces = split_actions(cleaned) if kind == "step" else [cleaned]
+                for piece in pieces:
+                    blocks.append(DocumentBlock(
+                        kind="note" if kind == "step" and is_warning(piece)
+                        else kind,
+                        text=piece, timestamp=segment.start,
+                        source_start=segment.start, source_end=segment.end,
+                        segment_ids=ids))
+                    ids = []
+            if not assigned:
+                # نصّ كله ترقيم أو حشو منزوع: المعرّف يبقى محسوبًا.
+                if not paragraph:
+                    paragraph_meta.update(
+                        timestamp=segment.start, source_start=segment.start,
+                        source_end=segment.end, segment_ids=[])
+                paragraph_meta["segment_ids"].append(segment.id)
+        flush_text()
         buffer.clear()
 
     def _split_into_sections(self, events: List[tuple],
@@ -339,7 +827,16 @@ class TimelinePlanner:
                 # أسطر بين كل صورتين. قياس: القطع بلا هذا الشرط أعطى 13
                 # فقرة **خمسٌ منها دون 180 حرفًا**.
                 pending_figures.append(payload)
-                ready = (not buffer
+                # خطوة مكتملة في المتراكم تكفي لإفراغ اللقطة بجوارها:
+                # انتظار فقرة من 180 حرفًا كان يؤخّر الشكل أقسامًا عن
+                # خطوته في الدليل المحلي.
+                has_step = any(
+                    classify_sentence(part) in ("step", "note")
+                    for segment in buffer
+                    for part in re.split(
+                        r"(?<=[.؟!])\s+",
+                        segment.text_clean or segment.text_raw or ""))
+                ready = (not buffer or has_step
                          or _buffer_chars(buffer) >= MIN_PARAGRAPH_CHARS)
                 if ready and self._buffer_ends_a_sentence(buffer, gap_after):
                     self._flush_paragraph(buffer, current.blocks)
@@ -352,7 +849,12 @@ class TimelinePlanner:
                 ends_sentence = _is_break_point(payload, gap_after)
                 substantial = joined >= MIN_PARAGRAPH_CHARS
 
-                if pending_figures and ends_sentence and substantial:
+                if pending_figures and \
+                        timestamp - pending_figures[0].timestamp > 90:
+                    # حدّ انتظار اللقطة: لا تتجمع آخر القسم بعيدًا عن شرحها.
+                    self._flush_paragraph(buffer, current.blocks)
+                    self._flush_figures(pending_figures, current.blocks)
+                elif pending_figures and ends_sentence and substantial:
                     # صورة منتظرة تخرج فور اكتمال الجملة
                     self._flush_paragraph(buffer, current.blocks)
                     self._flush_figures(pending_figures, current.blocks)
@@ -369,11 +871,89 @@ class TimelinePlanner:
             self._flush_paragraph(buffer, current.blocks)
             self._flush_figures(pending_figures, current.blocks)
 
+        sections = [s for s in sections if s.blocks]
+        sections = self._clean_sections(sections)
         # أقسام فارغة تمامًا لا قيمة لها في الفهرس
         sections = [s for s in sections if s.blocks]
         for index, section in enumerate(sections, start=1):
             section.title = _section_title(
                 index, section, self.screen_text_titles)
+        return sections
+
+    @staticmethod
+    def _clean_sections(sections: List[DocumentSection]
+                        ) -> List[DocumentSection]:
+        """تنظيف الخطوات عبر الأقسام كلها: تصحيح وتكرار يعبران الحدود.
+
+        معرّفات مقاطع الكتل المحذوفة (خطوة متناقضة أو مكرّرة أو تحية)
+        تنتقل إلى أول كتلة باقية، فيبقى حساب عدم الضياع صادقًا.
+        """
+        has_steps = any(b.kind == "step" for s in sections for b in s.blocks)
+        items: List[dict] = []
+        order = 0
+        for section_index, section in enumerate(sections):
+            for block in section.blocks:
+                order += 1
+                if has_steps and block.kind == "paragraph" and \
+                        _is_greeting_or_closing(block.text):
+                    items.append({"kind": "_drop", "text": block.text,
+                                  "_block": block, "_section": section_index,
+                                  "_order": order})
+                    continue
+                items.append({"kind": block.kind, "text": block.text,
+                              "items": list(block.bullets),
+                              "_block": block, "_section": section_index,
+                              "_order": order})
+        cleaned = clean_step_sequence(
+            [i for i in items if i["kind"] != "_drop"])
+        kept_ids: set = set()
+        rebuilt: List[List[DocumentBlock]] = [[] for _ in sections]
+        seen_blocks: set = set()
+        kept_by_order: List[tuple] = []
+        for item in cleaned:
+            block = item["_block"]
+            first = id(block) not in seen_blocks
+            seen_blocks.add(id(block))
+            new_block = block.model_copy(update={
+                "kind": item["kind"],
+                "text": item.get("text", block.text),
+                "bullets": item.get("items", block.bullets),
+                # تقسيم خطوة ينسخ الكتلة: المعرّفات على أول قطعة فقط.
+                "segment_ids": list(block.segment_ids) if first else [],
+            })
+            kept_ids.update(new_block.segment_ids)
+            kept_by_order.append((item.get("_order", 0), new_block))
+            rebuilt[item["_section"]].append(new_block)
+        all_ids = [i for s in sections for b in s.blocks
+                   for i in b.segment_ids]
+        missing = [i for i in dict.fromkeys(all_ids) if i not in kept_ids]
+        if missing:
+            # كل معرّف محذوف إلى أول كتلة باقية بعده في الترتيب الأصلي
+            # (التصحيح يحمل معرّف ما صحّحه)، وإلا آخر كتلة باقية.
+            kept_orders = {o for o, _ in kept_by_order}
+            for item in items:
+                ids = [i for i in item["_block"].segment_ids
+                       if i in missing]
+                if not ids or item.get("_order") in kept_orders:
+                    continue
+                target = next(
+                    (b for o, b in kept_by_order
+                     if o > item.get("_order", 0) and b.image_id is None),
+                    None) or next(
+                    (b for _, b in reversed(kept_by_order)
+                     if b.image_id is None), None)
+                if target is not None:
+                    target.segment_ids = list(dict.fromkeys(
+                        target.segment_ids + ids))
+                    missing = [i for i in missing if i not in ids]
+            if missing and kept_by_order:
+                kept_by_order[0][1].segment_ids = list(dict.fromkeys(
+                    kept_by_order[0][1].segment_ids + missing))
+        for section, blocks in zip(sections, rebuilt):
+            # فقرة فارغة النص بقيت لحمل معرّف: تُحذف إن حمل غيرها المعرّف.
+            section.blocks = [b for b in blocks
+                              if b.kind == "figure" or b.text.strip()
+                              or b.bullets or b.segment_ids]
         return sections
 
     @staticmethod

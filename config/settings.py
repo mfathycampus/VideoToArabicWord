@@ -49,8 +49,8 @@ class KeyframeConfig(BaseModel):
     # JPEG بدل PNG: نفس التسجيل ينزل من 8.5MB إلى أقل من ميجابايت،
     # ومحاضرة ساعة كانت ستنتج مستندًا يتجاوز 300MB يتعذّر فتحه.
     format: str = "jpg"
-    jpg_quality: int = 82
-    max_width: int = 1366          # يكفي لقراءة نص الشاشة في مستند مطبوع
+    jpg_quality: int = 88
+    max_width: int = 1920          # نصّ الواجهة الصغير يضيع عند 1366
 
     min_brightness: float = 12.0
     # حدّ رمزي فقط: يمسك الإطار المنعدم التفاصيل. القيمة العالية كانت

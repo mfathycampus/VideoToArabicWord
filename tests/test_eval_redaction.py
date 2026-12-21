@@ -35,11 +35,11 @@ def test_coverage_is_area_based_and_honours_the_blur_padding():
     assert ev.coverage(target, [{"left": 102, "top": 102, "width": 46, "height": 6}]) == 1.0
 
 
-def test_oracle_arm_hides_every_latin_target_and_flags_the_arabic_gap(tmp_path):
+def test_oracle_arm_hides_every_latin_and_arabic_target(tmp_path):
     report = ev.evaluate(_small_matrix(), None, tmp_path, log=lambda *_: None)
     oracle = report["oracle"]
     assert oracle["recall_latin"] == 1.0
-    assert oracle["by_kind"]["name_ar"] == 0.0       # فجوةٌ معروفة تُقاس لا تُخفى
+    assert oracle["by_kind"]["name_ar"] == 1.0       # أُغلقت فجوة العربية في تدقيق اليوم 2
     assert oracle["login_recall"] == 1.0 and oracle["login_false_alarm"] == 0.0
     assert "ocr" not in report
 
@@ -55,7 +55,11 @@ def test_a_detector_regression_shows_up_as_a_named_false_negative(tmp_path, monk
 
 
 def test_ocr_arm_separates_reading_misses_from_detector_misses(tmp_path):
-    """OCR مزيّف يقرأ كل شيء إلا البريد: الفائت يُنسب إلى القراءة."""
+    """OCR مزيّف يقرأ كل شيء إلا ذيل الرابط: الفائت يُنسب إلى القراءة.
+
+    كان البريد هو المثال، لكن استنتاج الوسم/الأفاتار صار يغطيه ولو لم
+    يُقرأ (إصلاحات قسم د) فلم يعد فائت قراءةٍ صافيًا.
+    """
     matrix = _small_matrix()
     by_path = {}
     for screen, _image in matrix:
@@ -63,13 +67,15 @@ def test_ocr_arm_separates_reading_misses_from_detector_misses(tmp_path):
 
     def fake_ocr(path):
         screen = by_path[path.name]
-        words = [w for w in screen.words if "@" not in w["text"]]
+        words = [w for w in screen.words if "://" not in w["text"]
+                 and "/course/" not in w["text"]]
         return "\n".join(w["text"] for w in words), words
 
     report = ev.evaluate(matrix, fake_ocr, tmp_path, log=lambda *_: None)
-    assert report["ocr"]["by_kind"]["email"] == 0.0
-    emails = [fn for fn in report["ocr"]["false_negatives"] if fn["kind"] == "email"]
-    assert emails and report["missed_because_of_ocr"] >= len(emails)
+    assert report["ocr"]["by_kind"]["url_tail"] == 0.0
+    missed = [fn for fn in report["ocr"]["false_negatives"]
+              if fn["kind"] == "url_tail"]
+    assert missed and report["missed_because_of_ocr"] >= len(missed)
     assert not list(tmp_path.glob("*.png"))          # الصور لا تبقى بلا --save-misses
 
 

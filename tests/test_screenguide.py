@@ -482,3 +482,116 @@ def test_the_jobs_dialog_opens_with_guides_and_videos(tmp_path):
     dialog = JobsDialog(tmp_path)
     assert dialog.table.rowCount() == 2
     assert dialog.selected() is not None
+
+
+# ------------------------------------------------- مراجعة سجّلني المتنوعة
+def test_secret_without_box_and_final_frame_are_fail_closed(tmp_path):
+    secret = ScreenEvent(
+        kind="type", at_ms=1000, frame=frame("red"), window=EXCEL,
+        target=ScreenTarget(name="", role="textbox", secret=True))
+    recording, _, folder = record(tmp_path, [secret])
+    assert recording.steps[0].shot is None
+    assert recording.final_shot is None
+    assert recording.warnings
+    assert "كلمة المرور" in prose.instructions(recording)[0]
+
+
+def test_cap_and_repeat_shortcut_are_announced_not_silent(tmp_path):
+    events = [click(f"زر {i}", "button", (10 + i * 90, 10, 80, 24), at=1000 + i * 1000)
+              for i in range(4)]
+    source = Playback(events)
+    recording = ScreenGuideRecorder(max_steps=2).record(
+        source, title="سقف", folder=tmp_path / "cap", language="ar")
+    assert len(recording.steps) == 2 and any("سقف" in w for w in recording.warnings)
+    keys = [ScreenEvent(kind="shortcut", at_ms=1000 + i * 40, keys="Ctrl+S",
+                        frame=frame(), window=EXCEL) for i in range(5)]
+    recording2, _, _ = record(tmp_path / "b", keys)
+    assert len(recording2.steps) == 1
+
+
+def test_typing_after_tab_and_paste_and_button_space(tmp_path):
+    events = [
+        click("First name", "textbox", (100, 100, 200, 24), at=1000),
+        ScreenEvent(kind="type", at_ms=2000, frame=frame(), window=EXCEL,
+                    point=(100, 200),
+                    target=ScreenTarget(name="", role="textbox")),
+        click("Last name", "textbox", (100, 200, 200, 24), at=3000),
+        ScreenEvent(kind="shortcut", at_ms=3500, keys="Ctrl+V", frame=frame(),
+                    window=EXCEL,
+                    target=ScreenTarget(name="Last name", role="textbox")),
+        ScreenEvent(kind="type", at_ms=5000, frame=frame(), window=EXCEL,
+                    target=ScreenTarget(name="Save", role="button")),
+    ]
+    recording, _, _ = record(tmp_path, events)
+    assert [s.action for s in recording.steps] == ["click", "type", "type", "click"]
+    assert recording.steps[2].label == "Last name"
+
+
+def test_double_click_checkbox_and_other_window_do_not_merge(tmp_path):
+    events = [
+        click("تفعيل", "checkbox", (100, 100, 20, 20), at=1000, checked=False),
+        click("تفعيل", "checkbox", (100, 100, 20, 20), at=1200, checked=True),
+        click("Report", "option", (200, 100, 64, 64), at=3000),
+        click("Other", "option", (200, 100, 64, 64), at=3200, window=SAVE_AS),
+    ]
+    recording, _, _ = record(tmp_path, events)
+    assert len(recording.steps) == 4
+    assert all(s.gesture != "double" for s in recording.steps)
+
+
+def test_switch_and_undo_do_not_falsely_attribute_arrival(tmp_path):
+    events = [
+        click("Save", "button", (100, 100, 80, 24), at=1000),
+        ScreenEvent(kind="switch"),
+        click("Open", "button", (100, 100, 80, 24), at=3000, window=SAVE_AS),
+        ScreenEvent(kind="undo"),
+    ]
+    recording, _, _ = record(tmp_path, events, final=SAVE_AS)
+    assert len(recording.steps) == 1
+    assert recording.steps[0].arrived_at is None
+
+
+def test_model_and_guide_reject_traversal_and_corruption(tmp_path):
+    with pytest.raises(ValueError):
+        RecordedStep.from_dict({"index": 1, "shot": "../../etc/passwd"})
+    with pytest.raises(ValueError):
+        Recording.from_dict({"schema_version": "99.0", "steps": []})
+    guide = Guide.open(tmp_path, "دليل: نور")
+    other = Guide.open(tmp_path, "دليل نور")
+    assert guide.folder != other.folder
+    from screenguide.guide import safe_name
+    assert safe_name("CON") != "CON" and safe_name("PRN.txt").split(".")[0] != "PRN"
+    bad = Guide.open(tmp_path, "تالف")
+    bad.folder.mkdir(parents=True, exist_ok=True)
+    (bad.folder / "guide.json").write_text("{bad", encoding="utf-8")
+    with pytest.raises(ValueError):
+        Guide.open(tmp_path, "تالف")
+
+
+def test_deleted_first_last_and_stale_outputs(tmp_path):
+    from config.settings import AppConfig
+    guide = _guide_with(tmp_path, "حفظ الملف", JOURNEY)
+    outputs = write_guide(guide, AppConfig(), formats=["bogus"], infographics=False)
+    assert outputs.docx and outputs.docx.is_file()
+    journey = guide.journeys()[0]
+    guide.edit(journey.id, journey.recording.steps[0].index).deleted = True
+    guide.edit(journey.id, journey.recording.steps[-1].index).deleted = True
+    guide.save()
+    plan, _ = build_plan(guide, tmp_path / "imgs")
+    texts = [b.text for s in plan.sections for b in s.blocks if b.text]
+    assert not any("ابدأ من" in t for t in texts)
+    for step in journey.recording.steps:
+        guide.edit(journey.id, step.index).deleted = True
+    guide.save()
+    write_guide(guide, AppConfig(), formats=[], infographics=False)
+    assert not list(guide.folder.glob("*.docx"))
+
+
+def test_entitlements_screen_guide_education_only():
+    from licensing.entitlements import resolve
+    for tier in ("free", "solo", "managed"):
+        ent = resolve(tier, {"entitlements": {"screen_guide": True,
+                                              "screen_guide_trial_uses": 3}})
+        assert ent["screen_guide"] is False
+        assert ent["screen_guide_trial_uses"] == 0
+    assert resolve("education")["screen_guide"] is True

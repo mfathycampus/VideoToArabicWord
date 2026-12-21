@@ -28,6 +28,24 @@ from video.scene_detector import Scene
 _MIN_FREE_BYTES = 2 * 1024 ** 3
 
 
+def safe_output_stem(stem: str, max_bytes: int = 180) -> str:
+    """اسم مستند لا يكسر حدّ مكوّن المسار (255 بايت) ولا ويندوز.
+
+    مجلد المهمة يُقصّ إلى 80 حرفًا، لكن اسم المستند كان يُبنى من
+    ``video_path.stem`` بلا قصّ: اسم مصدر عربي قرب الحدّ (الحرف
+    بايتان) يكسر الحفظ في آخر مرحلة بعد معالجة كاملة. القصّ بالبايت
+    لا بالحرف، وبذيل بصمة قصير حتى لا يتصادم اسمان قصّا للبادئة
+    نفسها. الأسماء العادية تُعاد كما هي.
+    """
+    encoded = stem.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return stem
+    suffix = "-" + hashlib.sha1(encoded).hexdigest()[:8]
+    budget = max_bytes - len(suffix.encode("utf-8"))
+    trimmed = encoded[:budget].decode("utf-8", errors="ignore").rstrip(" .-_")
+    return (trimmed or "مستند") + suffix
+
+
 class MediaStagesMixin:
     # يملكها الصنف المضيف؛ تُعلَن هنا لفحص الأنواع (تعليقات أنواع بلا قيم، لا أثر لها وقت التشغيل).
     _stage_fp: Any
@@ -89,8 +107,8 @@ class MediaStagesMixin:
             if glossary:
                 settings.glossary = glossary
                 self._autofilled_glossary = glossary
-                logger.info(
-                    f"مصطلحات من الشاشة ({len(terms)}): {glossary[:160]}")
+                # لا تُطبع المصطلحات نفسها: قد تحمل أسماء من الشاشة.
+                logger.info(f"مصطلحات من الشاشة: {len(terms)} مصطلحًا")
         except Exception as exc:
             # اقتراحٌ مساعد لا شرط تشغيل — فشلُه لا يمسّ التفريغ.
             logger.warning(f"تعذّر مسح مصطلحات الشاشة: {exc}")
@@ -162,9 +180,35 @@ class MediaStagesMixin:
     def _validate_input(self, video_path: Path,
                         allow_audio_only: bool = False) -> None:
         if not video_path.exists():
-            raise MediaValidationError(f"الملف غير موجود: {video_path}")
+            raise MediaValidationError(
+                f"الملف غير موجود: {video_path} — تأكد من المسار أو "
+                "اختر الملف من جديد.")
+        if video_path.is_dir():
+            raise MediaValidationError(
+                "المختار مجلد لا ملف فيديو — اختر ملفًا واحدًا، أو "
+                "استخدم معالجة المجلد للدفعات.")
         if video_path.stat().st_size == 0:
-            raise MediaValidationError("الملف فارغ (0 بايت).")
+            raise MediaValidationError(
+                "الملف فارغ (0 بايت) — لم يكتمل نسخه أو تصديره على "
+                "الأرجح؛ انسخه من جديد ثم حاول مجددًا.")
+
+        # امتداد غير معروف اختاره المستخدم صراحةً من «كل الملفات»:
+        # المحتوى هو الحكم (فيديو MP4 بامتداد .xyz يُفكّ ويُعالج)،
+        # لكن لا بصمت — الدفعات والمراقب يتجاهلان الامتداد نفسه
+        # ويُبلّغان عنه، فيعرف المستخدم لماذا اختلف السلوك.
+        from core.batch import MEDIA_SUFFIXES
+
+        suffix = video_path.suffix.lower()
+        if suffix not in MEDIA_SUFFIXES:
+            logger.warning(
+                f"امتداد غير معروف ({suffix or 'بلا امتداد'}): يُفحص "
+                "محتوى الملف ويُعالج إن كان فيديو صالحًا. الدفعات "
+                "ومجلد المراقبة لا يقبلانه — أعد تسميته إلى .mp4 إن "
+                "كان فيديو MP4 أو حوّله إلى MP4 (H.264).")
+        if len(video_path.stem.encode("utf-8")) > 180:
+            logger.warning(
+                "اسم الملف طويل جدًا وقد يتجاوز حدّ نظام التشغيل عند "
+                "حفظ المستند — قصّر الاسم قبل المعالجة إن أمكن.")
 
         # فحص فك الترميز فعليًا قبل بدء العمل (المواصفة §22: "Invalid video
         # → Fail before pipeline"). ``validate_readable`` كانت مكتوبة ولا
@@ -176,13 +220,30 @@ class MediaStagesMixin:
         except MediaValidationError:
             raise
         except Exception as exc:
-            logger.warning(f"تعذّر التحقق المسبق من فك الترميز: {exc}")
+            # كان يُبتلع تحذيرًا ويُكمل العمل ليفشل لاحقًا برسالة
+            # ffprobe إنجليزية بلا حلّ. الفشل هنا مبكرًا وبالعربية.
+            logger.warning(f"فشل التحقق المسبق من فك الترميز: {exc}")
+            if isinstance(exc, FileNotFoundError):
+                raise MediaValidationError(
+                    "تعذّر العثور على ffmpeg اللازم لفحص الملف — أعد "
+                    "تثبيت البرنامج أو شغّل أداة الفحص (doctor) ثم "
+                    "حاول مجددًا.") from exc
+            if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower():
+                raise MediaValidationError(
+                    "انتهت مهلة فحص الملف قبل فكّ أول إطار — الملف "
+                    "قد يكون تالفًا أو على قرص شبكة بطيء. انسخه إلى "
+                    "قرص محلي أو حوّله إلى MP4 (H.264) ثم حاول "
+                    "مجددًا.") from exc
+            raise MediaValidationError(
+                "تعذّر التحقق من قابلية فك ترميز الملف — حوّله إلى "
+                "MP4 (H.264) ثم حاول مجددًا.") from exc
 
         free = shutil.disk_usage(_nearest_existing(self.output_base_dir)).free
         if free < _MIN_FREE_BYTES:
             raise InsufficientDiskSpaceError(
                 f"المساحة الحرة غير كافية: {free / 1024**3:.1f}GB "
-                f"(المطلوب {_MIN_FREE_BYTES / 1024**3:.0f}GB على الأقل).")
+                f"(المطلوب {_MIN_FREE_BYTES / 1024**3:.0f}GB على الأقل) — "
+                "حرّر مساحة على قرص الإخراج أو اختر مجلد إخراج على قرص آخر.")
 
     def _stage_scenes(self, job, video_path, metadata, cancel_token, emit,
                       rotation_plan, clip: Optional[ClipRange] = None
@@ -224,11 +285,42 @@ class MediaStagesMixin:
                 and job.has_artifact("keyframes", keyframes_fp)):
             raw = job.load_artifact("keyframes")
             keyframes = [KeyframeMetadata(**k) for k in raw["keyframes"]]
-            if all((images_dir / k.filename).exists() for k in keyframes):
+            # البايتات لا الأعلام: لقطة بُدّلت بالأصل بعد الفحص بنفس
+            # الاسم كانت تعود redacted=True. بصمة غير مطابقة/مكرّرة/
+            # رابط رمزي = إعادة استخراج، لا استئناف.
+            from document.privacy import safe_image_path
+
+            names = [Path(k.filename).name for k in keyframes]
+            bytes_ok = len(names) == len(set(names))
+            if bytes_ok:
+                for kf in keyframes:
+                    path = safe_image_path(images_dir, kf.filename)
+                    if path is None:
+                        bytes_ok = False
+                        break
+                    if kf.checksum:
+                        digest = hashlib.sha256(
+                            path.read_bytes()).hexdigest()
+                        if not digest.startswith(kf.checksum.lower()):
+                            bytes_ok = False
+                            break
+                    elif kf.privacy_scanned or kf.redacted:
+                        # ادّعاء فحص بلا بصمة لا يُصدَّق عند الاستئناف.
+                        kf.privacy_scanned = False
+                        kf.redacted = False
+            if not bytes_ok:
+                logger.warning(
+                    "لقطات محفوظة لا تطابق بصماتها — إعادة الاستخراج "
+                    "بدل استئناف بايتات لم تُفحص.")
+                job.invalidate_from(Stage.KEYFRAMES)
+            elif all((images_dir / k.filename).exists() for k in keyframes):
                 # مهمّة مستأنفة من قبل 1.19.1 (أو بلا Tesseract حينها): لقطاتها
                 # لم تُفحص. تُفحص الآن بدل أن يُعاد استعمالها كما هي.
+                anonymize = getattr(self.config.document,
+                                    "anonymize_names", False)
                 unscanned = [k for k in keyframes
-                             if not (k.privacy_scanned or k.redacted)]
+                             if not k.privacy_scanned
+                             or (anonymize and not k.redacted)]
                 if unscanned and self._privacy_scan_required():
                     self._run_ocr(unscanned, images_dir, cancel_token, emit)
                     if any(k.privacy_scanned for k in unscanned):
@@ -352,6 +444,11 @@ class MediaStagesMixin:
                     kf.ocr_text = scrub_text(text, names)
                     blur_ok = False
                 boxes, counts, tokens = find_sensitive_boxes(words)
+                from video.sensitive import find_qr_boxes
+                qr_boxes = find_qr_boxes(path)
+                if qr_boxes:
+                    boxes = boxes + qr_boxes
+                    counts["qr"] = len(qr_boxes)
                 if boxes:
                     try:
                         blur_boxes(path, boxes)
@@ -407,6 +504,15 @@ class MediaStagesMixin:
                         "وحُذف من نصّ الشاشة.")
         if other:
             logger.info(f"الطمس: {other} منطقة (أرقام هوية بصفوفها، روابط، مسارات).")
+        for kf in keyframes:
+            if kf.privacy_scanned:
+                try:
+                    kf.checksum = hashlib.sha256(
+                        (images_dir / kf.filename).read_bytes()
+                    ).hexdigest()[:16]
+                except OSError:
+                    kf.privacy_scanned = False
+                    kf.redacted = False
         logins = [k for k in keyframes if "login" in k.sensitive]
         if logins:
             logger.info("شاشات دخول: " + "، ".join(

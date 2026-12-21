@@ -126,6 +126,11 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # تحديث تلقائي عند الفتح (قرار محمد): فحص GitHub في الخلفية بعد
         # ظهور النافذة، بلا زر يدوي وبلا تعطيل الفتح عند فشل الشبكة.
         QTimer.singleShot(1500, self._auto_update_check)
+        # وبرنامج يبقى مفتوحًا أيامًا لا يفوته إصدار جديد: إعادة فحص
+        # كل 6 ساعات ما دام يعمل.
+        self._update_timer = QTimer(self)
+        self._update_timer.timeout.connect(self._auto_update_check)
+        self._update_timer.start(6 * 60 * 60 * 1000)
 
     # ------------------------------------------------------------------
     #: 1.22.5 — الاسم الذي ينطقه قارئ الشاشة لكل حقل بلا نصّ عليه. تسميةٌ
@@ -1610,14 +1615,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._update_thread.start()
 
     def _on_auto_update_found(self, result) -> None:
+        # إشعار غير حاجب: نافذة حوارية هنا كانت توقف التثبيت حتى يضغط
+        # المستخدم «موافق»، فمن ترك البرنامج مفتوحًا وغاب لا يُحدَّث.
         self.update_status.setText(f"تحديث {result.latest}: جارٍ التنزيل…")
         self.append_log(
-            f"وُجد إصدار أحدث ({result.latest}) — يُنزَّل ويُثبَّت تلقائيًا.")
-        QMessageBox.information(
-            self, "تحديث تلقائي",
-            f"صدر الإصدار {result.latest} وأنت على {result.current}.\n\n"
-            "جارٍ تنزيل المثبِّت الآن، وسيُثبَّت تلقائيًا عند اكتماله. "
-            "إعداداتك والنماذج المنزَّلة تبقى كما هي.")
+            f"صدر الإصدار {result.latest} وأنت على {result.current} — "
+            "يُنزَّل ويُثبَّت تلقائيًا، وإعداداتك والنماذج تبقى كما هي.")
 
     def _on_auto_update_progress(self, percent: int) -> None:
         self.update_status.setText(f"تنزيل التحديث… {percent}%")
@@ -1626,9 +1629,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         from utils.updater import launch_installer, record_attempt
 
         self.update_status.setText(f"تثبيت التحديث {result.latest}…")
-        QMessageBox.information(
-            self, "تحديث تلقائي",
-            f"اكتمل تنزيل الإصدار {result.latest}. سيُثبَّت الآن: "
+        self.append_log(
+            f"اكتمل تنزيل الإصدار {result.latest} — يُثبَّت الآن: "
             "سيُغلق البرنامج ثم يعيد فتح نفسه بالإصدار الجديد.")
         record_attempt(
             self.config_path.parent / "update_state.json", result.latest)
@@ -1641,8 +1643,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.append_log(f"بدأ تثبيت التحديث {result.latest} تلقائيًا.")
 
     def _on_auto_update_failed(self, error: str) -> None:
-        # صامت في الواجهة: فشل الشبكة لا يعطّل الفتح ولا يزعج المستخدم.
-        self.update_status.setText("")
+        # لا يعطّل الفتح، لكنه لا يختفي بصمت أيضًا: الحالة ظاهرة في
+        # الشريط حتى يعرف المستخدم أن نسخته قديمة ولماذا لم تُحدَّث.
+        self.update_status.setText("تعذّر التحديث التلقائي — سيُعاد لاحقًا")
         self.append_log(f"التحديث التلقائي لم يكتمل: {error}")
 
     def _reset_auto_update(self) -> None:

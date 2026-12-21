@@ -123,6 +123,23 @@ def test_an_incomplete_snapshot_is_named_as_such_not_as_missing(tmp_path):
     assert str(snapshot) in text                      # أين، لا «في مكان ما»
 
 
+def test_an_incomplete_snapshot_is_completed_with_permission(tmp_path, monkeypatch):
+    """بإذن التنزيل تُكمَل اللقطة الناقصة عند المعالجة، لا عند الإقلاع."""
+    snapshot = _hf_cache(tmp_path, links=False,
+                         missing=("config.json", "tokenizer.json"))
+    manager = ModelManager(tmp_path)
+    monkeypatch.setattr(manager, "free_space_gb", lambda: 100.0)
+
+    def fake_download(name):
+        for missing in ("config.json", "tokenizer.json"):
+            (snapshot / missing).write_bytes(b"x" * 8)
+
+    monkeypatch.setattr(manager, "_download", fake_download)
+    manager.ensure_available("large-v3-turbo", allow_download=True)
+    assert manager.is_available("large-v3-turbo") is True
+    assert manager.local_path("large-v3-turbo") == snapshot
+
+
 def test_a_complete_snapshot_stays_available(tmp_path):
     _hf_cache(tmp_path, links=False)
     manager = ModelManager(tmp_path)
@@ -131,16 +148,52 @@ def test_a_complete_snapshot_stays_available(tmp_path):
 
 
 def test_the_doctor_reports_an_incomplete_model(tmp_path, monkeypatch):
-    """‏``diagnose`` يُنادى عند الإقلاع وفي ``--selftest``: يُمسك العطل هناك."""
+    """نموذج ناقص عند الإقلاع: تحذير يُسمّي الناقص، لا منعٌ من البدء.
+
+    رُصد عند المالك (21 ديسمبر 2026): كل تثبيت جديد يفتح تلقائيًا على
+    «1 problem blocking startup» للقطة مخبأ ناقصة، فلا يصل إلى
+    البرنامج — مع أن إكمال النموذج يحدث داخله بإذن عند أول معالجة.
+    منع الإقلاع يمنع الوصول إلى الإصلاح نفسه.
+    """
     import audio.model_manager as mm
     from utils.deps import check_transcription_model
 
     _hf_cache(tmp_path, links=False, missing=("config.json",))
     monkeypatch.setattr(mm, "default_cache_root", lambda: tmp_path)
     result = check_transcription_model()
-    assert result.ok is False
+    assert result.ok is True                            # لا يمنع البدء
     assert "config.json" in result.detail and str(tmp_path) in result.detail
     assert result.fix                                   # يقول ماذا يفعل
+
+
+def test_an_incomplete_model_does_not_block_startup(tmp_path, monkeypatch):
+    """تشخيص كامل بلقطة ناقصة وحدها = بيئة جاهزة للإقلاع.
+
+    بقية الفحوصات تُستبدل بنتائج سليمة حتى يكون النموذج الناقص هو
+    المتغيّر الوحيد — كما في لقطة المالك: كل شيء [OK] إلا النموذج.
+    """
+    import audio.model_manager as mm
+    from utils import deps
+
+    # لقطة المالك حرفيًا: الملفّات الثلاثة روابط رمزية مكسورة، فالناقص
+    # model.bin وconfig.json وtokenizer.json معًا.
+    snapshot = _hf_cache(tmp_path, links=True)
+    for blob in (tmp_path / REPO / "blobs").iterdir():
+        blob.unlink()
+    assert not (snapshot / "model.bin").is_file()
+    monkeypatch.setattr(mm, "default_cache_root", lambda: tmp_path)
+    healthy = lambda name: (lambda *a, **k: deps.CheckResult(name, True, ""))
+    for attr in ("check_python_version", "check_environment_isolation",
+                 "check_docx_package", "check_vad_asset",
+                 "check_license_verifier", "check_ocr_binary",
+                 "check_disk_space", "check_write_access"):
+        monkeypatch.setattr(deps, attr, healthy(attr))
+    for attr in ("check_imports", "check_binaries", "check_export_extras"):
+        monkeypatch.setattr(deps, attr, lambda *a, **k: [])
+    diagnosis = deps.diagnose()
+    assert diagnosis.ok is True
+    assert diagnosis.failures == []
+    assert "blocking startup" not in deps.format_report(diagnosis)
 
 
 def test_the_doctor_is_quiet_about_a_model_not_downloaded_yet(tmp_path, monkeypatch):

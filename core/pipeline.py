@@ -28,7 +28,7 @@ from core.exceptions import (
     PipelineCancelledError,
 )
 from core.job_state import JobManager, Stage, atomic_write_text
-from core.pipeline_media import MediaStagesMixin
+from core.pipeline_media import MediaStagesMixin, safe_output_stem
 from core.pipeline_outputs import OutputsMixin
 from core.pipeline_speakers import SpeakersMixin
 from document.planner import TimelinePlanner
@@ -53,8 +53,8 @@ ProgressFn = Callable[[float, str], None]
 #: تُرفع عند تغيير ما تُنتجه المرحلة بالإعداد نفسه، فلا يُعاد استعمال
 #: مخرجٍ قديم عند الاستئناف. 1.14.1: قصّ منصّة الاجتماع وتمويه الأسماء
 #: المقصوصة (اللقطات)، والتعافي من ردود النموذج المقطوعة (الخطة).
-KEYFRAMES_ALGORITHM = "1.14.1"
-MATCHING_ALGORITHM = "1.14.1"
+KEYFRAMES_ALGORITHM = "2.0.0"   # تدقيق اليوم 2: تمويه عربي/QR/أسرار
+MATCHING_ALGORITHM = "2.0.0"    # تدقيق اليوم 2: ترتيب خطوات/لقطات
 
 # أقل مساحة حرة مطلوبة قبل بدء المهمة — تعيش مع ``_validate_input``
 from core.pipeline_media import _MIN_FREE_BYTES  # noqa: E402,F401
@@ -194,7 +194,13 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             Stage.KEYFRAMES: {
                 "frames": self.config.frames.model_dump(mode="json"),
                 # الإخفاء يغيّر الصور نفسها: تبديله يُبطل اللقطات المخزّنة.
+                # تدقيق اليوم 2: البصمة كانت تشمل مغادرة الصور فقط،
+                # فتفعيل الإخفاء بعد تشغيل بلا إخفاء أعاد الأصل.
                 "redact": self._images_may_leave(),
+                "anonymize_names": getattr(
+                    self.config.document, "anonymize_names", False),
+                "withhold_sensitive": getattr(
+                    self.config.document, "withhold_sensitive_screens", False),
                 # مراجعة خوارزمية القصّ والتمويه: لقطاتٌ خُزّنت قبل قصّ لوحة
                 # المشاركين وتمويه الأسماء المقصوصة لا يُعاد استعمالها.
                 "algorithm": KEYFRAMES_ALGORITHM},
@@ -268,7 +274,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         ``_legacy_job_dir_matches``.
         """
         safe = "".join(c for c in video_path.stem if c not in '<>:"/\\|?*').strip()
-        name = safe or "job"
+        # اسم طويل صالح في مجلده قد يكسر حدود مسار ويندوز داخل الإخراج.
+        name = (safe[:80].strip() or "job")
         label = clip.label() if clip else ""
         suffix = f" [{label}]" if label else ""
 
@@ -294,7 +301,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         job_dir = Path(job_dir)
         plan_path = job_dir / "plan.json"
         metadata_path = job_dir / "metadata.json"
-        if not plan_path.exists() or not metadata_path.exists():
+        if plan_path.is_symlink() or metadata_path.is_symlink() \
+                or not plan_path.exists() or not metadata_path.exists():
             raise ArtifactMissingError(
                 f"لا توجد خطة محفوظة في {job_dir.name}. "
                 "شغّل المعالجة كاملةً مرة واحدة أولًا.")
@@ -302,7 +310,26 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         plan = DocumentPlan(**json.loads(plan_path.read_text(encoding="utf-8")))
         metadata = VideoMetadata(
             **json.loads(metadata_path.read_text(encoding="utf-8")))
-        target = output_path or (job_dir / f"{Path(metadata.filename).stem}.docx")
+        # بوابة الخصوصية المركزية: غياب keyframes.json أو تلفه أو تكراره
+        # أو بصمة غير مطابقة يحجب اللقطات (كان fail-open)، ونصّ الخطة
+        # يُنقّى ولو حُجبت اللقطة. تدقيق اليوم 2.
+        from document.privacy import (gate_plan_figures, sanitized_output_stem,
+                                      scrub_metadata, scrub_plan,
+                                      scrub_transcript)
+
+        anonymize = getattr(self.config.document, "anonymize_names", False)
+        withhold = getattr(self.config.document,
+                           "withhold_sensitive_screens", False)
+        plan = scrub_plan(plan, anonymize=anonymize)
+        plan, dropped = gate_plan_figures(
+            plan, job_dir, job_dir / "keyframes",
+            anonymize=anonymize, withhold=withhold, manifest_required=True)
+        if dropped:
+            logger.warning(
+                f"إعادة البناء: حُجبت {dropped} لقطة غير مفحوصة/حساسة "
+                "ببوابة الخصوصية.")
+        metadata = scrub_metadata(metadata, anonymize=anonymize)
+        target = output_path or (job_dir / f"{safe_output_stem(sanitized_output_stem(Path(metadata.filename).stem, anonymize=anonymize))}.docx")
 
         # القالب يُبنى من الإعداد الحالي — وهذا بيت القصيد. المجانية:
         # PDF موسوم فقط ولا DOCX في مجلد المخرجات.
@@ -322,6 +349,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 formats = self._allowed_formats(
                     self.config.document.subtitle_formats)
                 if self.config.document.export_subtitles and formats:
+                    transcript = scrub_transcript(
+                        transcript, anonymize=anonymize)
                     write_subtitles(transcript, target, formats)
             except Exception as exc:
                 logger.warning(f"تعذّرت إعادة كتابة الترجمات: {exc}")
@@ -343,18 +372,53 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         if len(job_dirs) < 2:
             raise ValueError("الدمج يحتاج مهمّتين على الأقل.")
 
+        anonymize = getattr(self.config.document, "anonymize_names", False)
+        withhold = getattr(self.config.document,
+                           "withhold_sensitive_screens", False)
         parts = [load_part(job_dir, prefix=f"p{index:02d}",
-                           title=humanize_title(job_dir.name))
+                           title=humanize_title(job_dir.name),
+                           anonymize=anonymize, withhold=withhold)
                  for index, job_dir in enumerate(job_dirs, start=1)]
 
         merge_dir = output_path.parent / f"{output_path.stem}_merged"
         images_dir = merge_dir / "keyframes"
-        collect_images(parts, images_dir)
+        # مجلد دمج مولّد: صور دمج سابق لا تبقى لتُستعمل/تُوزَّع خطأً.
+        if images_dir.is_dir() and not images_dir.is_symlink():
+            for stale in images_dir.iterdir():
+                if stale.is_file() or stale.is_symlink():
+                    stale.unlink(missing_ok=True)
+        collect_images(parts, images_dir, anonymize=anonymize,
+                       withhold=withhold)
 
-        plan = merge_plans(parts, title or humanize_title(output_path.stem))
+        from document.privacy import atomic_write_text, scrub_plan, scrub_value
+
+        plan = merge_plans(
+            parts, scrub_value(title or humanize_title(output_path.stem),
+                               detect_names=anonymize))
+        plan = scrub_plan(plan, anonymize=anonymize)
         merge_dir.mkdir(parents=True, exist_ok=True)
-        (merge_dir / "plan.json").write_text(
-            plan.model_dump_json(indent=2), encoding="utf-8")
+        atomic_write_text(merge_dir / "plan.json",
+                          plan.model_dump_json(indent=2))
+        # بيان الدمج: لقطات المجلد الموحّد مجرّدة ومفحوصة في مهامها؛
+        # يُكتب بيان ببصماتها حتى تمرّ إعادة بناء/تصدير لاحقة بالبوابة.
+        import hashlib as _hashlib
+
+        derived_entries = []
+        for image in sorted(images_dir.glob("*")) if images_dir.exists() else []:
+            if image.is_file() and not image.is_symlink():
+                derived_entries.append({
+                    "image_id": len(derived_entries) + 1,
+                    "timestamp": 0, "filename": image.name, "scene_id": 1,
+                    "change_score": 0, "width": 0, "height": 0,
+                    "selection_reason": "merge", "ocr_text": "",
+                    "checksum": _hashlib.sha256(
+                        image.read_bytes()).hexdigest()[:16],
+                    "redacted": True, "sensitive": [],
+                    "privacy_scanned": True, "redaction_failed": False,
+                    "ocr_inconclusive": False})
+        atomic_write_text(merge_dir / "keyframes.json", json.dumps(
+            {"schema_version": "1.3", "keyframes": derived_entries},
+            ensure_ascii=False, indent=2))
 
         # ميتاداتا تمثيلية: المدة مجموع الأجزاء، ولا أبعاد لمصدر مركّب
         metadata = VideoMetadata(
@@ -389,6 +453,10 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         اختيار ملف صوتي بالخطأ في منتقي الفيديو خطأً واضحًا.
         """
         cancel_token = cancel_token or CancellationToken()
+        from ai.providers import clear_sensitive_names, set_cancel_token
+
+        clear_sensitive_names()
+        set_cancel_token(cancel_token)
         clip = clip or ClipRange()
         # ملاحظات هذه المهمّة وحدها (يقرؤها العامل بعد الانتهاء).
         self.last_notes = []
@@ -472,9 +540,13 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             return result
         except PipelineCancelledError:
             job.cancel()
+            if not self.config.application.keep_temp_on_success:
+                self._cleanup_temp(job.job_dir)
             logger.info("أُلغيت المهمة بطلب المستخدم.")
             raise
         except Exception as exc:
+            if not self.config.application.keep_temp_on_success:
+                self._cleanup_temp(job.job_dir)
             job.fail(f"{type(exc).__name__}: {exc}")
             logger.exception("فشل الـ pipeline")
             raise
@@ -584,7 +656,10 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         job_dir = job.job_dir
         temp_dir = job_dir / "temp"
         images_dir = job_dir / "keyframes"
-        output_docx = job_dir / f"{video_path.stem}.docx"
+        from document.privacy import sanitized_output_stem
+
+        output_docx = job_dir / (
+            f"{safe_output_stem(sanitized_output_stem(video_path.stem, anonymize=getattr(self.config.document, 'anonymize_names', False)))}.docx")
 
         # ---------- 1. التحقق ----------
         job.begin_stage(Stage.VALIDATION)
@@ -648,9 +723,17 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         if transcript_only:
             self.last_notes = list(self._speaker_notes)
             emit(Stage.DOCUMENT, 0.5, "كتابة ملفات التفريغ…")
+            from document.privacy import (sanitized_output_stem, scrub_transcript,
+                                          scrub_value)
+
+            _anon = getattr(self.config.document, "anonymize_names", False)
             outputs = self._write_transcript_files(
-                transcript, job_dir / video_path.stem,
-                humanize_title(video_path.stem))
+                scrub_transcript(transcript, anonymize=_anon),
+                job_dir / safe_output_stem(sanitized_output_stem(
+                    video_path.stem, anonymize=_anon)),
+                scrub_value(humanize_title(video_path.stem),
+                            detect_names=_anon),
+                cancel_token=cancel_token)
             if not outputs:
                 raise DocumentGenerationError(
                     "لا يوجد نص لتصديره — تحقّق من وجود كلام في المصدر.")
@@ -733,7 +816,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             # المستند يرى «طالب: …» عند بداية كل دور، فيعرف المخطّط والصياغة
             # أن السطر سؤالٌ لا شرح. الترجمات تقرأ حقل ``speaker`` نفسه.
             plan = self._build_plan(with_speaker_prefixes(transcript), keyframes, video_path,
-                                    metadata, emit, images_dir=images_dir)
+                                    metadata, emit, images_dir=images_dir,
+                                    cancel_token=cancel_token)
             from document.quality import assert_quality_gate, evaluate
             clip_start = clip.start_seconds or 0.0
             clip_end = clip.end_seconds or metadata.duration_seconds
@@ -751,7 +835,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                      + list(getattr(self, "_speaker_notes", []) or []))
             #: يقرؤها العامل بعد الانتهاء فتصل المستخدم — كانت تمرّ شريط حالةٍ
             #: عابرًا ثم يُستبدل بـ«اكتملت»، فيخرج مستندٌ خام بلا أيّ تفسير.
-            self.last_notes = list(notes)
+            self.last_notes = list(notes) + list(quality.warnings)
             plan.quality_score = quality.overall
             plan.quality_warnings = list(quality.warnings) + notes
             job.save_artifact("plan", "plan.json", plan.model_dump_json(indent=2),
@@ -782,9 +866,27 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         # الحزمة التعليمية قبل المستند: هي المسار الوحيد هنا الذي قد
         # يستغرق دقائق أو يكلّف مالًا، وتقديمها يجعل الإلغاء أثناءها
         # لا يُضيّع مستندًا مكتوبًا بالفعل.
-        study_pack = self._build_study_pack(
-            plan, transcript, keyframes, job, emit)
+        cancel_token.raise_if_cancelled()
+        # حدّ التصدير الواحد: خطة/تفريغ/ميتاداتا منقّاة قبل الحزمة
+        # والمستند والترجمات والصيغ — نموذج أعاد الاسم أو خطة محلية
+        # خام لا تخرج كما هي ولو حُجبت اللقطة.
+        from document.privacy import (gate_plan_figures, scrub_metadata,
+                                      scrub_plan, scrub_transcript)
 
+        _anonymize = getattr(self.config.document, "anonymize_names", False)
+        _withhold = getattr(self.config.document,
+                            "withhold_sensitive_screens", False)
+        plan = scrub_plan(plan, anonymize=_anonymize)
+        plan, _dropped = gate_plan_figures(
+            plan, job_dir, images_dir, anonymize=_anonymize,
+            withhold=_withhold, manifest_required=bool(keyframes))
+        transcript = scrub_transcript(transcript, anonymize=_anonymize)
+        metadata = scrub_metadata(metadata, anonymize=_anonymize)
+        study_pack = self._build_study_pack(
+            plan, transcript, keyframes, job, emit,
+            cancel_token=cancel_token)
+
+        cancel_token.raise_if_cancelled()
         emit(Stage.DOCUMENT, 0.5, "كتابة المستند…")
         output_docx = self._generate_document(
             plan, metadata, images_dir, output_docx)
@@ -798,14 +900,17 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         if output_docx.suffix.lower() == ".docx":
             # مخرج إضافي لا شرط نجاح: فشله لا يُفشل المهمة
             emit(Stage.DOCUMENT, 0.85, "كتابة ملفات الترجمة…")
-            self._write_subtitles(transcript, output_docx, job)
+            self._write_subtitles(transcript, output_docx, job,
+                                  cancel_token=cancel_token)
 
-            self._write_translations(transcript, output_docx, job)
+            self._write_translations(transcript, output_docx, job,
+                                     cancel_token=cancel_token)
 
             emit(Stage.DOCUMENT, 0.93, "تصيير الصيغ الإضافية…")
             self._write_exports(plan, metadata, images_dir, output_docx, job,
                                 docx_path=output_docx, transcript=transcript,
-                                source_media=video_path, study_pack=study_pack)
+                                source_media=video_path, study_pack=study_pack,
+                                cancel_token=cancel_token)
         else:
             # PDF فقط (المجانية): لا ترجمات ولا صيغ إضافية بجوارها.
             emit(Stage.DOCUMENT, 0.93, "كُتب PDF بعلامة مائية…")

@@ -362,7 +362,7 @@ def test_document_has_navigable_headings():
         assert len(headings) >= 2, "لا عناوين — الفهرس لن يعمل"
 
 
-def test_toc_field_is_present():
+def test_toc_pageref_fields_are_present():
     import zipfile
     from config.schemas import (AudioSegment, TranscriptionResult, VideoMetadata)
     from document.planner import TimelinePlanner
@@ -392,7 +392,8 @@ def test_toc_field_is_present():
             # حقول الترقيم تعيش في جزء التذييل لا في المتن
             footers = b"".join(archive.read(n) for n in archive.namelist()
                                if "footer" in n and n.endswith(".xml"))
-    assert b"TOC" in body, "حقل الفهرس مفقود"
+    assert b"PAGEREF _MaeenToc" in body, "حقول أرقام صفحات الفهرس مفقودة"
+    assert b"_MaeenToc1" in body, "علامات عناوين الفهرس مفقودة"
     assert b"NUMPAGES" in footers, "حقل عدد الصفحات مفقود من التذييل"
     assert b"PAGE" in footers
 

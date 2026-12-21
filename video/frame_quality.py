@@ -52,7 +52,16 @@ class FrameQuality:
 
 def measure(frame_bgr: np.ndarray) -> FrameQuality:
     gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
-    edges = cv2.Canny(gray, 60, 160)
+    # شاشة داكنة غنية (محرّر/وضع ليلي): تدرّجات نصّها أضعف من عتبة
+    # Canny المعتادة، فتُقاس كثافتها نصف كثافة شاشة فاتحة مماثلة
+    # (مقيس على عيّنة اليوم 2: 1.01% مقابل 2.22%) ثم تُسقطها عتبة
+    # الشواذ النسبية في المنتقي فيغيب قسم داكن كامل بصمت. بعتبتين
+    # أخفض للإطارات الداكنة فقط ترجع الكثافة 2.6% — بمستوى الفاتح —
+    # والإطار الداكن الفارغ يبقى صفرًا (لا تدرّج أصلًا).
+    if float(np.mean(gray)) < 80.0:
+        edges = cv2.Canny(gray, 20, 60)
+    else:
+        edges = cv2.Canny(gray, 60, 160)
     histogram = cv2.calcHist([gray], [0], None, [256], [0, 256]).ravel()
     total = float(histogram.sum()) or 1.0
     probabilities = histogram / total
@@ -75,7 +84,11 @@ def difference(a_bgr: np.ndarray, b_bgr: np.ndarray) -> float:
                      cv2.COLOR_BGR2GRAY)
     b = cv2.cvtColor(cv2.resize(b_bgr, size, interpolation=cv2.INTER_AREA),
                      cv2.COLOR_BGR2GRAY)
-    return float(np.mean(cv2.absdiff(a, b))) / 255.0
+    diff = cv2.absdiff(a, b).astype(float) / 255.0
+    # قائمة صغيرة في ركن تذوب في المتوسط العام: أقصى بلاطة يمسكها.
+    tiles = [diff[y:y + 36, x:x + 64].mean()
+             for y in range(0, 144, 36) for x in range(0, 256, 64)]
+    return float(max(diff.mean(), 0.25 * max(tiles)))
 
 
 def dhash(frame_bgr: np.ndarray, size: int = 16) -> np.ndarray:

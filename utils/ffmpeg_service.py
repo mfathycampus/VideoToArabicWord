@@ -201,5 +201,9 @@ class FFmpegService:
         result = self._run(args, timeout=120)
         if result.returncode != 0:
             kind = "الفيديو" if expect_video else "الملف الصوتي"
+            logger.warning(
+                f"فشل فك ترميز {media_path.name}: "
+                f"{result.stderr.strip()[:300]}")
             raise MediaValidationError(
-                f"تعذر فك ترميز {kind}: {result.stderr.strip()[:300]}")
+                f"تعذّر فك ترميز {kind} — الصيغة غير مدعومة أو الملف "
+                "تالف. حوّله إلى MP4 (H.264) ثم أعد المحاولة.")

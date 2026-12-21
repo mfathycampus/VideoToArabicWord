@@ -70,7 +70,8 @@ def test_ocr_with_zero_words_is_inconclusive(tmp_path, monkeypatch, anonymize):
     from PIL import Image
 
     monkeypatch.setattr(ocr, "is_available", lambda: True)
-    monkeypatch.setattr(ocr, "_ocr_tsv", lambda path, timeout: ("", 1.0))
+    monkeypatch.setattr(ocr, "_ocr_tsv",
+                        lambda path, timeout, **_kw: ("", 1.0))
     frames = [_frame(1)]
     Image.new("RGB", (40, 40), (0, 0, 0)).save(tmp_path / frames[0].filename)
     host = _media_host(anonymize_names=anonymize)
@@ -88,6 +89,9 @@ def test_ocr_with_words_is_not_inconclusive(tmp_path, monkeypatch):
     monkeypatch.setattr(ocr, "extract_text_and_words",
                         lambda path, timeout_seconds=20.0: ocr.OcrResult(("Lesson", words)))
     frames = [_frame(1)]
+    from PIL import Image
+
+    Image.new("RGB", (40, 40), (0, 0, 0)).save(tmp_path / frames[0].filename)
     host = _media_host(anonymize_names=False)
     host._run_ocr(frames, tmp_path, _Token(), lambda *a: None)
     assert frames[0].scan_status == "scanned"

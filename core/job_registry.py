@@ -162,9 +162,11 @@ def read_guide(guide_dir: Path) -> Optional[JobSummary]:
         state = json.loads(state_path.read_text(encoding="utf-8"))
     except Exception:
         state = {}
+    if not isinstance(state, dict):
+        state = {}
     title = str(state.get("title") or guide_dir.name)
     journeys = len(state.get("journeys") or [])
-    document = _first_existing(guide_dir, (".docx",))
+    document = _first_existing(guide_dir, (".docx", ".pdf"))
     stamps = [p.stat().st_mtime for p in (state_path, document) if p is not None]
     return JobSummary(
         job_dir=guide_dir,
