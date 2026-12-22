@@ -152,27 +152,29 @@ def _resolved():
     return resolve(current_tier(), extra)
 
 
+def _lease_usable() -> bool:
+    if not licensing_enabled():
+        return True
+    verdict = check()
+    return verdict.status in (Status.ACTIVE, Status.NEEDS_RECHECK)
+
+
 def export_allowed(fmt: str) -> bool:
     from licensing.entitlements import can_export
 
-    return can_export(_resolved(), fmt)
+    return _lease_usable() and can_export(_resolved(), fmt)
 
 
 def feature_allowed(feature: str) -> bool:
     from licensing.entitlements import feature_allowed as _allowed
 
-    return _allowed(_resolved(), feature)
+    return _lease_usable() and _allowed(_resolved(), feature)
 
 
 def screen_guide_status() -> tuple[bool, bool]:
     """(مسموح الآن، هل هذه تجربة) — التعليمية فقط؛ المجانية مقفلة تمامًا."""
-    if licensing_enabled():
-        verdict = check()
-        if verdict.status not in (Status.ACTIVE, Status.NEEDS_RECHECK) \
-                and current_lease() is not None:
-            # عقد منتهٍ/محظور لا يفتح «سجّلني»؛ وبلا عقد أصلًا يبقى
-            # سلوك نسخة التطوير/القديمة كما كان.
-            return False, False
+    if not _lease_usable():
+        return False, False
     ent = _resolved()
     return bool(ent["screen_guide"]), False
 

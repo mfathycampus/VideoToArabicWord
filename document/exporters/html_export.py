@@ -56,6 +56,9 @@ _CSS = """
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+:focus-visible{outline:3px solid var(--brand); outline-offset:2px}
+body{overflow-wrap:break-word}
 body{
   margin:0; background:var(--bg); color:var(--ink); direction:rtl;
   font-family:"Segoe UI","Tahoma","Noto Naskh Arabic","Arial",sans-serif;
@@ -144,8 +147,13 @@ mark{background:var(--mark); color:inherit; border-radius:3px; padding:0 2px}
   aside{position:static; max-height:none; padding-top:8px}
 }
 @media print{
+  :root{--bg:#fff; --card:#fff; --ink:#000; --muted:#333; --line:#ccc;
+    --brand:#0B4F47; --brand-soft:#eee; --mark:#ffe9a8; --masthead:#fff}
   aside,#player,#searchWrap,.ts{display:none !important}
-  body{background:#fff; font-size:12pt}
+  header.masthead{background:#fff; color:#000}
+  .step .n{background:#fff; color:#000; border:1px solid #000}
+  .hidden{display:block !important}
+  body{background:#fff; color:#000; font-size:12pt}
   .wrap{display:block; max-width:none; padding:0}
   .card,figure{border-color:#ccc; break-inside:avoid}
   section.chapter{break-before:page}
@@ -191,11 +199,11 @@ _JS = """
   // النصّ الأصلي محفوظ مرّة واحدة: الإبراز يعيد كتابة innerHTML، وبلا
   // نسخة أصلية يصير البحث الثاني إبرازًا فوق إبراز حتى تتلف العُقدة.
   var marks=[].slice.call(document.querySelectorAll('[data-searchable]'));
-  marks.forEach(function(n){ n.setAttribute('data-orig', n.textContent); });
+  marks.forEach(function(n){ n.setAttribute('data-orig', n.textContent); n._origHtml=n.innerHTML; });
 
   function esc(s){ return s.replace(/[.*+?^${}()|[\\]\\\\]/g,'\\\\$&'); }
   function clear(){
-    marks.forEach(function(n){ n.textContent = n.getAttribute('data-orig'); });
+    marks.forEach(function(n){ n.innerHTML = n._origHtml; });
     chapters.forEach(function(c){ c.classList.remove('hidden'); });
     for(var k in links) links[k].classList.remove('hidden');
     note.textContent='';
@@ -213,7 +221,7 @@ _JS = """
       [].forEach.call(ch.querySelectorAll('[data-searchable]'),function(n){
         var orig=n.getAttribute('data-orig');
         if(orig.toLowerCase().indexOf(q.toLowerCase())===-1){
-          n.textContent=orig; return;
+          n.innerHTML=n._origHtml; return;
         }
         found++;
         var out='', last=0, m;
@@ -230,6 +238,24 @@ _JS = """
       ch.classList.toggle('hidden',found===0);
       var a=links[ch.id]; if(a) a.classList.toggle('hidden',found===0);
     });
+    var introHits=0;
+    marks.forEach(function(n){
+      if(n.closest('section.chapter')) return;
+      var orig=n.getAttribute('data-orig');
+      if(orig.toLowerCase().indexOf(q.toLowerCase())===-1){ n.innerHTML=n._origHtml; return; }
+      introHits++;
+      var out='', last=0, m; re.lastIndex=0;
+      while((m=re.exec(orig))!==null){
+        out+=escapeHtml(orig.slice(last,m.index))+'<mark>'+escapeHtml(m[0])+'</mark>';
+        last=m.index+m[0].length; if(m.index===re.lastIndex) re.lastIndex++;
+      }
+      n.innerHTML=out+escapeHtml(orig.slice(last));
+    });
+    hits+=introHits;
+    if(introHits && hits===introHits){
+      chapters.forEach(function(c){ c.classList.remove('hidden'); });
+      for(var k2 in links) links[k2].classList.remove('hidden');
+    }
     note.textContent = hits ? ('مطابقات في '+hits+' فقرة') : 'لا نتائج.';
   }
   function escapeHtml(s){
@@ -273,6 +299,7 @@ def _data_uri(path: Path, compact: bool = False) -> Optional[str]:
     try:
         if compact:
             data = _compact_bytes(path)
+            mime = "image/png" if data.startswith(b"\x89PNG") else "image/jpeg"
         else:
             # إعادة ترميز دائمًا: البايتات الخام تحمل EXIF حرفيًّا.
             from document.privacy import stripped_image_bytes
@@ -304,6 +331,9 @@ def _total_image_bytes(plan: DocumentPlan, images_dir: Path) -> int:
 def _stamp_button(timestamp: Optional[float]) -> str:
     """زرّ توقيت. خارج الطباعة يقفز بالمشغّل؛ داخلها يختفي كليًّا."""
     if timestamp is None:
+        return ""
+    import math
+    if not math.isfinite(float(timestamp)) or float(timestamp) < 0:
         return ""
     return (f'<button class="ts" data-t="{float(timestamp):.3f}" '
             f'title="اقفز إلى هذه اللحظة في الفيديو">'
@@ -370,10 +400,22 @@ def _render_figure(block: DocumentBlock, images_dir: Path,
 
     path = safe_image_path(images_dir, block.image_filename)
     if path is None:
-        # صورة مفقودة لا تُنتج ``<img>`` مكسورًا: الشكل يُسقَط بصمت
-        # ويبقى نصّ المستند كاملًا — وهذا هو اتجاه ADR-010 نفسه.
-        logger.warning(f"صورة مفقودة، تُخطّت في HTML: {block.image_filename}")
-        return ""
+        # رابط رمزي محجوب أمنيًا: الشكل كله يسقط. المفقودة فعلًا وحدها
+        # تبقي تسميتها ونص شاشتها حتى لا يضيع محتوى المستند.
+        candidate = Path(images_dir) / Path(str(block.image_filename)).name
+        if candidate.is_symlink() or Path(images_dir).is_symlink():
+            return ""
+        logger.warning(f"صورة مفقودة في HTML: {block.image_filename}")
+        caption = scrub_value(block.caption or "").strip()
+        ocr = scrub_value(block.ocr_text or "").strip()
+        if not caption and not ocr:
+            return ""
+        return ('<figure><figcaption><span data-searchable>'
+                f'{_esc(caption)}</span> {_stamp_button(block.timestamp)}'
+                '</figcaption>'
+                + (f'<details class="ocr"><summary>نصّ الشاشة</summary>'
+                   f'<pre data-searchable>{_esc(ocr)}</pre></details>' if ocr else '')
+                + '</figure>')
 
     if callable(embed):
         # مُصيِّر آخر (مشغّل SCORM) يقرّر مسار الصورة في حزمته
@@ -385,7 +427,7 @@ def _render_figure(block: DocumentBlock, images_dir: Path,
             from urllib.parse import quote
 
             # basename مرمّز فقط: «../images/original.jpg» كان عبورًا حرفيًّا.
-            src = f"{link_prefix}/{quote(path.name)}"
+            src = f"{quote(link_prefix)}/{quote(path.name)}"
     if src is None:
         return ""
 
@@ -393,7 +435,7 @@ def _render_figure(block: DocumentBlock, images_dir: Path,
     # النصّ البديل ليس التسمية: التسمية قد تكون فارغة، والبديل لا يكون
     # فارغًا أبدًا (WCAG 1.1.1) — انظر ``document/alt_text``.
     alt = describe(block, block.image_id)
-    parts = [f'<figure><img loading="lazy" src="{src}" alt="{_esc(alt)}">']
+    parts = [f'<figure><img loading="lazy" src="{_esc(src)}" alt="{_esc(alt)}">']
     if caption or block.timestamp is not None:
         parts.append('<figcaption><span data-searchable>'
                      f'{_esc(caption)}</span> {_stamp_button(block.timestamp)}'
@@ -501,7 +543,8 @@ def render_html(ctx: ExportContext) -> str:
                                    for p in points) + "</ul>")
         intro.append("</div>")
 
-    title = _esc(plan.title or ctx.base_path.stem)
+    from document.privacy import scrub_value as _scrub
+    title = _esc(plan.title or _scrub(ctx.base_path.stem) or "دليل معين")
     subtitle = (plan.subtitle or "").strip()
 
     return (

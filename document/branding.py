@@ -111,8 +111,11 @@ def logo_data_uri(config, dark: bool = False) -> str:
     path = resolve_logo(config, dark=dark)
     if path is None:
         return ""
-    try:
-        data = base64.b64encode(path.read_bytes()).decode("ascii")
-    except OSError:
+    if path.is_symlink():
         return ""
-    return f"data:image/png;base64,{data}"
+    from document.privacy import stripped_image_bytes
+    raw = stripped_image_bytes(path)
+    if not raw:
+        return ""
+    mime = "image/png" if raw.startswith(b"\x89PNG") else "image/jpeg"
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"

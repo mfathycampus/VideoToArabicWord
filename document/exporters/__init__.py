@@ -131,8 +131,10 @@ def unavailable_reason(name: str) -> str:
     عمدًا (مسارات وسجلّ ويندوز) لأنه يُستدعى عند بناء النافذة.
     """
     _load_builtins()
-    return _exporter_unavailable(
-        _REGISTRY.get((name or "").strip().lower().lstrip(".")))
+    key = (name or "").strip().lower().lstrip(".")
+    if key not in _REGISTRY:
+        return f"صيغة إخراج غير معروفة: {key or 'فارغة'}"
+    return _exporter_unavailable(_REGISTRY.get(key))
 
 
 def _exporter_unavailable(exporter: Optional[Exporter]) -> str:
@@ -212,6 +214,10 @@ def write_exports(ctx: ExportContext,
         exporter = _REGISTRY.get(name)
         if exporter is None:
             logger.warning(f"صيغة إخراج غير معروفة، تُخطّت: {name}")
+            if failures is not None:
+                failures.append(name)
+            if failure_reasons is not None:
+                failure_reasons[name] = "صيغة إخراج غير معروفة"
             continue
         from licensing.app_gate import export_allowed, upgrade_message
 
@@ -227,11 +233,16 @@ def write_exports(ctx: ExportContext,
             if unavailable is not None:
                 unavailable[name] = reason
             continue
+        path = None
         try:
             path = exporter(ctx)
             check_cancel(ctx.cancel_token)
         except Exception as exc:
             if type(exc).__name__ == "PipelineCancelledError":
+                if path is not None:
+                    from document.trial_mark import requires_mark
+                    if requires_mark(Path(path)):
+                        Path(path).unlink(missing_ok=True)
                 raise
             # مخرج إضافي لا شرط نجاح — انظر عقد الفشل في مقدّمة الوحدة.
             logger.warning(f"تعذّر إخراج «{name}»: {exc}")
@@ -253,7 +264,6 @@ def write_exports(ctx: ExportContext,
                 if failures is not None:
                     failures.append(name)
                 continue
-            mark_file(Path(path))          # باقة موسومة فقط؛ لا شيء لغيرها
             written.append(Path(path))
     if written:
         logger.info("مخرجات إضافية: " + "، ".join(p.name for p in written))

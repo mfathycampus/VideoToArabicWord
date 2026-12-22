@@ -318,7 +318,7 @@ def test_pptx_derives_bullets_from_prose_when_none_are_written():
     from document.exporters.pptx_export import section_bullets
 
     bullets = section_bullets(_plan().sections[0])
-    assert bullets and all(len(b) <= 120 for b in bullets)
+    assert bullets and all(len(b) <= 85 for b in bullets)
 
 
 def test_pptx_builds_a_deck_with_a_slide_per_section_and_figure(ctx):
@@ -328,8 +328,8 @@ def test_pptx_builds_a_deck_with_a_slide_per_section_and_figure(ctx):
     path = export(ctx)
     assert path is not None and path.suffix == ".pptx"
     deck = pptx.Presentation(str(path))
-    # غلاف + فهرس + ملخّص + ثلاثة أقسام + شكل واحد + ختام
-    assert len(deck.slides.__iter__.__self__._sldIdLst) == 8
+    # غلاف (بصورته) + ملخّص + ثلاثة أقسام + ختام؛ لا فهرس لثلاثة أقسام
+    assert len(deck.slides.__iter__.__self__._sldIdLst) == 6
 
 
 def test_pptx_is_skipped_when_the_library_is_absent(ctx, monkeypatch):
@@ -430,7 +430,7 @@ def test_review_map_does_not_truncate_long_steps():
     long_step = "اكتب نص الوصف في حقل «الوصف» " * 12
     section = DocumentSection(title="ق", blocks=[
         DocumentBlock(kind="step", text=long_step)])
-    assert section_bullets(section)[0].endswith("…")
+    assert len(section_bullets(section)[0]) <= 85
     assert not section_bullets(section, max_chars=600)[0].endswith("…")
 
 

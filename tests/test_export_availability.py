@@ -56,8 +56,9 @@ def test_pptx_without_python_pptx_gives_the_install_command(no_pptx):
 
 
 def test_formats_without_external_dependency_are_always_available():
-    for name in ("html", "chapters", "study", "flashcards", "scorm", "مجهولة"):
+    for name in ("html", "chapters", "study", "flashcards", "scorm"):
         assert unavailable_reason(name) == ""
+    assert unavailable_reason("مجهولة")
 
 
 def test_a_broken_check_does_not_block_the_export(monkeypatch):

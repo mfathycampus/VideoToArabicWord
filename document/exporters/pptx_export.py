@@ -49,12 +49,13 @@ def _install_hint() -> str:
 INSTALL_HINT = _install_hint()
 
 #: شريحة تتجاوز هذا العدد من النقاط تصير صفحةً تُقرأ لا شريحةً تُعرض.
-MAX_BULLETS = 6
-MAX_BULLET_CHARS = 120
+MAX_BULLETS = 5
+MAX_BULLET_CHARS = 85
+MAX_FIGURES_PER_SECTION = 2
 #: العنوان الطويل يلتفّ على ثلاثة أسطر فيأكل الشريحة
 MAX_TITLE_CHARS = 70
 #: أقصى عدد أقسام في شريحة فهرس واحدة (٣ أعمدة × ٨).
-AGENDA_PER_SLIDE = 24
+AGENDA_PER_SLIDE = 16
 AGENDA_ROWS = 8
 
 SLIDE_W, SLIDE_H = 13.333, 7.5
@@ -70,28 +71,199 @@ def _fit(text: str, limit: int) -> str:
     return D.fit(text, limit)
 
 
+_FILLER = re.compile(r"^(طيب|تمام|يعني|بص|شوف|زي ما قلنا|كما قلنا)[،,\s]+")
+_CLAUSE = re.compile(r"[،؛:]\s+")
+_FILLER_ANY = re.compile(
+    r"(?:^|\s)(?:يعني|طبعًا|طبعا|ببساطة|في الحقيقة|زي ما قلنا|كما ذكرنا|"
+    r"كما قلنا)(?=[\s،,.]|$)")
+_PREFIX_DROP = re.compile(
+    r"^(?:قم\s+ب|يجب\s+عليك\s+أن|عليك\s+أن|من\s+المهم\s+أن|"
+    r"لا\s+بد\s+من|المطلوب\s+هو\s+أن)\s*")
+_TRAILING = {"ثم", "و", "قبل", "بعد", "إلى", "في", "من", "على", "أن", "أو",
+             "لكن", "حتى", "عند", "لدى", "بين"}
+_STOP = _TRAILING | {"هو", "هي", "هذا", "هذه", "ذلك", "التي", "الذي", "ما",
+                     "لا", "لم", "لن", "قد", "يتم", "كون", "ذو", "ذات", "رقم"}
+_DIGITS = re.compile(r"[0-9٠-٩]+")
+_PUNCT = re.compile(r"[^\w\s]", re.UNICODE)
+_SEQ_SPLIT = re.compile(r"\s+(?:ثم|وبعدها|بعد ذلك|بعدها|قبل أن|ومن ثم)\s+")
+
+
+def _clean(text: str) -> str:
+    """تنظيف حشو منطوق دون تغيير المعنى أو اختلاق كلمات جديدة."""
+    text = " ".join((text or "").split())
+    text = _FILLER.sub("", text)
+    text = _FILLER_ANY.sub(" ", text)
+    text = _PREFIX_DROP.sub("", text)
+    # قوس تفسيري طويل يصلح لملاحظات المتحدث لا لشريحة
+    if len(text) > MAX_BULLET_CHARS:
+        text = re.sub(r"\([^)]{15,}\)", "", text)
+    return " ".join(text.split()).strip(" ،,؛")
+
+
+def _trim_tail(text: str) -> str:
+    words = text.strip(" ،,؛:").split()
+    while words and words[-1].strip("،,.") in _TRAILING:
+        words.pop()
+    return " ".join(words)
+
+
+def _shorten(text: str, limit: int = MAX_BULLET_CHARS) -> str:
+    """نقطة عرض قصيرة: أكمل عبارة فعلية، لا فقرة مقتطعة بعلامة حذف."""
+    text = _clean(text)
+    if len(text) <= limit:
+        return _trim_tail(text)
+    clauses = [c.strip() for c in _CLAUSE.split(text) if c.strip()]
+    usable = [c for c in clauses if 20 <= len(c) <= limit]
+    if usable:
+        # العبارة التي تبدأ بفعل/أمر أو تحمل أسماء محددة أولى من مقدمة عامة
+        def score(clause: str) -> tuple:
+            words = clause.split()
+            specific = sum(1 for w in words if w not in _STOP and len(w) > 2)
+            return (specific, min(len(clause), 60))
+        return _trim_tail(max(usable, key=score))
+    words, out = text.split(), ""
+    for word in words:
+        if len(out) + len(word) + 1 > limit:
+            break
+        out = f"{out} {word}".strip()
+    return _trim_tail(out) or _fit(text, limit)
+
+
+def _tokens(text: str) -> set:
+    text = _DIGITS.sub(" ", _PUNCT.sub(" ", (text or "").lower()))
+    return {w for w in text.split() if w not in _STOP and len(w) > 1}
+
+
+def _similar(a: str, b: str) -> float:
+    ta, tb = _tokens(a), _tokens(b)
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / len(ta | tb)
+
+
+def _dedupe(items: List[str], threshold: float = 0.75) -> List[str]:
+    """حذف شبه المكرر (يختلف برقم أو كلمة) مع إبقاء أول صياغة."""
+    kept: List[str] = []
+    for item in items:
+        if item and not any(_similar(item, k) >= threshold for k in kept):
+            kept.append(item)
+    return kept
+
+
+def _action_head(text: str, limit: int = 38) -> str:
+    """رأس الفعل من خطوة: ما يُفعل، دون ذيل الانتظار والشرح."""
+    head = _SEQ_SPLIT.split(_clean(text))[0]
+    head = _CLAUSE.split(head)[0].strip()
+    if len(head) > limit:
+        head = _shorten(head, limit)
+    return _trim_tail(head)
+
+
+def _collapse_heads(texts: List[str]) -> List[str]:
+    """رؤوس أفعال بلا تكرار؛ المتطابق إلا في الرقم يُجمع بأرقامه."""
+    out: List[str] = []
+    seen: dict = {}
+    for text in texts:
+        head = _action_head(text)
+        if not head:
+            continue
+        key = _DIGITS.sub("#", head)
+        nums = _DIGITS.findall(head)
+        if key in seen:
+            idx, collected = seen[key]
+            collected.extend(n for n in nums if n not in collected)
+            base = _DIGITS.sub("", head).strip()
+            base = " ".join(base.split())
+            if collected:
+                out[idx] = f"{base} ({'، '.join(collected)})"
+            continue
+        seen[key] = (len(out), list(nums))
+        out.append(head)
+    return out
+
+
+def _phase_bullet(texts: List[str], start: int, limit: int) -> str:
+    """مرحلة واحدة: تسلسل أفعالها بسهم، لا أول خطوة وحدها."""
+    label = (f"الخطوات {start}–{start + len(texts) - 1}: "
+             if len(texts) > 1 else f"{start}. ")
+    heads = _collapse_heads(texts)
+    if not heads:
+        return _shorten(label + (texts[0] if texts else ""), limit)
+    if len(heads) == 1 and len(texts) > 1 and "(" not in heads[0]:
+        body = f"{heads[0]} (يتكرر {len(texts)} مرات)"
+    else:
+        body = " ← ".join(heads)
+    if len(label + body) <= limit:
+        return label + body
+    # أبقِ أول فعل وآخره: بداية المرحلة ونتيجتها أهم من وسطها
+    if len(heads) > 2:
+        body = f"{heads[0]} ← {heads[-1]}"
+    return _shorten(label + body, limit) if len(label + body) > limit \
+        else label + body
+
+
 def section_bullets(section: DocumentSection, max_chars: int = MAX_BULLET_CHARS,
-                    max_items: int = MAX_BULLETS) -> List[str]:
+                    max_items: int = MAX_BULLETS,
+                    condense: bool = True) -> List[str]:
     """نقاط الشريحة: ما كتبته إعادة الصياغة إن وُجد، وإلا يُشتقّ من النصّ.
 
     ترتيب الأفضلية مقصود. خطةُ الذكاء الاصطناعي تحمل ``bullets`` مكتوبة
     للعرض أصلًا، فهي أولى. وفي المسار الافتراضي (بلا نموذج لغوي) لا
     يوجد إلا كلامٌ منطوق متّصل، فتُؤخذ أوائل الجُمل — وهي في المحاضرة
     عادةً موضع طرح الفكرة قبل شرحها.
+
+    ``condense=False`` لصفحة قراءة (خريطة المراجعة) لا لشريحة: لا دمج
+    للمتشابه ولا رؤوس أفعال، فكل خطوة تبقى بنصها.
     """
     explicit: List[str] = []
     for block in section.blocks:
         if block.kind == "bullets":
             explicit.extend(b for b in block.bullets if (b or "").strip())
     if explicit:
-        return [_fit(b, max_chars) for b in explicit[:max_items]]
+        items = [_shorten(b, max_chars) for b in explicit]
+        return (_dedupe(items) if condense else items)[:max_items]
 
-    # خطوات الدليل الإجرائي نقاطٌ جاهزة للعرض بترتيبها.
-    steps = [f"{n}. {(b.text or '').strip()}" for n, b in enumerate(
-        (b for b in section.blocks if b.kind == "step" and (b.text or "").strip()),
-        start=1)]
-    if steps:
-        return [_fit(t, max_chars) for t in steps[:max_items]]
+    step_texts = [(b.text or "").strip() for b in section.blocks
+                  if b.kind == "step" and (b.text or "").strip()]
+    if step_texts:
+        if not condense:
+            return [_shorten(f"{n}. {t}", max_chars)
+                    for n, t in enumerate(step_texts, start=1)][:max_items]
+        if len(step_texts) <= max_items:
+            # خطوات متتالية شبه متطابقة (تختلف برقم) تصير نقطة واحدة بنطاقها
+            groups: List[List[str]] = []
+            for text in step_texts:
+                if groups and _similar(text, groups[-1][0]) >= 0.85:
+                    groups[-1].append(text)
+                else:
+                    groups.append([text])
+            out, start = [], 1
+            for group in groups:
+                if len(group) == 1:
+                    out.append(_shorten(f"{start}. {group[0]}", max_chars))
+                else:
+                    out.append(_phase_bullet(group, start, max_chars))
+                start += len(group)
+            return out
+        # خطوات كثيرة تُجمَّع مراحل بتسلسل أفعالها، لا تُقتطع أول خمس
+        phases: List[List] = []  # [أول خطوة, آخر خطوة, نص]
+        per = -(-len(step_texts) // max_items)
+        for start in range(0, len(step_texts), per):
+            chunk = step_texts[start:start + per]
+            text = _phase_bullet(chunk, start + 1, max_chars)
+            body = text.split(": ", 1)[-1]
+            if phases and _similar(body, phases[-1][2].split(": ", 1)[-1]) >= 0.9:
+                # مرحلة مكررة بنفس الأفعال: يُمدّ النطاق بدل حذف خطواتها
+                phases[-1][1] = start + len(chunk)
+                # أرقام آخر مرحلة وحدها مضللة بعد الدمج؛ النطاق يكفي
+                clean = re.sub(r"\s*رقم\s*[0-9٠-٩]+", "", body)
+                clean = _DIGITS.sub("", clean)
+                clean = " ".join(clean.split()).strip(" ←")
+                phases[-1][2] = (f"الخطوات {phases[-1][0]}–{phases[-1][1]}: "
+                                  + clean)
+            else:
+                phases.append([start + 1, start + len(chunk), text])
+        return [text for _, _, text in phases]
 
     sentences: List[str] = []
     for block in section.blocks:
@@ -102,17 +274,59 @@ def section_bullets(section: DocumentSection, max_chars: int = MAX_BULLET_CHARS,
             # الجملة الأقصر من ثلاثين حرفًا في كلامٍ منطوق شبه دائمًا
             # حشوٌ («طيب»، «تمام يا شباب») لا فكرة.
             if len(sentence) >= 30:
-                sentences.append(_fit(sentence, max_chars))
-            if len(sentences) >= max_items:
-                return sentences
-    return sentences
+                sentences.append(_shorten(sentence, max_chars))
+    return (_dedupe(sentences) if condense else sentences)[:max_items]
+
+
+def display_titles(sections) -> List[str]:
+    """عناوين شرائح مميزة: المكرر يُرقَّم جزأه، والعام يُستبدل بملخصه."""
+    raw = [(s.title or "").strip() for s in sections]
+    counts: dict = {}
+    for title in raw:
+        counts[title] = counts.get(title, 0) + 1
+    seen: dict = {}
+    titles = []
+    for section, title in zip(sections, raw):
+        if not title or title in ("قسم", "القسم", "مقدمة عامة"):
+            summary = _clean(section.summary or "")
+            title = _shorten(summary, 55) if summary else (title or "قسم")
+        if counts.get((section.title or "").strip(), 0) > 1:
+            key = (section.title or "").strip()
+            seen[key] = seen.get(key, 0) + 1
+            title = f"{title} — الجزء {seen[key]} من {counts[key]}"
+        titles.append(title)
+    return titles
+
+
+def slide_summary(section: DocumentSection, title: str,
+                  bullets: List[str]) -> str:
+    """ملخص الشريحة إن أضاف شيئًا؛ تكرار العنوان أو نقطة يُحذف."""
+    summary = _clean(section.summary or "")
+    if not summary or _similar(summary, title) >= 0.55:
+        return ""
+    if any(_similar(summary, b) >= 0.65 for b in bullets):
+        return ""
+    return summary
 
 
 def _speaker_notes(section: DocumentSection) -> str:
-    return "\n\n".join(
-        (block.text or "").strip()
-        for block in section.blocks
-        if block.kind in ("paragraph", "step", "note") and (block.text or "").strip())
+    parts = []
+    if (section.summary or "").strip():
+        parts.append("ملخص القسم: " + section.summary.strip())
+    step_no = 0
+    for block in section.blocks:
+        if block.kind == "step" and (block.text or "").strip():
+            step_no += 1
+            parts.append(f"{step_no}. {block.text.strip()}")
+        elif block.kind in ("paragraph", "note", "quote") and (block.text or "").strip():
+            parts.append(block.text.strip())
+        elif block.kind == "bullets":
+            parts.extend(b.strip() for b in block.bullets if (b or "").strip())
+        elif block.kind == "figure" and (block.caption or "").strip():
+            stamp = (f" ({seconds_to_display(block.timestamp)})"
+                     if block.timestamp is not None else "")
+            parts.append(f"صورة: {block.caption.strip()}{stamp}")
+    return "\n\n".join(parts)
 
 
 def agenda_pages(titles: List[str]) -> List[List[Tuple[int, str]]]:
@@ -320,8 +534,16 @@ class _Deck:
         return shape
 
     def notes(self, slide, text: str):
-        if text:
-            slide.notes_slide.notes_text_frame.text = text
+        if not text:
+            return
+        frame = slide.notes_slide.notes_text_frame
+        frame.text = text
+        for paragraph in frame.paragraphs:
+            p_pr = paragraph._p.get_or_add_pPr()
+            p_pr.set("rtl", "1")
+            p_pr.set("algn", "r")
+            for run in paragraph.runs:
+                self._style_run(run, 14, D.INK)
 
     # -- أنواع الشرائح ------------------------------------------------
     def cover(self, title: str, subtitle: str, facts: List[str],
@@ -380,7 +602,7 @@ class _Deck:
         self.title(slide, label, 1.6, 0.55, SLIDE_W - 1.6 - MARGIN - 0.35, 0.86,
                    32, D.NAVY)
         cols = 1 if len(page) <= AGENDA_ROWS else 2 if len(page) <= 2 * AGENDA_ROWS else 3
-        size = {1: 20, 2: 16, 3: 14}[cols]
+        size = {1: 20, 2: 18, 3: 18}[cols]
         gap = 0.3
         col_w = (SLIDE_W - 2 * MARGIN - gap * (cols - 1)) / cols
         top, row_h = 1.85, 0.57
@@ -405,7 +627,7 @@ class _Deck:
                    32, D.NAVY)
         y = 1.8
         if abstract:
-            text = _fit(abstract, 260)
+            text = _fit(abstract, 160)
             lines = _lines_needed(text, SLIDE_W - 2 * MARGIN - 0.8, 18)
             height = min(1.9, lines * 0.36 + 0.4)
             self.box(slide, MARGIN, y, SLIDE_W - 2 * MARGIN, height, fill=D.NAVY,
@@ -428,7 +650,7 @@ class _Deck:
                 self.box(slide, x + col_w - 0.08, cy + 0.14, 0.08, card_h - 0.28,
                          fill=D.ACCENT)
                 self.text(slide, x + 0.2, cy, col_w - 0.55, card_h,
-                          _fit(point, 110), 16, D.INK, anchor="m", spacing=1.1)
+                          _shorten(point, 85), 18, D.INK, anchor="m", spacing=1.1)
         self.footer(slide)
         self.notes(slide, abstract)
         return slide
@@ -444,7 +666,7 @@ class _Deck:
         y = 1.95
         if summary:
             self.text(slide, MARGIN, y, SLIDE_W - 2 * MARGIN - 0.35, 0.6,
-                      _fit(summary, 150), 16, D.MUTED, anchor="t", spacing=1.1)
+                      _shorten(summary, 100), 18, D.MUTED, anchor="t", spacing=1.1)
             y += 0.75
         self._bullet_cards(slide, bullets, y, SLIDE_H - 0.75)
         self.footer(slide)
@@ -459,7 +681,7 @@ class _Deck:
         numbered = all(num for num, _ in parsed)
         text_w = full_w - (1.35 if numbered else 0.9)
         gap = 0.14
-        for size in ((24, 22, 20, 18, 16) if len(bullets) <= 3 else (22, 20, 18, 16)):
+        for size in ((24, 22, 20, 18) if len(bullets) <= 3 else (22, 20, 18)):
             heights = [max(0.66, _lines_needed(t, text_w, size) * size * 1.4 / 72 + 0.32)
                        for _, t in parsed]
             if sum(heights) + gap * (len(heights) - 1) <= bottom - top:
@@ -546,7 +768,8 @@ def export(ctx: ExportContext) -> Optional[Path]:
         return None
 
     font = getattr(ctx.document_config, "font_family", None) or "Arial"
-    title = plan.title or ctx.base_path.stem
+    from document.privacy import scrub_value as _scrub_title
+    title = plan.title or _scrub_title(ctx.base_path.stem) or "عرض معين"
 
     presentation = Presentation()
     presentation.slide_width = Inches(SLIDE_W)   # ‏16:9
@@ -584,9 +807,25 @@ def export(ctx: ExportContext) -> Optional[Path]:
                         found.append((block, image))
             return found
 
-        per_section = [figures_of(s) for s in plan.sections]
+        per_section = []
+        for section in plan.sections:
+            seen_caps, chosen = set(), []
+            for block, image in figures_of(section):
+                key = " ".join((block.caption or "").split()).lower()
+                if key and key in seen_caps:
+                    continue
+                seen_caps.add(key)
+                chosen.append((block, image))
+                if len(chosen) >= MAX_FIGURES_PER_SECTION:
+                    break
+            per_section.append(chosen)
         total_figures = sum(len(f) for f in per_section)
         first_image = next((f[0][1] for f in per_section if f), None)
+        if first_image is not None:
+            for figures in per_section:
+                if figures and figures[0][1] is first_image:
+                    figures.pop(0)
+                    break
 
         facts = [f"المدة {seconds_to_display(ctx.metadata.duration_seconds)}",
                  D.ar_count(len(plan.sections), "section")]
@@ -603,34 +842,39 @@ def export(ctx: ExportContext) -> Optional[Path]:
             logo = None
         deck.cover(title, plan.subtitle, facts, first_image, logo=logo)
 
-        section_titles = [s.title or "قسم" for s in plan.sections]
-        if len(section_titles) >= 3:
+        section_titles = display_titles(plan.sections)
+        if len(section_titles) >= 5:
             pages = agenda_pages(section_titles)
             for part, page in enumerate(pages, start=1):
                 check_cancel(ctx.cancel_token)
                 deck.agenda(page, part, len(pages))
 
-        points = [p for p in (plan.key_points or [])
-                  if (p or "").strip()][:MAX_BULLETS]
+        points = _dedupe([_shorten(p) for p in (plan.key_points or [])
+                          if (p or "").strip()
+                          and _similar(p, plan.abstract or "") < 0.65]
+                         )[:MAX_BULLETS]
         if plan.abstract or points:
             deck.summary((plan.abstract or "").strip() if points else "",
-                         points or [_fit(plan.abstract, 220)])
+                         points or [_shorten(plan.abstract, 160)])
 
         total = len(plan.sections)
         for number, (section, figures) in enumerate(
                 zip(plan.sections, per_section), start=1):
             check_cancel(ctx.cancel_token)
+            bullets = section_bullets(section)
             deck.section(
-                number, total, section.title or "قسم",
-                section.summary or "", section_bullets(section),
-                _speaker_notes(section))
+                number, total, section_titles[number - 1],
+                slide_summary(section, section_titles[number - 1], bullets),
+                bullets, _speaker_notes(section))
             for index, (block, image_path) in enumerate(figures, start=1):
                 check_cancel(ctx.cancel_token)
                 try:
-                    deck.figure(image_path, section.title or "قسم",
+                    deck.figure(image_path, section_titles[number - 1],
                                 block.caption, block.timestamp, index,
                                 len(figures),
                                 alt=describe(block, block.image_id))
+                    deck.notes(deck.prs.slides[-1],
+                               (block.caption or "").strip())
                 except Exception as exc:
                     if type(exc).__name__ == "PipelineCancelledError":
                         raise
@@ -651,6 +895,12 @@ def export(ctx: ExportContext) -> Optional[Path]:
         props.comments = ""
         props.keywords = ""
         props.category = ""
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc)
+        props.created = now
+        props.modified = now
+        props.revision = 1
+        props.version = "1"
 
         path = ctx.sibling(".pptx")
         check_cancel(ctx.cancel_token)

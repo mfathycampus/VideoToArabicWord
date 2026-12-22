@@ -156,6 +156,14 @@ class DocumentGenerator:
         props.keywords = "معين, دليل إجرائي, توثيق"
         props.language = "ar"
         props.comments = "أُنشئ بمعين من تسجيل شاشة أو اجتماع."
+        props.last_modified_by = "معين"
+        props.category = ""
+        props.version = "1"
+        props.revision = 1
+        from datetime import datetime, timezone
+        _now = datetime.now(timezone.utc)
+        props.created = _now
+        props.modified = _now
 
         cover_kwargs = {}
         if plan.subtitle and _authored(plan):

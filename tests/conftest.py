@@ -58,3 +58,9 @@ def _isolated_usage_stats(tmp_path_factory, monkeypatch):
     """سجلّ الإحصاء في مجلد مؤقت: الاختبارات لا تكتب في إحصاءات المطوّر."""
     monkeypatch.setenv("VTAD_STATS_DIR", str(tmp_path_factory.mktemp("stats")))
     monkeypatch.setenv("VTAD_DISABLE_USAGE_REPORT", "1")
+
+
+@pytest.fixture(autouse=True)
+def _usable_lease(monkeypatch):
+    """الاختبارات بلا عقد تفعيل؛ بوابة الانتهاء تُختبر بتجاوز هذا صراحة."""
+    monkeypatch.setattr("licensing.app_gate._lease_usable", lambda: True)

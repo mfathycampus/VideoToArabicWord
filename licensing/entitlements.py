@@ -74,7 +74,10 @@ def resolve(tier: str, extra: dict | None = None) -> Entitlements:
     if isinstance(signed, dict):
         exports = signed.get("exports")
         if isinstance(exports, list):
-            base["exports"] = [str(e) for e in exports]
+            base["exports"] = [
+                "docx" if str(e).strip().lower().lstrip(".") in ("word", "docx")
+                else str(e).strip().lower().lstrip(".")
+                for e in exports if str(e).strip()]
         target = cast("dict[str, object]", cast(object, base))
         for key in _BOOL_KEYS:
             if isinstance(signed.get(key), bool):
