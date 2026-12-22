@@ -33,12 +33,27 @@ def main() -> int:
         print(f"المجلد غير موجود: {args.output_dir}", file=sys.stderr)
         return 2
 
-    report = build_report(args.output_dir, args.title)
+    from config.settings import AppConfig, default_config_path
+
+    config = AppConfig.load(default_config_path())
+    report = build_report(args.output_dir, args.title, config=config)
     # داخل مجلد الإخراج افتراضيًّا: الروابط إلى مخرجات المهامّ نسبيّة،
     # فالتقرير هناك يفتحها بنقرة. وحفظه في مكان آخر يكسر الروابط وحدها.
     target = args.out or (args.output_dir / "تقرير المقرّر.html")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(render_html(report, target.parent), encoding="utf-8")
+    if (target.parent / "job_state.json").exists():
+        print("الهدف داخل مجلد مهمة: الكتابة هناك قد تمحو ملف مهمة. "
+              "اختر مسارًا خارج مجلدات المهام.", file=sys.stderr)
+        return 2
+    try:
+        import os
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        tmp.write_text(render_html(report, target.parent), encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError as exc:
+        print(f"تعذّرت كتابة التقرير: {exc}", file=sys.stderr)
+        return 1
 
     print(f"{report.completed} من {report.total} محاضرة مكتملة.")
     for remedy, count in sorted(report.remedies.items(),

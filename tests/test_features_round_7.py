@@ -382,7 +382,11 @@ def test_batch_stops_on_cancellation(tmp_path, monkeypatch):
 
     results = batch.process_folder(sources, tmp_path, AppConfig(),
                                    cancel_token=token)
-    assert len(results) == 2, "الإلغاء يوقف الدفعة فورًا"
+    # الإلغاء يوقف المعالجة فورًا، والباقي يُبلَّغ «لم يُحاوَل»
+    # لا يختفي من الملخص فيُظنّ منجزًا.
+    assert len(results) == 4
+    assert [r.ok for r in results] == [True, False, False, False]
+    assert "لم يُحاوَل" in results[2].error
 
 
 # ---------------------------------------------------------------------

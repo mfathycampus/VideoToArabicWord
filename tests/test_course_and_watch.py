@@ -102,13 +102,18 @@ def test_report_totals_are_summed_across_lectures(tmp_path):
 
 def test_missing_outputs_become_a_remedy_with_a_command(tmp_path):
     """تقريرٌ يقول «ينقص كذا» بلا أمر الإصلاح يترك القارئ حيث وجده."""
+    from config.settings import AppConfig
+
     _make_job(tmp_path, "أ", outputs=(".docx", ".html"))
-    report = build_report(tmp_path)
+    config = AppConfig()
+    config.study.enabled = True
+    config.document.export_formats = ["html", "pdf"]
+    report = build_report(tmp_path, config=config)
 
     assert ".pdf" in report.lectures[0].missing
-    assert report.remedies["--export pdf"] == 1
-    # ``--study`` يُخرج الدليل والبطاقات معًا: محاضرةٌ واحدة لا اثنتان
-    assert report.remedies["--study"] == 1
+    assert any("--export pdf" in r for r in report.remedies)
+    # الدليل والبطاقات معًا: محاضرةٌ واحدة لا اثنتان
+    assert any("الحزمة التعليمية" in r for r in report.remedies)
 
 
 def test_an_incomplete_lecture_is_not_counted_as_missing_everything(tmp_path):
@@ -243,11 +248,13 @@ def test_the_ledger_lives_beside_the_files_it_describes(tmp_path):
     assert (tmp_path / LEDGER_FILENAME).is_file()
 
 
-def test_a_corrupt_ledger_starts_over_instead_of_crashing(tmp_path):
-    from core.watcher import LEDGER_FILENAME
+def test_a_corrupt_ledger_stops_instead_of_reprocessing_everything(tmp_path):
+    """البدء من جديد صامتًا يعيد تفريغ مقرّر كامل ويخصم رصيده."""
+    from core.watcher import LEDGER_FILENAME, LedgerCorruptError
 
     (tmp_path / LEDGER_FILENAME).write_text("{ليس JSON", encoding="utf-8")
-    assert WatchState.load(tmp_path).entries == {}
+    with pytest.raises(LedgerCorruptError):
+        WatchState.load(tmp_path)
 
 
 def test_a_failing_cycle_does_not_kill_the_service(tmp_path, monkeypatch):

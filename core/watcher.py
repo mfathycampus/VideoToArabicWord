@@ -22,6 +22,8 @@
 from __future__ import annotations
 
 import json
+import os
+import socket
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,11 +35,20 @@ from utils.cancellation import CancellationToken
 from utils.logger import logger
 
 LEDGER_FILENAME = ".vtad_processed.json"
+LOCK_FILENAME = ".vtad_watcher.lock"
+
+
+class LedgerCorruptError(RuntimeError):
+    """سجلّ وارد تالف: التوقف أرخص من إعادة معالجة مقرّر كامل صامتًا."""
+
+
+class WatcherAlreadyRunning(RuntimeError):
+    """مراقبان على مجلد واحد يعالجان الملفّ مرّتين ويفسدان السجلّ."""
 
 #: فحصان متتاليان بينهما هذه المهلة يجب أن يعطيا الحجم ووقت التعديل
-#: نفسيهما. ثلاث ثوانٍ تكفي لنسخٍ عبر شبكة محلّية؛ والنسخ الأبطأ يُلتقط
-#: في الدورة التالية لا يُقبل ناقصًا.
-STABLE_SECONDS = 3.0
+#: نفسيهما. حدٌّ معلن: نسخٌ شبكي يتوقّف أطول من المهلة قد يُلتقط
+#: ناقصًا؛ من يعرف شبكته بطيئة يرفعها بـ``--stable-seconds``.
+STABLE_SECONDS = 10.0
 #: كل كم ثانية يُفحص المجلد حين يكون فارغًا.
 POLL_SECONDS = 20.0
 
@@ -58,18 +69,40 @@ class WatchState:
         state = cls(path=path)
         if path.is_file():
             try:
-                state.entries = json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict) or not all(
+                        isinstance(v, dict) for v in data.values()):
+                    raise ValueError("بنية السجلّ ليست قاموس إدخالات")
+                state.entries = data
             except Exception as exc:
-                logger.warning(f"سجلّ الوارد تالف، يُبدأ من جديد: {exc}")
+                # البدء من جديد صامتًا يعيد تفريغ مقرّر كامل ويخصم
+                # رصيده من جديد. التوقف برسالة أرخص بكثير.
+                raise LedgerCorruptError(
+                    f"سجلّ الوارد تالف ({path}): {exc}. توقّفت المراقبة "
+                    "حتى لا يُعاد معالجة كل الملفات وخصم رصيدها. "
+                    "إن أردت البدء من جديد قصدًا، أعد تسمية ملف السجلّ "
+                    f"«{LEDGER_FILENAME}» أو احذفه ثم شغّل المراقب.") from exc
         return state
 
     def save(self) -> None:
+        # كتابة ذرّية: قتل البرنامج أثناء الحفظ لا يقطع السجلّ كله.
+        tmp = self.path.with_name(
+            f"{self.path.name}.{os.getpid()}.tmp")
         try:
-            self.path.write_text(
-                json.dumps(self.entries, ensure_ascii=False, indent=2),
-                encoding="utf-8")
+            with open(tmp, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(
+                    self.entries, ensure_ascii=False, indent=2))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, self.path)
         except Exception as exc:
-            logger.warning(f"تعذّر حفظ سجلّ الوارد: {exc}")
+            logger.error(
+                f"تعذّر حفظ سجلّ الوارد: {exc} — قد يُعاد معالجة "
+                "ملفات هذه الدورة في الدورة التالية.")
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def mark(self, key: str, **fields) -> None:
         self.entries[key] = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), **fields}
@@ -77,6 +110,54 @@ class WatchState:
 
     def seen(self, key: str) -> bool:
         return key in self.entries
+
+    def clear_failed(self) -> int:
+        """طريق إعادة محاولة الفاشل المعلن — بلا حذف ملف خفي يدويًا.
+
+        يمسح إدخالات الفشل (لا النجاح ولا غير المدعوم) فيُعاد
+        التقاطها في الدورة التالية بعد إصلاح سببها.
+        """
+        failed = [k for k, v in self.entries.items()
+                  if not v.get("ok") and not v.get("ignored")]
+        for key in failed:
+            del self.entries[key]
+        if failed:
+            self.save()
+        return len(failed)
+
+
+def _acquire_lock(inbox: Path) -> Path:
+    """قفل مراقب واحد لكل مجلد وارد (إنشاء حصري، بلا اعتماديات)."""
+    lock = Path(inbox) / LOCK_FILENAME
+    for _ in range(2):
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            owner = ""
+            try:
+                owner = lock.read_text(encoding="utf-8").strip()
+            except OSError:
+                pass
+            # قفل يتيم من عملية ميتة على هذا الجهاز نفسه يُستردّ.
+            parts = owner.split()
+            if (os.name == "posix" and len(parts) == 2
+                    and parts[1] == socket.gethostname()
+                    and parts[0].isdigit()):
+                try:
+                    os.kill(int(parts[0]), 0)
+                except ProcessLookupError:
+                    lock.unlink(missing_ok=True)
+                    continue
+                except OSError:
+                    pass
+            raise WatcherAlreadyRunning(
+                f"يوجد مراقب آخر على هذا المجلد ({owner or 'غير معروف'}). "
+                "أوقفه أولًا؛ وإن تأكدت أنه لا يعمل، احذف ملف القفل "
+                f"«{LOCK_FILENAME}» من مجلد الوارد ثم أعد التشغيل.") from None
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(f"{os.getpid()} {socket.gethostname()}")
+        return lock
+    raise WatcherAlreadyRunning("تعذّر أخذ قفل المراقب.")
 
 
 def fingerprint(path: Path) -> str:
@@ -109,7 +190,7 @@ def pending_files(inbox: Path, state: WatchState) -> List[Path]:
     if not inbox.is_dir():
         return []
     ready: List[Path] = []
-    for path in sorted(inbox.iterdir()):
+    for path in sorted(inbox.iterdir(), key=lambda p: p.name):
         if not path.is_file() or path.name.startswith("."):
             continue
         if path.suffix.lower() not in MEDIA_SUFFIXES:
@@ -128,7 +209,8 @@ def process_once(inbox: Path, output_dir: Path,
                  allow_model_download: bool = False,
                  cancel_token: Optional[CancellationToken] = None,
                  on_event: Optional[Callable[[str], None]] = None,
-                 state: Optional[WatchState] = None) -> List[Path]:
+                 state: Optional[WatchState] = None,
+                 stable_seconds: float = STABLE_SECONDS) -> List[Path]:
     """دورة واحدة: يلتقط المستقرّ ويعالجه ويعيد ما عولج فعلًا."""
     from core.batch import process_folder
 
@@ -158,13 +240,21 @@ def process_once(inbox: Path, output_dir: Path,
 
     ready: List[Path] = []
     for path in candidates:
-        if is_stable(path):
+        if is_stable(path, wait=stable_seconds):
             ready.append(path)
         else:
             _say(on_event, f"ما زال يُنسخ، يُؤجَّل: {path.name}")
     if not ready:
         return []
 
+    # بصمة قبل المعالجة: ملف استُبدل أثناء الانتظار/المعالجة لا
+    # تُسجَّل بصمته الجديدة منجزة بمخرج النسخة القديمة.
+    before = {}
+    for path in ready:
+        try:
+            before[path] = fingerprint(path)
+        except OSError:
+            pass
     _say(on_event, f"بدء معالجة {len(ready)} ملفًّا…")
     results = process_folder(
         ready, output_dir, config,
@@ -173,14 +263,31 @@ def process_once(inbox: Path, output_dir: Path,
 
     done: List[Path] = []
     for result in results:
+        if result.fatal:
+            # رصيد/قرص/إلغاء/لم يُحاوَل: لا تسميم في السجل،
+            # يُعاد في دورة لاحقة بعد إصلاح السبب.
+            _say(on_event, f"⏸ {result.source.name} — {result.error}")
+            continue
         try:
             key = fingerprint(result.source)
         except OSError:
             continue
+        if before.get(result.source) not in (None, key):
+            _say(on_event,
+                 f"تغيّر أثناء المعالجة، تُعاد نسخته الجديدة: "
+                 f"{result.source.name}")
+            continue
         # يُسجَّل الفاشل أيضًا، ومعه سببه. بلا ذلك يُعاد تفريغ ملفّ تالف
         # كل دورة إلى الأبد — وهو بالضبط ما يحرق ليلة المعالجة كلّها.
+        # السجلّ في مجلد مشترك: اسم المخرج وحده، لا مسار مطلق يكشف
+        # بنية جهاز المعالجة لزملاء المشاركة، والخطأ مقصوص ومجرّد
+        # من المسارات المطلقة.
+        error = (result.error or "")[:300]
+        for root in (str(output_dir), str(inbox)):
+            error = error.replace(root, "…")
         state.mark(key, ok=result.ok, name=result.source.name,
-                   output=str(result.output or ""), error=result.error or "")
+                   output=result.output.name if result.output else "",
+                   error=error)
         _say(on_event,
              ("✓ " if result.ok else "✗ ") + result.source.name
              + ("" if result.ok else f" — {result.error}"))
@@ -195,12 +302,40 @@ def watch(inbox: Path, output_dir: Path,
           poll_seconds: float = POLL_SECONDS,
           max_cycles: Optional[int] = None,
           cancel_token: Optional[CancellationToken] = None,
-          on_event: Optional[Callable[[str], None]] = None) -> int:
+          on_event: Optional[Callable[[str], None]] = None,
+          stable_seconds: float = STABLE_SECONDS,
+          retry_failed: bool = False) -> int:
     """حلقة المراقبة. ``max_cycles`` للاختبار ولتشغيلة ليلية محدودة."""
     inbox, output_dir = Path(inbox), Path(output_dir)
     inbox.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
+    if inbox.resolve() == output_dir.resolve():
+        raise ValueError(
+            "مجلد الوارد هو مجلد المخرجات نفسه: المخرجات ستُبلَّغ "
+            "كملفات غير مدعومة وتختلط بالوارد. اختر مجلدين مختلفين.")
+    lock = _acquire_lock(inbox)
+    try:
+        return _watch_locked(
+            inbox, output_dir, config,
+            allow_model_download=allow_model_download,
+            poll_seconds=poll_seconds, max_cycles=max_cycles,
+            cancel_token=cancel_token, on_event=on_event,
+            stable_seconds=stable_seconds, retry_failed=retry_failed)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _watch_locked(inbox: Path, output_dir: Path,
+                  config: Optional[AppConfig], *,
+                  allow_model_download: bool, poll_seconds: float,
+                  max_cycles: Optional[int],
+                  cancel_token: Optional[CancellationToken],
+                  on_event: Optional[Callable[[str], None]],
+                  stable_seconds: float, retry_failed: bool) -> int:
     state = WatchState.load(inbox)
+    if retry_failed:
+        cleared = state.clear_failed()
+        _say(on_event, f"أُعيد فتح {cleared} ملفًا فاشلًا للمحاولة من جديد.")
 
     _say(on_event, f"مراقبة {inbox} ← {output_dir}")
     processed = 0
@@ -214,7 +349,8 @@ def watch(inbox: Path, output_dir: Path,
             processed += len(process_once(
                 inbox, output_dir, config,
                 allow_model_download=allow_model_download,
-                cancel_token=cancel_token, on_event=on_event, state=state))
+                cancel_token=cancel_token, on_event=on_event, state=state,
+                stable_seconds=stable_seconds))
         except Exception as exc:
             # خدمةٌ تعمل ليلًا يجب ألا تموت على ملفّ واحد. تُسجَّل
             # وتُكمل، وإلا وجد المسؤول الطابور كلّه واقفًا في الصباح
@@ -249,4 +385,5 @@ def summarize(state: WatchState) -> Sequence[dict]:
 
 
 __all__ = ["WatchState", "fingerprint", "is_stable", "pending_files",
-           "process_once", "watch", "is_audio", "LEDGER_FILENAME"]
+           "process_once", "watch", "is_audio", "LEDGER_FILENAME",
+           "LOCK_FILENAME", "LedgerCorruptError", "WatcherAlreadyRunning"]

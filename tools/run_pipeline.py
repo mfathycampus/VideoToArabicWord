@@ -65,6 +65,11 @@ def main() -> int:
     parser.add_argument("--allow-download", action="store_true",
                         help="السماح بتنزيل النموذج إن لم يكن مثبّتًا")
     parser.add_argument(
+        "--allow-cloud-egress", action="store_true",
+        help="موافقة صريحة على إرسال النص/اللقطات إلى الوجهات "
+             "السحابية في الإعداد (صياغة/دراسة/ترجمة). بلا هذا العلم "
+             "يتوقف الأمر قبل أي إرسال ويسمّي الوجهات")
+    parser.add_argument(
         "--audit", action="store_true",
         help="اكتب سطر تدقيق لكل مهمّة (من ومتى وهل غادر النصّ الجهاز)")
     parser.add_argument(
@@ -140,6 +145,9 @@ def main() -> int:
             [] if chosen in ([], ["none"], ["لا"]) else chosen)
     config.whisper.device = args.device
     config.application.output_dir = args.output
+    from licensing.cli_gate import reapply_policy
+
+    reapply_policy(config)
     setup_logger(args.output / "logs")
 
     from config.settings import ClipRange
@@ -163,21 +171,47 @@ def main() -> int:
 
     # --- معالجة مجلد كامل ---
     if args.batch:
-        from core.batch import iter_media, process_folder
+        from core.batch import batch_estimate, iter_media, process_folder
+        from licensing.cli_gate import batch_gate_error, egress_consent_error
 
+        gate = batch_gate_error()
+        if gate:
+            print(gate, file=sys.stderr)
+            return 1
+        consent = egress_consent_error(config, args.allow_cloud_egress)
+        if consent:
+            print(consent, file=sys.stderr)
+            return 1
+        if not args.batch.is_dir():
+            print(f"المجلد غير موجود: {args.batch}", file=sys.stderr)
+            return 1
         sources = iter_media(args.batch)
         if not sources:
             print(f"لا توجد ملفات وسائط في {args.batch}", file=sys.stderr)
             return 1
-        print(f"سيُعالَج {len(sources)} ملفًا…")
-        results = process_folder(
-            sources, args.output, config,
-            allow_model_download=args.allow_download,
-            transcript_only=args.transcript_only,
-            clip=clip,
-            on_progress=lambda i, total, name, pct: print(
-                f"\r[{i}/{total}] {name[:40]:<40s} {pct:5.1f}%",
-                end="", flush=True))
+        count, size = batch_estimate(sources)
+        from core.batch import ignored_files
+
+        ignored = ignored_files(args.batch)
+        if ignored:
+            print(f"لن يُعالج {len(ignored)} ملفًا لامتداد غير مدعوم: "
+                  + "، ".join(p.name for p in ignored[:5]), file=sys.stderr)
+        print("المستوى الأول من المجلد فقط؛ المجلدات الفرعية لا تُعالج.")
+        print(f"سيُعالَج {count} ملفًا ({size / 1e9:.2f}GB) واحدًا تلو "
+              "الآخر. مدة المعالجة واستهلاك رصيد الذكاء الاصطناعي "
+              "لا يُقدَّران قبل التفريغ.")
+        try:
+            results = process_folder(
+                sources, args.output, config,
+                allow_model_download=args.allow_download,
+                transcript_only=args.transcript_only,
+                clip=clip,
+                on_progress=lambda i, total, name, pct: print(
+                    f"\r[{i}/{total}] {name[:40]:<40s} {pct:5.1f}%",
+                    end="", flush=True))
+        except KeyboardInterrupt:
+            print("\nأُلغيت الدفعة. ما اكتمل محفوظ في مجلد الإخراج.")
+            return 130
         print()
         failed = [r for r in results if not r.ok]
         for result in results:
@@ -185,6 +219,19 @@ def main() -> int:
             detail = result.output.name if result.ok else result.error
             print(f"  {mark} {result.source.name} — {detail}")
         print(f"\nنجح {len(results) - len(failed)} من {len(results)}")
+        try:
+            from core.course import build_report
+            from document.course_report import render_html
+
+            report = build_report(args.output, config=config)
+            target = args.output / "تقرير المقرّر.html"
+            tmp = target.with_name(f"{target.name}.tmp")
+            tmp.write_text(render_html(report, args.output),
+                           encoding="utf-8")
+            tmp.replace(target)
+            print(f"تقرير المقرّر: {target}")
+        except Exception as exc:
+            print(f"تعذّر تحديث تقرير المقرّر: {exc}", file=sys.stderr)
         return 1 if failed else 0
 
     # --- إعادة البناء: ثوانٍ بدل ساعات ---
@@ -198,6 +245,12 @@ def main() -> int:
         print(f"تم: {result}")
         return 0
 
+    from licensing.cli_gate import egress_consent_error
+
+    consent = egress_consent_error(config, args.allow_cloud_egress)
+    if consent:
+        print(consent, file=sys.stderr)
+        return 1
     pipeline = VideoToDocPipeline(args.output, config)
     last = [-1]
 

@@ -1,11 +1,10 @@
 {
   "_note": "عدد أخطاء mypy المسموح لكل ملف — لا يُرفع يدويًّا. python tools/typecheck.py --update بعد التنظيف.",
-  "total": 37,
+  "total": 36,
   "files": {
     "ai/rewriter.py": 1,
     "core/pipeline.py": 1,
     "core/stats.py": 1,
-    "document/course_report.py": 1,
     "document/exporters/scorm_export.py": 1,
     "document/quality.py": 4,
     "document/trial_mark.py": 2,
