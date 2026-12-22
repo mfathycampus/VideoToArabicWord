@@ -4,6 +4,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.schemas import QuizQuestion, StudyPack
 from document.exporters.scorm_export import _render_quiz, build_manifest
 from document.exporters.study_export import _csv_safe
+from licensing.entitlements import can_export, resolve, upgrade_message
 
 def test_mcq_answer_outside_options_dropped():
     pack = StudyPack(questions=[QuizQuestion(kind="mcq", question="س؟",
@@ -25,15 +26,20 @@ def test_csv_formula_neutralized():
     assert _csv_safe("=SUM(A1)") == "'=SUM(A1)"
     assert _csv_safe("نص عادي") == "نص عادي"
 
-from licensing.entitlements import resolve, can_export, upgrade_message
-
 def test_signed_wider_contract_capped_for_solo():
     ent = resolve("solo", {"entitlements": {
         "exports": ["scorm", "study", "flashcards", "pdf"],
         "scorm": True, "education": True}})
     assert not ent["education"] and not ent["scorm"]
     assert not can_export(ent, "scorm")
+    assert not can_export(ent, "study")
+    assert not can_export(ent, "flashcards")
     assert can_export(ent, "pdf")
+    managed = resolve("managed", {"entitlements": {
+        "exports": ["scorm", "study", "flashcards"],
+        "scorm": True, "education": True}})
+    assert not managed["education"] and not managed["scorm"]
+    assert managed["exports"] == []
 
 def test_study_upgrade_message_names_education_plan():
     assert "التعليمية" in upgrade_message("study")
