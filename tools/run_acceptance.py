@@ -102,6 +102,11 @@ def run_matrix() -> dict:
     from core.pipeline import VideoToDocPipeline
     from tests.test_corpus_matrix import StubModelManager, StubTranscriber
 
+    # المصفوفة تقيس جودة المستند لا الترخيص (بواباته في pytest): بلا عقد
+    # تفعيل على جهاز CI تحجب بوابة الباقة Word فيفشل كل ملف قبل المستند.
+    from licensing import app_gate
+    app_gate._lease_usable = lambda: True
+
     manifest = json.loads((CORPUS / "manifest.json").read_text(encoding="utf-8"))
     out_root = ROOT / "acceptance_out"
     if out_root.exists():
