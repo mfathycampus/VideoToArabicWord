@@ -225,7 +225,7 @@ def test_audit_writes_a_line_even_when_the_job_fails(tmp_path, monkeypatch):
             raise RuntimeError("سقطت المهمّة")
 
     line = json.loads((tmp_path / "central" / audit.AUDIT_FILENAME)
-                      .read_text(encoding="utf-8").strip())
+                      .read_text(encoding="utf-8").strip().splitlines()[-1])
     assert line["status"] == "failed"
     assert line["source_name"] == "درس.mp4"
     assert line["text_left_device"] is False
@@ -242,7 +242,7 @@ def test_audit_never_stores_the_transcript(tmp_path, monkeypatch):
         pass
 
     line = json.loads((tmp_path / "central" / audit.AUDIT_FILENAME)
-                      .read_text(encoding="utf-8").strip())
+                      .read_text(encoding="utf-8").strip().splitlines()[-1])
     assert set(line) == {
         "at", "app_version", "user", "host", "os", "source_name",
         "source_bytes", "duration_seconds", "job_dir", "outputs", "engine",
@@ -252,7 +252,9 @@ def test_audit_never_stores_the_transcript(tmp_path, monkeypatch):
         # 1.17.0 — معرّف البناء وأزمنة المراحل: أرقام وأسماء مراحل، لا محتوى.
         "build", "stage_seconds",
         # تدقيق اليوم 2 — خروج البيانات: فئات وعدّ وبصمة محتوى، لا نصّ.
-        "egress_categories", "egress_requests", "egress_content_sha256"}
+        "egress_categories", "egress_requests", "egress_content_sha256",
+        # اليوم السابع — سلسلة بصمات تكشف حذف/تعديل سطر.
+        "prev_hash", "line_hash"}
 
 
 def test_audit_failure_never_breaks_a_job(tmp_path, monkeypatch):
@@ -305,7 +307,7 @@ def test_unknown_egress_is_never_recorded_as_no_egress(tmp_path, monkeypatch):
     with audit.record_job(config, source, tmp_path / "job", enabled=False):
         pass
     line = json.loads((tmp_path / "central" / audit.AUDIT_FILENAME)
-                      .read_text(encoding="utf-8").strip())
+                      .read_text(encoding="utf-8").strip().splitlines()[-1])
     assert line["text_left_device"] is True and "egress_unknown" in line["error"]
 
 
@@ -407,7 +409,11 @@ def test_a_broken_policy_file_never_stops_the_program(tmp_path, monkeypatch):
     _write_policy(tmp_path, "allow_cloud_ai: [هذا ليس منطقيًّا\n", monkeypatch)
     config = AppConfig.load(None)
     assert set(config.policy_locked) == {
-        "allow_cloud_ai", "allow_cloud_images", "allow_screen_guide"}
+        "allow_cloud_ai", "allow_cloud_images", "allow_screen_guide",
+        # اليوم السابع — الملف التالف يقيد أيضًا التنزيلات والإحصاءات
+        # ويُلزم سجل التدقيق، لا يفتحها بصمت.
+        "allow_model_download", "allow_obs_download", "allow_usage_stats",
+        "require_audit_log"}
     assert config.rewrite.provider == "ollama"
 
 
