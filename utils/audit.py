@@ -378,6 +378,11 @@ def record_job(config, source: Path, job_dir: Optional[Path] = None,
         pass
 
     started = time.monotonic()
+    if enabled or permitted:
+        # سطر بدء قبل أي إرسال: قتل البرنامج أثناء المهمة لا يمحو
+        # الشهادة، والسطر الختامي يليه عند النهاية الطبيعية.
+        record.egress_status = "pending"
+        write(record, Path(record.job_dir) if record.job_dir else None)
     try:
         yield record
         if record.status == "started":

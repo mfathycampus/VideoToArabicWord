@@ -185,11 +185,27 @@ def load(path: Optional[Path] = None) -> Policy:
                      else str(data[key]))
             setattr(policy, key, value)
     formats = data.get("lock_export_formats")
+    if formats is not None and not isinstance(formats, list):
+        return _broken(Path(path), ValueError("lock_export_formats ليست قائمة"))
     if isinstance(formats, list):
         policy.lock_export_formats = [str(f).strip().lower() for f in formats]
+    unknown = set(data) - set(known) - {"lock_export_formats", "notice"}
+    if unknown:
+        # مفتاح مكتوب خطأ (allow_cloud_aii) كان يُتجاهل صامتًا فيظن
+        # المسؤول أن المنع مطبّق وهو ليس كذلك.
+        return _broken(Path(path),
+                       ValueError(f"مفاتيح سياسة غير معروفة: {sorted(unknown)}"))
 
     for key in list(known) + ["lock_export_formats"]:
-        if getattr(policy, key) is not None:
+        value = getattr(policy, key)
+        if value is None:
+            continue
+        # locked يعني مقيّدًا فعلًا لا موجودًا: allow_*: true لا يقفل
+        # شيئًا، وrequire_*: false لا يلزم شيئًا.
+        restrictive = (value is False if key.startswith("allow_")
+                       else value is True if key.startswith("require_")
+                       else bool(value))
+        if restrictive:
             policy.locked[key] = policy.notice or "مفروض بسياسة الجهاز"
     if policy.locked:
         logger.info(f"سياسة جهاز مفعّلة ({path}): "

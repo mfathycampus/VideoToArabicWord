@@ -254,6 +254,7 @@ def reset_egress() -> None:
     _EGRESS["requests"] = 0
     _EGRESS["categories"] = {}
     _EGRESS["content_sha256"] = ""
+    _PENDING_EGRESS.set(None)
 
 
 #: فحصٌ يُستدعى قبل كل طلب سحابي (انظر ``utils/audit.record_job``). يرمي
@@ -698,6 +699,11 @@ class OpenAICompatibleProvider(LLMProvider):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.api_key_env = api_key_env
+        if is_loopback_url(self.base_url):
+            # خادم متوافق على الجهاز نفسه لا يغادر الجهاز؛ تصنيفه
+            # سحابيًا يجعل السجل يكذب تشدّدًا.
+            from dataclasses import replace
+            self.info = replace(type(self).info, is_local=True)
         self._explicit_key = api_key.strip()
         #: 1.21.0: من الواجهة («النموذج يقرأ الصور»). نموذجٌ نصّيّ كان يرفض
         #: الطلب المرئي بخطأ؛ الآن يسقط إلى الصياغة النصّية مباشرةً.

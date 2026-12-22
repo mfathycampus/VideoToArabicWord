@@ -174,3 +174,50 @@ def test_obs_password_cleared_after_session(tmp_path, monkeypatch):
                          / "config.json").read_text(encoding="utf-8"))
     assert config["server_enabled"] is False
     assert config["server_password"] == ""
+
+
+def test_policy_unknown_key_is_broken_strict(tmp_path):
+    from config import policy
+    f = tmp_path / "policy.json"
+    f.write_text(json.dumps({"allow_cloud_aii": False}), encoding="utf-8")
+    loaded = policy.load(f)
+    assert loaded.allow_cloud_ai is False
+    assert "allow_cloud_ai" in loaded.locked
+
+
+def test_policy_allow_true_does_not_lock(tmp_path):
+    from config import policy
+    f = tmp_path / "policy.json"
+    f.write_text(json.dumps({"allow_cloud_ai": True,
+                             "require_audit_log": False}), encoding="utf-8")
+    loaded = policy.load(f)
+    assert "allow_cloud_ai" not in loaded.locked
+    assert "require_audit_log" not in loaded.locked
+
+
+def test_audit_started_line_written_before_job(tmp_path, monkeypatch):
+    from utils import audit
+    monkeypatch.setenv("VTAD_AUDIT_DIR", str(tmp_path))
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    config = AppConfig()
+    with audit.record_job(config, tmp_path / "x.mp4", tmp_path):
+        lines = (tmp_path / "audit.jsonl").read_text(
+            encoding="utf-8").splitlines()
+        assert len(lines) == 1
+        assert json.loads(lines[0])["status"] == "started"
+    lines = (tmp_path / "audit.jsonl").read_text(
+        encoding="utf-8").splitlines()
+    assert len(lines) == 2
+
+
+def test_spaced_email_scrubbed():
+    from video.sensitive import scrub_sensitive_text
+    out = scrub_sensitive_text("راسل ahmed . ali @ example . com اليوم")
+    assert "ahmed" not in out and "example" not in out
+
+
+def test_loopback_openai_compatible_is_local():
+    from ai.providers import OpenAICompatibleProvider
+    provider = OpenAICompatibleProvider(
+        base_url="http://127.0.0.1:8080/v1", api_key="x")
+    assert provider.info.is_local is True
