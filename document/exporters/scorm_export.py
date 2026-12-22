@@ -123,7 +123,7 @@ label.opt{display:block;border:1.5px solid var(--line);border-radius:12px;
   padding:9px 14px;margin-bottom:8px;cursor:pointer}
 label.opt:hover{border-color:var(--brand);background:var(--soft)}
 label.opt input{margin-inline-end:8px}
-input.short{width:100%;font:inherit;padding:10px 14px;border:1.5px solid var(--line);
+input.short,textarea.short{width:100%;font:inherit;padding:10px 14px;border:1.5px solid var(--line);
   border-radius:12px;background:var(--bg);color:var(--ink)}
 .verdict{margin-top:10px;border-radius:10px;padding:9px 14px;font-size:.92rem}
 .right{background:var(--ok-soft);border:1px solid var(--ok)}
@@ -176,9 +176,11 @@ _SCORM_JS = """
 var _api = null, _ready = false;
 function _find(win){
   var hops = 0;
-  while (win && !win.API && win.parent && win.parent !== win && hops++ < 500)
-    win = win.parent;
-  return win ? win.API : null;
+  try {
+    while (win && !win.API && win.parent && win.parent !== win && hops++ < 500)
+      win = win.parent;
+    return win ? win.API : null;
+  } catch (x) { return null; }
 }
 function api(){
   if (_api) return _api;
@@ -192,7 +194,7 @@ var DIAG = [];
 function _ok(r){ return r === true || r === "true"; }
 function set(key, value){
   var a = api();
-  if (!a) return false;
+  if (!a || (_inited && !_ready)) return false;
   var r = a.LMSSetValue(key, String(value));
   if (!_ok(r)) {
     var e = ''; try { e = a.LMSGetLastError(); } catch (x) {}
@@ -201,7 +203,7 @@ function set(key, value){
   return r;
 }
 function commit(){
-  var a = api(); if (!a) return;
+  var a = api(); if (!a || (_inited && !_ready)) return;
   var r = a.LMSCommit("");
   if (!_ok(r)) {
     var e = ''; try { e = a.LMSGetLastError(); } catch (x) {}
@@ -285,6 +287,12 @@ function applyAnswers(text){
 function grade(silent){
   silent = silent === true;
   var items = quizItems();
+  if (!silent) {
+    var unanswered = items.filter(function(item){
+      return !item.querySelector('input[type=radio]:checked'); }).length;
+    if (unanswered && !window.confirm('عندك ' + unanswered +
+        ' سؤال بلا إجابة وستُحسب خطأ. ترسل النتيجة الآن؟')) return;
+  }
   var right = 0;
   items.forEach(function(item){
     var expected = item.getAttribute('data-answer');
@@ -317,6 +325,9 @@ function grade(silent){
     persist();                       // يحفظ الإجابات والنتيجة مع الموضع
   }
   document.getElementById('submit').disabled = true;
+  items.forEach(function(item){
+    [].forEach.call(item.querySelectorAll('input[type=radio]'),
+      function(r){ r.disabled = true; }); });
   // من لم يبلغ درجة النجاح يُعاد إليه الاختبار؛ ومن نجح لا يُسمح له بإعادةٍ
   // تُنزل درجةً نالها.
   var retry = document.getElementById('retry');
@@ -325,7 +336,8 @@ function grade(silent){
 function retryQuiz(){
   [].forEach.call(document.querySelectorAll('[data-answer]'), function(item){
     [].forEach.call(item.querySelectorAll('input'), function(i){
-      if (i.type === 'radio') i.checked = false; else i.value = '';
+      if (i.type === 'radio') { i.checked = false; i.disabled = false; }
+      else i.value = '';
     });
     var box = item.querySelector('.verdict');
     box.style.display = 'none'; box.textContent = '';
@@ -334,6 +346,7 @@ function retryQuiz(){
   document.getElementById('submit').disabled = false;
   document.getElementById('retry').classList.add('hidden');
   QUIZ_GRADED = false;
+  set('cmi.core.lesson_status', 'incomplete');
   persist();
 }
 // نفس تطبيع ai/study_verify: همزة الألف والتاء المربوطة والتشكيل
@@ -410,9 +423,20 @@ def _render_quiz(pack: Optional[StudyPack]) -> tuple:
             body = "".join(
                 f'<label class="opt"><input type="radio" name="{name}" '
                 f'value="{value}">{value}</label>' for value in ("صح", "خطأ"))
+        answer = question.answer
+        if question.kind == "true_false":
+            folded = answer.strip().lower()
+            if folded in ("صح", "صحيح", "true", "yes", "نعم"):
+                answer = "صح"
+            elif folded in ("خطأ", "خطا", "false", "no", "لا"):
+                answer = "خطأ"
+            else:
+                continue
+        elif answer not in question.options:
+            continue
         graded += 1
         items.append(
-            f'<li><div class="card" data-answer="{_esc(question.answer)}" '
+            f'<li><div class="card" data-answer="{_esc(answer)}" '
             f'data-why="{why}">'
             f'<p class="qtext">{_esc(question.question)}</p>{body}'
             '<div class="verdict" style="display:none"></div></div></li>')
@@ -480,6 +504,12 @@ function paint(){
   next.disabled = false;
 }
 function finishCourse(){
+  if (!contentDone() || (QUIZ_UNIT && !QUIZ_GRADED)) {
+    window.alert('لسه ما أكملت كل الأقسام' +
+      (QUIZ_UNIT && !QUIZ_GRADED ? ' والاختبار' : '') +
+      '. أكملها أولًا حتى تُسجَّل نتيجتك صح.');
+    return;
+  }
   persist();
   var msg = document.getElementById('doneMsg');
   var result = document.getElementById('result');
@@ -710,7 +740,7 @@ def build_manifest(title: str, files: List[str],
     entries = "\n".join(f'      <file href="{_xml(name)}"/>'
                         for name in sorted(files))
     return f"""<?xml version="1.0" encoding="UTF-8"?>
-<manifest identifier="{identifier}" version="1.2"
+<manifest identifier="{_xml(identifier)}" version="1.2"
           xmlns="http://www.imsproject.org/xsd/imscp_rootv1p1p2"
           xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_rootv1p2"
           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -783,7 +813,9 @@ def export(ctx: ExportContext) -> Optional[Path]:
         staging = Path(workspace)
         pages: List[tuple] = []
 
-        if pack is not None and not pack.is_empty():
+        _graded = bool(pack and any(
+            q.kind in ("mcq", "true_false") for q in pack.questions))
+        if pack is not None and not pack.is_empty() and not _graded:
             (staging / "study.html").write_text(
                 render_study_html(pack, ctx.plan.subtitle, ctx.plan),
                 encoding="utf-8")

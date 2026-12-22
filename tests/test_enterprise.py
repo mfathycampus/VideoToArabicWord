@@ -171,7 +171,8 @@ def test_scorm_reports_a_score_only_when_there_are_questions(ctx, tmp_path):
     ctx.options = {"study_pack": _built_pack()}
     with zipfile.ZipFile(export(ctx)) as archive:
         with_quiz = archive.read("index.html").decode("utf-8")
-        assert "study.html" in archive.namelist()
+        # دليل المذاكرة يحمل الإجابات، فلا يدخل حزمة اختبار مُصحَّح
+        assert "study.html" not in archive.namelist()
     assert "أي البروتوكولات" in with_quiz
     assert 'id="submit"' in with_quiz
 
