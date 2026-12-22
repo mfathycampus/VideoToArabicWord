@@ -31,9 +31,30 @@ def _hint_path():
     return Path(base) / "VideoToArabicWord" / "server_hint.json"
 
 
+_ALLOWED_SERVER_HOSTS = {"vtaw-license.mfathyy.workers.dev",
+                         "license.getmaeen.com", "getmaeen.com"}
+
+
 def _clean_url(value) -> str:
+    """عنوان خادم معين فقط: تلميح مزوّر لا يحوّل الكود أو المحتوى المُدار."""
+    from urllib.parse import urlsplit
     value = str(value or "").strip().rstrip("/")
-    return value if value.startswith("https://") else ""
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return ""
+    host = (parts.hostname or "").lower()
+    if parts.username or parts.password:
+        return ""
+    import sys
+    if (host in ("localhost", "127.0.0.1", "::1")
+            and not getattr(sys, "frozen", False)):
+        return value          # خادم تطوير/اختبار محلي فقط
+    if parts.scheme != "https":
+        return ""
+    if host in _ALLOWED_SERVER_HOSTS or host.endswith(".getmaeen.com"):
+        return value
+    return ""
 
 
 def _cached_hints() -> list:
@@ -64,14 +85,18 @@ def remember_servers(servers) -> None:
 def server_urls() -> list:
     """كل العناوين بالترتيب: بيئة التطوير، فما أرسله الخادم، فالمضمَّن."""
     import os
+    import sys
 
     from licensing import keys
-
-    ordered = [os.environ.get("VTAW_LICENSE_SERVER"), *_cached_hints(),
+    # تجاوز البيئة للتطوير من المصدر فقط، وكل عنوان https حصرًا:
+    # الكود وبصمة الجهاز والإحصاءات لا تخرج بلا تشفير لأي وجهة.
+    env_url = ("" if getattr(sys, "frozen", False)
+               else os.environ.get("VTAW_LICENSE_SERVER"))
+    ordered = [env_url, *_cached_hints(),
                keys.SERVER_URL, *getattr(keys, "FALLBACK_URLS", ())]
     result: list = []
     for item in ordered:
-        url = (item or "").strip().rstrip("/")
+        url = _clean_url(item)
         if url and url not in result:
             result.append(url)
     return result
@@ -83,6 +108,25 @@ def server_url() -> str:
 
 
 _URL_RE = re.compile(r"https?://\S+")
+
+
+class _NoCrossHostRedirect(urllib.request.HTTPRedirectHandler):
+    """تحويل لوجهة أخرى لا يحمل الكود/المفتاح معه — يُرفض صراحة."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        from urllib.parse import urlsplit
+        old, new = urlsplit(req.full_url), urlsplit(newurl)
+        loopback = new.hostname in ("localhost", "127.0.0.1", "::1")
+        if new.hostname != old.hostname or (
+                new.scheme != "https" and not loopback):
+            raise ActivationError(
+                "رفض الخادم تحويل الطلب إلى وجهة أخرى.", offline=True)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _urlopen(request, timeout):
+    opener = urllib.request.build_opener(_NoCrossHostRedirect())
+    return opener.open(request, timeout=timeout)
 
 
 def _scrub(text) -> str:
@@ -125,7 +169,7 @@ def _post_one(base: str, path: str, payload: dict, timeout: int,
                  "user-agent": f"VideoToArabicWord/{payload.get('app_version') or '?'}",
                  "accept": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _urlopen(request, timeout) as response:
             body = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:              # ردّ الخادم برفضٍ مفهوم
         raw = b""
@@ -163,7 +207,7 @@ def _get(path: str, code: str, device: str, timeout: int) -> dict:
                      "user-agent": "VideoToArabicWord/balance",
                      "accept": "application/json"}, method="GET")
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with _urlopen(request, timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             message = ""

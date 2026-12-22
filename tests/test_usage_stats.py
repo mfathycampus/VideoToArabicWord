@@ -123,8 +123,10 @@ def test_report_sends_payload_and_throttles(licensed, tmp_path):
     assert (code, device) == ("VTAW1-ABC", "device-1")
     assert "jobs_total" in payload
     assert stats_report.maybe_report(config, now=2000.0, sender=sender) is False
-    assert stats_report.maybe_report(config, now=2000.0, sender=sender, force=True)
-    assert len(sent) == 2
+    # force بعد مهمة لا يتجاوز حد الست ساعات المعلن في الموافقة.
+    assert stats_report.maybe_report(
+        config, now=2000.0, sender=sender, force=True) is False
+    assert len(sent) == 1
 
 
 def test_report_respects_setting_and_policy(licensed):

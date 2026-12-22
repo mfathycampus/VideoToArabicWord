@@ -38,7 +38,10 @@ POLICY_FILENAME = "policy.yaml"
 
 def policy_path() -> Optional[Path]:
     """مسار ملفّ السياسة إن وُجد. ``VTAD_POLICY`` يتجاوزه للاختبار والنشر."""
-    override = os.environ.get("VTAD_POLICY", "").strip()
+    # التجاوز للاختبار من المصدر فقط: في النسخة المبنية يستطيع المستخدم
+    # العادي إلغاء سياسة جهازه بمتغير بيئة يشير لملف غير موجود.
+    override = ("" if getattr(sys, "frozen", False)
+                else os.environ.get("VTAD_POLICY", "").strip())
     if override:
         path = Path(override)
         return path if path.is_file() else None
@@ -135,10 +138,13 @@ def _broken(path: Path, exc: Exception) -> Policy:
                  "السحابية احتياطًا حتى يُصلَح الملفّ.")
     policy = Policy(source=str(path), notice=BROKEN_NOTICE,
                     allow_cloud_ai=False, allow_cloud_images=False,
-                    allow_screen_guide=False)
-    policy.locked = {"allow_cloud_ai": BROKEN_NOTICE,
-                     "allow_cloud_images": BROKEN_NOTICE,
-                     "allow_screen_guide": BROKEN_NOTICE}
+                    allow_screen_guide=False, allow_usage_stats=False,
+                    allow_model_download=False, allow_obs_download=False,
+                    require_audit_log=True)
+    policy.locked = {key: BROKEN_NOTICE for key in (
+        "allow_cloud_ai", "allow_cloud_images", "allow_screen_guide",
+        "allow_usage_stats", "allow_model_download", "allow_obs_download",
+        "require_audit_log")}
     return policy
 
 
@@ -179,11 +185,27 @@ def load(path: Optional[Path] = None) -> Policy:
                      else str(data[key]))
             setattr(policy, key, value)
     formats = data.get("lock_export_formats")
+    if formats is not None and not isinstance(formats, list):
+        return _broken(Path(path), ValueError("lock_export_formats ليست قائمة"))
     if isinstance(formats, list):
         policy.lock_export_formats = [str(f).strip().lower() for f in formats]
+    unknown = set(data) - set(known) - {"lock_export_formats", "notice"}
+    if unknown:
+        # مفتاح مكتوب خطأ (allow_cloud_aii) كان يُتجاهل صامتًا فيظن
+        # المسؤول أن المنع مطبّق وهو ليس كذلك.
+        return _broken(Path(path),
+                       ValueError(f"مفاتيح سياسة غير معروفة: {sorted(unknown)}"))
 
     for key in list(known) + ["lock_export_formats"]:
-        if getattr(policy, key) is not None:
+        value = getattr(policy, key)
+        if value is None:
+            continue
+        # locked يعني مقيّدًا فعلًا لا موجودًا: allow_*: true لا يقفل
+        # شيئًا، وrequire_*: false لا يلزم شيئًا.
+        restrictive = (value is False if key.startswith("allow_")
+                       else value is True if key.startswith("require_")
+                       else bool(value))
+        if restrictive:
             policy.locked[key] = policy.notice or "مفروض بسياسة الجهاز"
     if policy.locked:
         logger.info(f"سياسة جهاز مفعّلة ({path}): "
@@ -207,18 +229,21 @@ def apply(config, policy: Optional[Policy] = None) -> Policy:
             settings = getattr(config, section, None)
             if settings is None:
                 continue
-            if _is_cloud(getattr(settings, "provider", "")):
+            if _is_cloud_settings(settings):
                 logger.info(
                     f"سياسة الجهاز تمنع المزوّدات السحابية — "
-                    f"أُسقط «{settings.provider}» في {section} إلى ollama.")
+                    f"أُسقط «{settings.provider}» في {section} إلى ollama محلي.")
                 settings.provider = "ollama"
+                # Ollama بعيد خروجٌ أيضًا: إسقاط الاسم وحده يبقي العنوان
+                # البعيد فيُرسل النص إليه رغم منع السحابة.
+                settings.base_url = "http://127.0.0.1:11434"
                 # المفتاح يُمسح من الإعداد الفعّال أيضًا: إبقاؤه يعني
                 # أن تعطيل السياسة يومًا يُعيد الإرسال بلا قرار جديد.
                 settings.api_key = ""
 
     if policy.allow_cloud_images is False:
         rewrite = getattr(config, "rewrite", None)
-        if rewrite is not None and _is_cloud(getattr(rewrite, "provider", "")):
+        if rewrite is not None and _is_cloud_settings(rewrite):
             if getattr(rewrite, "send_images", False):
                 logger.info("سياسة الجهاز تمنع إرسال لقطات الشاشة — الصياغة نصّية فقط.")
             rewrite.send_images = False
@@ -253,3 +278,15 @@ def _is_cloud(provider: str) -> bool:
     from utils.audit import CLOUD_PROVIDERS
 
     return str(provider).strip().lower() in CLOUD_PROVIDERS
+
+
+def _is_cloud_settings(settings) -> bool:
+    """سحابي بالاسم، أو Ollama على جهاز آخر بالعنوان."""
+    provider = str(getattr(settings, "provider", "")).strip().lower()
+    if _is_cloud(provider):
+        return True
+    if provider == "ollama":
+        from ai.providers import is_loopback_url
+        base = str(getattr(settings, "base_url", "") or "")
+        return bool(base) and not is_loopback_url(base)
+    return False

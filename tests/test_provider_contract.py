@@ -93,7 +93,7 @@ ALL = sorted(FACTORIES)
 @pytest.mark.parametrize("name", ALL)
 def test_plain_http_to_a_remote_host_never_connects(name, monkeypatch):
     calls = []
-    monkeypatch.setattr(urllib.request, "urlopen",
+    monkeypatch.setattr(providers, "_safe_urlopen",
                         _urlopen_raising(AssertionError("اتصال!"), calls))
     provider = _build(name, "http://203.0.113.7:8080", monkeypatch)
     with pytest.raises(providers.FatalProviderError) as info:
@@ -106,7 +106,7 @@ def test_plain_http_to_a_remote_host_never_connects(name, monkeypatch):
 @pytest.mark.parametrize("name", ALL)
 def test_connection_failure_is_an_attempt_without_egress(name, monkeypatch):
     calls = []
-    monkeypatch.setattr(urllib.request, "urlopen", _urlopen_raising(
+    monkeypatch.setattr(providers, "_safe_urlopen", _urlopen_raising(
         urllib.error.URLError("Name or service not known"), calls))
     provider = _build(name, "https://unreachable.example", monkeypatch)
     with pytest.raises(Exception) as info:
@@ -120,7 +120,7 @@ def test_connection_failure_is_an_attempt_without_egress(name, monkeypatch):
 @pytest.mark.parametrize("name", ALL)
 def test_http_error_reply_counts_as_egress(name, monkeypatch, caplog):
     calls = []
-    monkeypatch.setattr(urllib.request, "urlopen",
+    monkeypatch.setattr(providers, "_safe_urlopen",
                         _urlopen_raising(_http_error(500), calls))
     provider = _build(name, "https://api.example", monkeypatch)
     with caplog.at_level(logging.DEBUG):
@@ -137,7 +137,7 @@ def test_http_error_reply_counts_as_egress(name, monkeypatch, caplog):
 @pytest.mark.parametrize("name", ALL)
 def test_timeout_after_send_counts_as_egress(name, monkeypatch):
     calls = []
-    monkeypatch.setattr(urllib.request, "urlopen",
+    monkeypatch.setattr(providers, "_safe_urlopen",
                         _urlopen_raising(TimeoutError("read timed out"), calls))
     provider = _build(name, "https://api.example", monkeypatch)
     with pytest.raises(Exception) as info:
@@ -149,7 +149,7 @@ def test_timeout_after_send_counts_as_egress(name, monkeypatch):
 @pytest.mark.parametrize("name", ALL)
 def test_audit_gate_blocks_before_connecting(name, monkeypatch):
     calls = []
-    monkeypatch.setattr(urllib.request, "urlopen",
+    monkeypatch.setattr(providers, "_safe_urlopen",
                         _urlopen_raising(AssertionError("اتصال!"), calls))
 
     def gate():
@@ -174,7 +174,7 @@ def test_remote_providers_are_never_labelled_local(name, monkeypatch):
                                   "http://[::1]:11434"])
 def test_local_ollama_stays_local_and_records_nothing(host, monkeypatch):
     calls = []
-    monkeypatch.setattr(urllib.request, "urlopen", _urlopen_raising(
+    monkeypatch.setattr(providers, "_safe_urlopen", _urlopen_raising(
         urllib.error.URLError("refused"), calls))
     provider = providers.OllamaProvider(model="m", host=host)
     assert provider.info.is_local is True

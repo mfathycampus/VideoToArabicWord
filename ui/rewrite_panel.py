@@ -496,7 +496,7 @@ class RewritePanelMixin:
             refresh()
         if not self.rewrite_check.isChecked():
             self.rewrite_note.setText(
-                "معطّل — يُكتب نص التفريغ كما هو. لا اتصال بالإنترنت.")
+                "معطّل — يُكتب نص التفريغ كما هو، ولا تُرسل الصياغة لأي مزوّد.")
             # الإخفاء لا التعطيل: العنصر المعطّل يشغل ارتفاعه كاملًا،
             # وثلاثة صفوف معطّلة تدفع بقية الواجهة خارج الشاشة.
             self.provider_row.setVisible(False)

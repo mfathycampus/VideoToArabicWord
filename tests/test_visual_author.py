@@ -234,7 +234,7 @@ def test_egress_counts_images(monkeypatch):
         def read(self):
             return b'{"content":[{"type":"text","text":"{}"}]}'
 
-    monkeypatch.setattr(providers.urllib.request, "urlopen",
+    monkeypatch.setattr(providers, "_safe_urlopen",
                         lambda *a, **k: Response())
     provider.complete("s", [text_part("t"), image_part("QUJD"), image_part("QUJD")])
     assert providers.egress_report()["images"] == 2

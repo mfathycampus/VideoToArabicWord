@@ -22,6 +22,7 @@ from utils.cancellation import CancellationToken
 
 class JobsPanelMixin:
     # يملكها الصنف المضيف؛ تُعلَن هنا لفحص الأنواع (تعليقات أنواع بلا قيم، لا أثر لها وقت التشغيل).
+    _confirm_egress: Any
     _current_clip: Any
     _license_allows_processing: Any
     _reset_buttons: Any
@@ -73,6 +74,8 @@ class JobsPanelMixin:
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes)
         if answer != QMessageBox.StandardButton.Yes:
+            return
+        if not self._confirm_egress():
             return
         self._start_batch(sources)
 

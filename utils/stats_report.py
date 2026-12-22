@@ -87,7 +87,8 @@ def maybe_report(config, *, force: bool = False, now: Optional[float] = None,
             return False
         now = time.time() if now is None else now
         last = _last_sent()
-        if not force and last and 0 <= now - last < MIN_INTERVAL:
+        # force بعد مهمة لا يتجاوز الحد المعلن في الموافقة.
+        if last and 0 <= now - last < MIN_INTERVAL:
             return False
         from core import stats
         from version import APP_VERSION

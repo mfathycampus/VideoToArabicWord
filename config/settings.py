@@ -166,7 +166,7 @@ class ClipRange(BaseModel):
 class ApplicationConfig(BaseModel):
     language: str = "ar"
     output_dir: Path = Field(default_factory=lambda: Path.home() / "VideoToDocOutput")
-    keep_temp_on_error: bool = True
+    keep_temp_on_error: bool = False
     keep_temp_on_success: bool = False
     max_retries: int = 3
     # تنظيف الصوت قبل التفريغ (مرشّحات ffmpeg، بلا اعتمادية جديدة).
@@ -778,5 +778,17 @@ def _with_policy(config: "AppConfig") -> "AppConfig":
     except Exception as exc:
         from utils.logger import logger
 
-        logger.warning(f"تعذّر تطبيق سياسة الجهاز: {exc}")
+        # فشل التطبيق لا يفتح: الأشد تقييدًا مع بقاء العمل المحلي.
+        logger.error(f"تعذّر تطبيق سياسة الجهاز: {exc} — طُبّق الأشد تقييدًا")
+        for section in ("rewrite", "study"):
+            settings = getattr(config, section, None)
+            if settings is not None:
+                settings.provider = "ollama"
+                settings.base_url = "http://127.0.0.1:11434"
+                settings.api_key = ""
+                settings.send_images = False
+        config.application.share_usage_stats = False
+        config.application.audit_log = True
+        config.policy_locked = {"allow_cloud_ai": "تعذّر تطبيق سياسة الجهاز"}
+        config.policy_notice = "تعذّر تطبيق سياسة الجهاز — مُنعت السحابة احتياطًا"
     return config

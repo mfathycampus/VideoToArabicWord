@@ -162,7 +162,7 @@ def test_audit_says_no_egress_when_the_provider_never_connected(
         providers.record_egress("anthropic", False, "URLError")
 
     line = json.loads((tmp_path / "log" / audit.AUDIT_FILENAME)
-                      .read_text(encoding="utf-8").strip())
+                      .read_text(encoding="utf-8").strip().splitlines()[-1])
     assert line["text_left_device"] is False
     assert line["cloud_providers"] == []
     assert line["permitted_providers"] == ["anthropic"]   # النيّة تُذكر
@@ -185,7 +185,7 @@ def test_audit_says_egress_when_the_request_actually_left(tmp_path, monkeypatch)
         providers.record_egress("anthropic", True)
 
     line = json.loads((tmp_path / "log" / audit.AUDIT_FILENAME)
-                      .read_text(encoding="utf-8").strip())
+                      .read_text(encoding="utf-8").strip().splitlines()[-1])
     assert line["text_left_device"] is True
     assert line["cloud_providers"] == ["anthropic"]
 
@@ -204,7 +204,7 @@ def test_a_rejected_request_still_counts_as_egress(tmp_path, monkeypatch):
         providers.record_egress("anthropic", True, "HTTP 401")
 
     line = json.loads((tmp_path / "log" / audit.AUDIT_FILENAME)
-                      .read_text(encoding="utf-8").strip())
+                      .read_text(encoding="utf-8").strip().splitlines()[-1])
     assert line["text_left_device"] is True
 
 
@@ -226,7 +226,8 @@ def test_egress_from_a_previous_job_does_not_leak_into_the_next(
     lines = [json.loads(ln) for ln in
              (tmp_path / "log" / audit.AUDIT_FILENAME)
              .read_text(encoding="utf-8").strip().splitlines()]
-    assert [ln["text_left_device"] for ln in lines] == [True, False]
+    assert [ln["text_left_device"] for ln in lines
+            if ln["status"] != "started"] == [True, False]
 
 
 # ---------------------------------------------------------------------

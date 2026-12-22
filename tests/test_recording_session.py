@@ -64,8 +64,7 @@ def test_full_recording_flow(env):
     assert env.state["client"].recording
     # كلمة المرور والمنفذ وصلا إلى سطر التشغيل وإلى العميل نفسيهما
     args = env.state["process"].args
-    assert args[args.index("--websocket_port") + 1] == str(env.state["port"])
-    assert args[args.index("--websocket_password") + 1] == env.state["password"]
+    assert "--websocket_password" not in args
 
     env.clock.now += 125
     assert rec.elapsed() == 125

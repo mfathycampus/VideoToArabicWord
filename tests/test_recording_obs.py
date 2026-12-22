@@ -80,8 +80,7 @@ def test_launch_args(tmp_path):
     for flag in ("--portable", "--multi", "--minimize-to-tray",
                  "--disable-updater", "--disable-shutdown-check"):
         assert flag in args
-    assert args[args.index("--websocket_port") + 1] == "4455"
-    assert args[args.index("--websocket_password") + 1] == "pw"
+    assert "--websocket_password" not in args
 
 
 def test_free_port_is_bindable_and_passwords_differ():

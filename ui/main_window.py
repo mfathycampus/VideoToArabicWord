@@ -743,6 +743,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                              self.audit_check.isChecked()),
                      self._save_config()))
         toggles.addWidget(self.audit_check)
+        self._add_audit_buttons(toggles)
         toggles.addStretch(1)
         advanced_layout.addLayout(toggles)
 
@@ -752,6 +753,17 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         advanced_layout.addLayout(self._build_study_row())
         settings_layout.addWidget(self._build_logo_box())
         settings_layout.addWidget(advanced)
+
+    def _add_audit_buttons(self, toggles) -> None:
+        """زرا فتح سجل التدقيق وتصديره CSV (اليوم السابع)."""
+        audit_open = QPushButton("فتح سجل التدقيق")
+        audit_open.setToolTip("يفتح مجلد سجل التدقيق (audit.jsonl).")
+        audit_open.clicked.connect(self._open_audit_log)
+        toggles.addWidget(audit_open)
+        audit_export = QPushButton("تصدير CSV")
+        audit_export.setToolTip("ينشئ audit.csv بجوار السجل لمراجعة الامتثال.")
+        audit_export.clicked.connect(self._export_audit_csv)
+        toggles.addWidget(audit_export)
 
     def _build_run_section(self, layout: QVBoxLayout) -> None:
         """قسم «المعالجة والسجلّ» — جزء من ``_build_ui`` (1.22.7)."""
@@ -1674,27 +1686,31 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         label = getattr(self, "privacy_header", None)
         if label is None:
             return
-        rewrite = self.config.rewrite
-        cloud = False
-        if rewrite.enabled:
-            try:
-                from ai.providers import provider_from_settings
-
-                provider = provider_from_settings(rewrite)
-                cloud = not provider.info.is_local
-            except Exception:                         # noqa: BLE001
-                cloud = rewrite.provider != "ollama"
-        if not cloud:
-            label.setText("المعالجة على جهازك بالكامل")
-            label.setToolTip("")
-        elif rewrite.send_images:
-            label.setText("التفريغ على جهازك · الصياغة ولقطات الشاشة إلى مزوّد سحابي")
+        from utils.egress_notice import cloud_egress_labels
+        labels = cloud_egress_labels(self.config)
+        parts = []
+        if labels["rewrite"]:
+            parts.append("الصياغة" + (" ولقطات الشاشة"
+                                      if self.config.rewrite.send_images
+                                      else ""))
+        if labels["study"]:
+            parts.append("الحزمة التعليمية")
+        if labels["translation"]:
+            parts.append("الترجمة")
+        if not parts:
+            label.setText("التفريغ والمعالجة على جهازك")
             label.setToolTip(
-                "الوضع المرئي يرسل اللقطات المختارة مع النص. تُموَّه أسماء "
-                "الأشخاص فيها أولًا حين يكون «إخفاء الأسماء» مفعّلًا.")
+                "لا نص ولا لقطات لمزوّد سحابي في الإعداد الحالي. "
+                "اتصالات الترخيص والتحديث والتنزيلات بإذنها مذكورة "
+                "في سياسة الخصوصية.")
         else:
-            label.setText("التفريغ على جهازك · الصياغة عبر مزوّد سحابي")
-            label.setToolTip("يُرسل نص التفريغ وحده — لا الفيديو ولا الصور.")
+            label.setText("التفريغ على جهازك · " + " و".join(parts)
+                          + " إلى مزوّد سحابي")
+            label.setToolTip(
+                "يُرسل نص التفريغ" +
+                (" واللقطات المختارة" if labels["rewrite"]
+                 and self.config.rewrite.send_images else "") +
+                " بعد تنقية الأسرار. لا يُرسل الفيديو ولا الصوت.")
 
     def _build_logo_box(self) -> QGroupBox:
         """شعار المخرجات: Word وPDF وصفحة الويب والشرائح — اختيارٌ واحد.
@@ -2089,6 +2105,73 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         except Exception:                             # noqa: BLE001
             return None
 
+    def _open_audit_log(self) -> None:
+        from utils.audit import default_audit_dir
+        folder = default_audit_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def _export_audit_csv(self) -> None:
+        from utils.audit import export_csv
+        path = export_csv()
+        if path is None:
+            QMessageBox.information(
+                self, "سجل التدقيق", "لا يوجد سجل تدقيق بعد.")
+            return
+        self.append_log(f"صُدّر سجل التدقيق: {path}")
+        QMessageBox.information(
+            self, "سجل التدقيق", f"صُدّر إلى:\n{path}")
+
+    def _confirm_egress(self) -> bool:
+        """موافقة واحدة تغطي كل مسار سحابي: صياغة ودراسة وترجمة.
+
+        المُدار وحده يُتذكّر بنطاقه (بصمة الوجهات وأنواع البيانات)؛
+        أي وجهة جديدة أو تفعيل لقطات يعيد السؤال. مزوّد المستخدم
+        يُسأل كل مهمة. الرفض يعطّل المسارات السحابية لهذه المهمة.
+        """
+        from utils.egress_notice import (
+            cloud_egress_labels,
+            describe_egress,
+            egress_fingerprint,
+        )
+        labels = cloud_egress_labels(self.config)
+        if not any(labels.values()):
+            return True
+        managed_only = all(
+            v in (None, "معين المُدار") for v in labels.values())
+        fingerprint = egress_fingerprint(self.config, labels)
+        if managed_only:
+            from PyQt6.QtCore import QSettings
+            remembered = QSettings("VideoToArabicWord", "app").value(
+                "managed_consent_scope", "", type=str)
+            if remembered == fingerprint:
+                return True
+        answer = QMessageBox.question(
+            self, "تأكيد الإرسال إلى خدمة خارجية",
+            describe_egress(self.config, labels["rewrite"],
+                            labels["study"], labels["translation"]),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer == QMessageBox.StandardButton.Yes:
+            if managed_only:
+                from PyQt6.QtCore import QSettings
+                QSettings("VideoToArabicWord", "app").setValue(
+                    "managed_consent_scope", fingerprint)
+            return True
+        if labels["rewrite"]:
+            self.config.rewrite.enabled = False
+            self.rewrite_check.setChecked(False)
+        if labels["study"]:
+            self.config.study.enabled = False
+        if labels["translation"]:
+            self.config.document.translate_to = []
+        self.append_log(
+            "رُفض الإرسال الخارجي — عُطّلت المسارات السحابية لهذه "
+            "المهمة والمتابعة محليًا.")
+        return True
+
     # ------------------------------------------------------------------
     def start(self) -> None:
         if self.video_path is None:
@@ -2105,8 +2188,10 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 f"النموذج «{spec.label_ar}» غير مثبّت.\n\n"
                 f"الحجم: ~{spec.approx_size_gb:.1f} جيجابايت\n"
                 f"المسار: {self.model_manager.cache_root}\n\n"
-                "هذه هي المرة الوحيدة التي يتصل فيها التطبيق بالإنترنت.\n"
-                "بعدها يعمل بالكامل دون اتصال.\n\nهل تسمح بالتنزيل الآن؟",
+                "يُنزَّل من HuggingFace مرة واحدة ويعمل التفريغ بعدها "
+                "على جهازك. اتصالات أخرى (ترخيص وتحديث ومعالجة "
+                "سحابية اختيارية) مذكورة في سياسة الخصوصية."
+                "\n\nهل تسمح بالتنزيل الآن؟",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes)
             if answer != QMessageBox.StandardButton.Yes:
@@ -2133,8 +2218,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                     "تمييز المتحدّثين يحتاج نموذجًا صغيرًا غير مثبّت.\n\n"
                     f"الحجم: ~{diarization.download_megabytes():.0f} ميغابايت\n"
                     f"المسار: {diarization.models_dir()}\n\n"
-                    "يُنزَّل مرّة واحدة، ثم يعمل على جهازك بلا اتصال ولا يُرسل "
-                    "الصوت إلى أي جهة.\n\nهل تسمح بالتنزيل الآن؟",
+                    "يُنزَّل مرّة واحدة من GitHub (مشروع sherpa-onnx)، "
+                    "ثم يعمل على جهازك ولا يُرسل الصوت إلى أي جهة."
+                    "\n\nهل تسمح بالتنزيل الآن؟",
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes)
                 if answer == QMessageBox.StandardButton.Yes:
@@ -2158,30 +2244,13 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                     "ألصق مفتاح الوصول في حقل «مفتاح الوصول» أعلاه، "
                     "ثم اضغط «اختبار وحفظ».\n\n"
                     "ستتم المعالجة الآن بالنص الخام دون إعادة صياغة.")
-            elif (not provider.info.is_local
-                  and self.config.rewrite.provider != "maeen_managed"):
-                from utils.egress_notice import describe_egress
-
-                # النصّ من الإعداد الفعلي: كان ثابتًا يقول «الصور لا تُرسل
-                # إطلاقًا» والوضع المرئي يرسلها — انظر utils/egress_notice.
-                answer = QMessageBox.question(
-                    self, "تأكيد الإرسال إلى خدمة خارجية",
-                    describe_egress(self.config, provider.info.label_ar,
-                                    self._cloud_study_label()),
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No)
-                if answer != QMessageBox.StandardButton.Yes:
-                    self.config.rewrite.enabled = False
-                    self.rewrite_check.setChecked(False)
-                    self.append_log("أُلغيت إعادة الصياغة — المتابعة بالنص الخام.")
-
         try:
             clip = self._current_clip()
         except ValueError as exc:
             QMessageBox.warning(self, "نطاق غير صالح", str(exc))
             return
 
-        if not self.ensure_managed_consent():
+        if not self._confirm_egress():
             return
         self.mark_job_credit_start()
         self.cancel_token = CancellationToken()
@@ -2322,7 +2391,10 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 from urllib.parse import quote
                 number = "".join(ch for ch in TOPUP_WHATSAPP if ch.isdigit())
                 return ("طلب الشحن عبر واتساب",
-                        f"https://wa.me/{number}?text={quote(self._topup_request())}")
+                        # الكود والبصمة لا يدخلان رابطًا يُسجَّل عند
+                        # wa.me وفي سجل المتصفح؛ رسالة عامة فقط،
+                        # والتفاصيل بزر النسخ.
+                        f"https://wa.me/{number}?text={quote('السلام عليكم، أرغب في شحن رصيد «معين المُدار».')}")
             if TOPUP_URL:
                 return ("شحن الرصيد", TOPUP_URL)
             return ("نسخ طلب الشحن", "")

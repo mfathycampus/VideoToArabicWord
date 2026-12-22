@@ -692,6 +692,9 @@ def _unread_rows(bands: list[dict], words=(), name_span=None) -> list[dict]:
 # قوس/نقطة) هي ما كان يُهرّب الهاتف والبطاقة من النمط القديم.
 _DIGIT = r"[0-9٠-٩۰-۹]"
 _TEXT_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+#: بريد مفرّق بمسافات حول النقطة و@ يمرّ من النمط العادي كاملًا.
+_TEXT_EMAIL_SPACED = re.compile(
+    r"\b[\w+-]+(?:\s*\.\s*[\w+-]+)*\s*@\s*[\w-]+(?:\s*\.\s*[\w-]+)+")
 #: بريد منطوق كما يُفرَّغ صوتيًّا: «sara at example dot com».
 _TEXT_EMAIL_SPOKEN = re.compile(
     r"\b[\w.+-]+\s+(?:at|آت|ات)\s+[\w-]+\s+(?:dot|دوت|نقطة)\s+"
@@ -881,6 +884,7 @@ def scrub_sensitive_text(text: str, names: Iterable[str] = (),
                   _scrub_url, text, flags=re.I)
     text = _TEXT_PATH.sub("[مسار محذوف]", text)
     text = _TEXT_EMAIL_SPOKEN.sub("[بريد محذوف]", text)
+    text = _TEXT_EMAIL_SPACED.sub("[بريد محذوف]", text)
     text = _TEXT_EMAIL.sub("[بريد محذوف]", text)
     text = _TEXT_BEARER.sub("[سر محذوف]", text)
     text = _TEXT_SECRET.sub("[سر محذوف]", text)

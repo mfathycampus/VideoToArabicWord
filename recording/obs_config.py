@@ -149,7 +149,23 @@ def launch_args(exe: Path, port: int, password: str) -> List[str]:
         "--disable-updater",
         "--disable-shutdown-check",   # بلا «الوضع الآمن» بعد إغلاق قسري
         "--disable-missing-files-check",
-        "--websocket_port", str(port),
-        "--websocket_password", password,
+        # كلمة المرور في ملف الإعداد المهيأ فقط، لا في argv العملية
+        # حيث يراها كل مستخدم على الجهاز.
         "--websocket_ipv4_only",
     ]
+
+
+def clear_websocket_config(exe: Path) -> None:
+    """يعطّل خادم websocket ويمسح كلمة مرور الجلسة بعد انتهائها."""
+    path = (config_dir(exe) / "plugin_config" / "obs-websocket"
+            / "config.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        data = {}
+    data.update({"server_enabled": False, "server_password": ""})
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    except OSError:
+        pass

@@ -149,7 +149,7 @@ class ModelDownloadPanel(QWidget):
                                 "في المرّة القادمة.")
         elif code == 0 and self.manager.is_available(self.model_name):
             self.bar.setValue(100)
-            self._finish(True, "اكتمل التنزيل. البرنامج يعمل الآن بلا إنترنت.")
+            self._finish(True, "اكتمل التنزيل. التفريغ يعمل الآن على جهازك.")
         else:
             detail = self._output.strip().splitlines()[-1:] or ["سبب غير معروف"]
             self._finish(False, f"لم يكتمل التنزيل: {detail[0]}\n"
