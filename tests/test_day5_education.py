@@ -1,0 +1,26 @@
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from config.schemas import QuizQuestion, StudyPack
+from document.exporters.scorm_export import _render_quiz, build_manifest
+from document.exporters.study_export import _csv_safe
+
+def test_mcq_answer_outside_options_dropped():
+    pack = StudyPack(questions=[QuizQuestion(kind="mcq", question="س؟",
+        options=["أ", "ب"], answer="ج")])
+    html, graded = _render_quiz(pack)
+    assert graded == 0
+
+def test_true_false_normalized():
+    pack = StudyPack(questions=[QuizQuestion(kind="true_false",
+        question="س؟", answer="true")])
+    html, graded = _render_quiz(pack)
+    assert graded == 1 and 'data-answer="صح"' in html
+
+def test_manifest_identifier_escaped():
+    xml = build_manifest("عنوان", ["index.html"], identifier='x"y')
+    assert 'identifier="x&quot;y"' in xml
+
+def test_csv_formula_neutralized():
+    assert _csv_safe("=SUM(A1)") == "'=SUM(A1)"
+    assert _csv_safe("نص عادي") == "نص عادي"

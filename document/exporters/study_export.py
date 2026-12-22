@@ -251,6 +251,11 @@ def _esc(text: str) -> str:
     return esc(text)
 
 
+def _csv_safe(text: str) -> str:
+    # صيغة Excel تبدأ بـ = + - @ تُنفَّذ عند الفتح؛ الفاصلة العليا تمنعها
+    return "'" + text if text[:1] in ("=", "+", "-", "@") else text
+
+
 def _stamp(seconds: Optional[float]) -> str:
     if seconds is None:
         return ""
@@ -561,10 +566,15 @@ def export_flashcards(ctx: ExportContext) -> Optional[Path]:
         with open(tmp, "w", encoding="utf-8-sig", newline="") as handle:
             writer = csv.writer(handle)
             writer.writerow(["الوجه", "الظهر", "التوقيت"])
+            seen = set()
             for card in pack.flashcards:
                 check_cancel(ctx.cancel_token)
+                front, back = card.front.strip(), card.back.strip()
+                if not front or not back or front in seen:
+                    continue
+                seen.add(front)
                 writer.writerow([
-                    card.front, card.back,
+                    _csv_safe(front), _csv_safe(back),
                     seconds_to_display(card.source_start)
                     if card.source_start is not None else ""])
 
