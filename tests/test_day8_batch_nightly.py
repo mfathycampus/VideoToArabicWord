@@ -192,10 +192,16 @@ def test_course_ignores_empty_and_translated_outputs_and_bad_types(tmp_path):
 def test_course_html_escapes_and_quotes_href(tmp_path):
     from document.course_report import render_html
 
-    _job(tmp_path, "أ<script>", outputs=(".docx",))
-    page = render_html(build_report(tmp_path, "<b>مقرر</b>"), tmp_path)
-    assert "<script>" not in page and "<b>مقرر</b>" not in page
-    assert "%3Cscript%3E" in page
+    # < و> مستحيلان في اسم مجلد على Windows؛ نفحص هروبهما عبر عنوان
+    # المقرر (نص لا مسار)، وترميز href بحروف صالحة على Windows تحتاج
+    # ترميزًا (& و# والمسافة) واسمًا معروضًا يحتاج هروب HTML (&).
+    _job(tmp_path, "أ & ب # ج", outputs=(".docx",))
+    page = render_html(
+        build_report(tmp_path, "<script>مقرر</script>"), tmp_path)
+    assert "<script>" not in page
+    assert "&lt;script&gt;مقرر&lt;/script&gt;" in page
+    assert "أ &amp; ب # ج" in page
+    assert "%20%26%20" in page and "%20%23%20" in page
 
 
 def test_ledger_stores_no_absolute_output_path(tmp_path, monkeypatch):
