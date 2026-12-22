@@ -43,7 +43,7 @@ def test_azure_builds_deployment_url_and_api_key_header(monkeypatch):
         seen["body"] = json.loads(request.data)
         return _Response(OK)
 
-    monkeypatch.setattr(providers.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(providers, "_safe_urlopen", urlopen)
     provider = AzureOpenAIProvider(endpoint="https://res.openai.azure.com/",
                                    deployment="doc-writer", api_key="k")
     assert provider.complete("s", "u") == "تم"
@@ -67,7 +67,7 @@ def test_new_models_get_max_completion_tokens_after_one_rejection(monkeypatch):
                            b"'max_completion_tokens' instead."))
         return _Response(OK)
 
-    monkeypatch.setattr(providers.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(providers, "_safe_urlopen", urlopen)
     provider = OpenAICompatibleProvider(model="new-model", api_key="k")
     assert provider.complete("s", "u", max_tokens=100) == "تم"
     assert bodies[-1]["max_completion_tokens"] == 100 and "temperature" not in bodies[-1]

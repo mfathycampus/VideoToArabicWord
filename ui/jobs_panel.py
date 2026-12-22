@@ -74,6 +74,8 @@ class JobsPanelMixin:
             QMessageBox.StandardButton.Yes)
         if answer != QMessageBox.StandardButton.Yes:
             return
+        if not self._confirm_egress():
+            return
         self._start_batch(sources)
 
     def _start_batch(self, sources) -> None:

@@ -45,8 +45,14 @@ CLOUD_PROVIDERS = {"anthropic", "maeen_managed", "openai",
 
 
 def default_audit_dir() -> Path:
-    """مجلد السجلّ المركزي — يجمع كل مهامّ الجهاز في ملفّ واحد."""
-    override = os.environ.get("VTAD_AUDIT_DIR", "").strip()
+    """مجلد السجلّ المركزي — يجمع كل مهامّ الجهاز في ملفّ واحد.
+
+    تجاوز البيئة للاختبار من المصدر فقط: في النسخة المبنية يستطيع
+    مستخدمٌ عادي تحويل السجلّ إلى مجلد يملكه فيُخفيه عن مسؤول الامتثال.
+    """
+    import sys
+    override = ("" if getattr(sys, "frozen", False)
+                else os.environ.get("VTAD_AUDIT_DIR", "").strip())
     if override:
         return Path(override)
     return Path.home() / ".config" / "video_ai_doc" / "audit"
@@ -90,9 +96,15 @@ class AuditRecord:
     egress_requests: int = 0
     egress_categories: Dict[str, int] = field(default_factory=dict)
     egress_content_sha256: str = ""
+    #: إخفاء الأسماء مفعّل: أسماء الملفات والمخرجات تُنقّى بالأسماء أيضًا.
+    anonymize_names: bool = False
 
     def as_line(self) -> Dict:
         from video.sensitive import scrub_sensitive_text
+
+        def clean(value):
+            # السجل يُشارك للامتثال: الأسماء تُنقّى دائمًا لا بشرط إعداد.
+            return scrub_sensitive_text(value, detect_names=True)
 
         return {
             "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -102,11 +114,11 @@ class AuditRecord:
             "user": _identity_hash(_current_user()),
             "host": _identity_hash(_hostname()),
             "os": f"{platform.system()} {platform.release()}",
-            "source_name": scrub_sensitive_text(self.source_name),
+            "source_name": clean(self.source_name),
             "source_bytes": self.source_bytes,
             "duration_seconds": round(self.duration_seconds, 2),
-            "job_dir": scrub_sensitive_text(self.job_dir),
-            "outputs": [scrub_sensitive_text(o) for o in self.outputs],
+            "job_dir": clean(self.job_dir),
+            "outputs": [clean(o) for o in self.outputs],
             "engine": self.engine,
             "model": self.model,
             "text_left_device": self.text_left_device,
@@ -119,7 +131,7 @@ class AuditRecord:
             "egress_categories": self.egress_categories,
             "egress_content_sha256": self.egress_content_sha256,
             "status": self.status,
-            "error": scrub_sensitive_text(self.error[:300]),
+            "error": clean(self.error[:300]),
             "elapsed_seconds": round(self.elapsed_seconds, 1),
             "stage_seconds": self.stage_seconds,
         }
@@ -156,9 +168,18 @@ def cloud_providers_in_use(config) -> List[str]:
     غادر الجهاز وهو لم يغادر — وهذا أسوأ من لا سجلّ.
     """
     names: List[str] = []
+    document = getattr(config, "document", None)
+    translation = bool(
+        getattr(document, "translate_to", None)
+        and getattr(document, "export_subtitles", True))
     for section in ("rewrite", "study"):
         settings = getattr(config, section, None)
-        if settings is None or not getattr(settings, "enabled", False):
+        if settings is None:
+            continue
+        # الترجمة تستعمل مزوّد الحزمة التعليمية ولو الحزمة معطّلة،
+        # فهي مسار خروج مستقل يجب أن يظهر في «المسموح» وفحص السياسة.
+        if not getattr(settings, "enabled", False) and not (
+                section == "study" and translation):
             continue
         provider = str(getattr(settings, "provider", "")).strip().lower()
         cloud = provider in CLOUD_PROVIDERS
@@ -173,23 +194,107 @@ def cloud_providers_in_use(config) -> List[str]:
     return names
 
 
+#: حدّ نمو السجلّ المركزي/المهمة: عند تجاوزه يُدوَّر إلى ``audit.1.jsonl``
+#: (نسخة سابقة واحدة) فلا يمتلئ القرص صمتًا ولا يضيع التاريخ كله.
+MAX_AUDIT_BYTES = 10 * 1024 * 1024
+
+
+def _last_line_hash(path: Path) -> str:
+    """بصمة آخر سطر صالح — سلسلة سلامة تكشف حذف/تعديل سطر سابق."""
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as handle:
+            handle.seek(max(0, size - 65536))
+            tail = handle.read().decode("utf-8", "replace")
+        for line in reversed(tail.splitlines()):
+            try:
+                data = json.loads(line)
+            except Exception:
+                continue
+            return str(data.get("line_hash") or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _append_line(directory: Path, payload: dict) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        directory.chmod(0o700)
+    except OSError:
+        pass
+    path = directory / AUDIT_FILENAME
+    if path.is_file() and path.stat().st_size >= MAX_AUDIT_BYTES:
+        os.replace(path, directory / "audit.1.jsonl")
+    import hashlib
+    body = dict(payload)
+    body["prev_hash"] = _last_line_hash(path)
+    canonical = json.dumps(body, ensure_ascii=False, sort_keys=True)
+    body["line_hash"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(body, ensure_ascii=False) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+    return path
+
+
 def write(record: AuditRecord, *extra_dirs: Path) -> List[Path]:
     """يُلحق السطر بالسجلّ المركزي وبكل مجلد إضافي. لا يرمي أبدًا."""
-    line = json.dumps(record.as_line(), ensure_ascii=False) + "\n"
+    payload = record.as_line()
     written: List[Path] = []
+    seen = set()
     targets = [default_audit_dir(), *[Path(d) for d in extra_dirs if d]]
     for directory in targets:
         try:
-            directory.mkdir(parents=True, exist_ok=True)
-            path = directory / AUDIT_FILENAME
-            with open(path, "a", encoding="utf-8") as handle:
-                handle.write(line)
-            written.append(path)
+            key = str(Path(directory).resolve())
+        except OSError:
+            key = str(directory)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            written.append(_append_line(Path(directory), payload))
         except Exception as exc:
-            # سجلّ التدقيق لا يُفشل مهمّة. مجلدٌ للقراءة فقط على جهاز
-            # مُدار شائع، وإسقاط المعالجة عليه عقابٌ بلا فائدة.
             logger.warning(f"تعذّرت كتابة سجلّ التدقيق في {directory}: {exc}")
     return written
+
+
+def export_csv(directory: Optional[Path] = None) -> Optional[Path]:
+    """يصدّر السجلّ المركزي CSV يفتحه Excel — لمسؤول الامتثال."""
+    import csv
+    source = (Path(directory) if directory else default_audit_dir()) / AUDIT_FILENAME
+    if not source.is_file():
+        return None
+    rows = []
+    fields: List[str] = []
+    for line in source.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(row, dict):
+            continue
+        rows.append(row)
+        for key in row:
+            if key not in fields:
+                fields.append(key)
+    target = source.with_name("audit.csv")
+    with open(target, "w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({k: (json.dumps(v, ensure_ascii=False)
+                                 if isinstance(v, (list, dict)) else v)
+                             for k, v in row.items()})
+    try:
+        target.chmod(0o600)
+    except OSError:
+        pass
+    return target
 
 
 def _writable(directory: Path) -> bool:
@@ -264,7 +369,9 @@ def record_job(config, source: Path, job_dir: Optional[Path] = None,
         text_left_device=False,
         engine=str(getattr(getattr(config, "whisper", None), "engine", "")),
         model=str(getattr(getattr(config, "whisper", None), "model_size", "")),
-        job_dir=str(job_dir or ""))
+        job_dir=str(job_dir or ""),
+        anonymize_names=bool(getattr(
+            getattr(config, "document", None), "anonymize_names", False)))
     try:
         record.source_bytes = Path(source).stat().st_size
     except Exception:

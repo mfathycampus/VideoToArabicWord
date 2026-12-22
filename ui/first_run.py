@@ -138,9 +138,9 @@ class FirstRunWizard(QDialog):
 
     def _model_page(self) -> QWidget:
         page, layout = self._page("نموذج التفريغ")
-        note = QLabel("التفريغ يعمل على جهازك بلا إنترنت، ويحتاج نموذجًا يُنزَّل "
-                      "مرّة واحدة. هذه المرّة الوحيدة التي يتصل فيها البرنامج "
-                      "بالشبكة.")
+        note = QLabel("التفريغ يعمل على جهازك، ويحتاج نموذجًا يُنزَّل مرّة "
+                      "واحدة من HuggingFace. اتصالات أخرى (ترخيص وتحديث "
+                      "ومعالجة سحابية اختيارية) مذكورة في سياسة الخصوصية.")
         note.setWordWrap(True)
         layout.addWidget(note)
 
@@ -197,8 +197,8 @@ class FirstRunWizard(QDialog):
 
     def _ready_page(self) -> QWidget:
         page, layout = self._page("كل شيء جاهز")
-        text = QLabel("اختر تسجيلًا واضغط «ابدأ المعالجة». من الآن يعمل "
-                      "البرنامج بلا إنترنت.")
+        text = QLabel("اختر تسجيلًا واضغط «ابدأ المعالجة». التفريغ يعمل "
+                      "على جهازك.")
         text.setWordWrap(True)
         layout.addWidget(text)
         self.finish_button = QPushButton("ابدأ")

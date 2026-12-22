@@ -190,11 +190,15 @@ class CohereArabicEngine(ASREngine):
         auth = {"token": token} if token else {}
 
         try:
+            # بلا إذن تنزيل صريح: محلي فقط، فلا تنزيل 4.5GB صامت
+            # ولا فحص تحديث عند كل تحميل ولا إرسال رمز HF.
+            local_only = not getattr(self, "allow_download", False)
             self._processor = AutoProcessor.from_pretrained(
-                self.model_id, **auth)
+                self.model_id, local_files_only=local_only, **auth)
             self._model = CohereAsrForConditionalGeneration.from_pretrained(
                 self.model_id,
                 dtype=torch.float16 if resolved == "cuda" else torch.float32,
+                local_files_only=local_only,
                 **auth,
             ).to(resolved)
         except Exception as exc:

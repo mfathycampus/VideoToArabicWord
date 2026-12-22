@@ -128,6 +128,7 @@ class MeetingRecorder:
             raise RecordingToolUnavailableError(
                 "تسجيل الشاشة معطّل بسياسة الجهاز.")
         exe = self.tool_path()
+        self._exe = exe
         if exe is None:
             raise RecordingToolUnavailableError(
                 "أداة التسجيل غير مثبّتة بعد.")
@@ -247,6 +248,9 @@ class MeetingRecorder:
             self._client.close()
         if self._process is not None:
             self._process.close()
+        exe = getattr(self, "_exe", None)
+        if exe is not None:
+            obs_config.clear_websocket_config(exe)
         self._client = self._process = self._recorder = None
 
     def _latest_recording(self, since: float) -> Optional[Path]:

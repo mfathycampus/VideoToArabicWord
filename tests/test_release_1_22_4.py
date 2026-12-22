@@ -65,7 +65,7 @@ IMAGE_PROMPT = [providers.text_part("صف اللقطة"),
     http.client.IncompleteRead(b""),
 ])
 def test_anthropic_no_response_is_retryable_and_recorded_as_sent(monkeypatch, exc):
-    monkeypatch.setattr(providers.urllib.request, "urlopen", _raising(exc))
+    monkeypatch.setattr(providers, "_safe_urlopen", _raising(exc))
     provider = AnthropicProvider(api_key="k")
     with pytest.raises(RewriteUnavailableError) as caught:
         provider.complete("s", "u", timeout=7)
@@ -76,7 +76,7 @@ def test_anthropic_no_response_is_retryable_and_recorded_as_sent(monkeypatch, ex
 
 
 def test_timeout_message_names_the_wait_and_says_the_text_left(monkeypatch):
-    monkeypatch.setattr(providers.urllib.request, "urlopen",
+    monkeypatch.setattr(providers, "_safe_urlopen",
                         _raising(TimeoutError("timed out")))
     with pytest.raises(RewriteUnavailableError) as caught:
         AnthropicProvider(api_key="k").complete("s", "u", timeout=7)
@@ -86,7 +86,7 @@ def test_timeout_message_names_the_wait_and_says_the_text_left(monkeypatch):
 
 
 def test_openai_compatible_timeout_is_retryable_and_recorded(monkeypatch):
-    monkeypatch.setattr(providers.urllib.request, "urlopen",
+    monkeypatch.setattr(providers, "_safe_urlopen",
                         _raising(TimeoutError("timed out")))
     provider = OpenAICompatibleProvider(model="m", api_key="k")
     with pytest.raises(RewriteUnavailableError) as caught:
@@ -96,7 +96,7 @@ def test_openai_compatible_timeout_is_retryable_and_recorded(monkeypatch):
 
 
 def test_ollama_timeout_is_a_readable_error_and_stays_local(monkeypatch):
-    monkeypatch.setattr(providers.urllib.request, "urlopen",
+    monkeypatch.setattr(providers, "_safe_urlopen",
                         _raising(TimeoutError("timed out")))
     with pytest.raises(RewriteUnavailableError) as caught:
         OllamaProvider().complete("s", "u")
@@ -110,7 +110,7 @@ def test_ollama_timeout_is_a_readable_error_and_stays_local(monkeypatch):
 ])
 def test_images_are_counted_once_when_the_body_read_times_out(monkeypatch, make):
     """انقطاعٌ أثناء قراءة الجسم يأتي بعد أن سُجّل الإرسال — لا يُعدّ مرّتين."""
-    monkeypatch.setattr(providers.urllib.request, "urlopen",
+    monkeypatch.setattr(providers, "_safe_urlopen",
                         lambda request, timeout=None: _HangsOnRead())
     with pytest.raises(RewriteUnavailableError):
         make().complete("s", IMAGE_PROMPT)
@@ -120,7 +120,7 @@ def test_images_are_counted_once_when_the_body_read_times_out(monkeypatch, make)
 
 def test_connection_failure_is_still_recorded_as_not_sent(monkeypatch):
     """``URLError`` = لم يُفتح اتصال. السلوك القديم باقٍ: لم يغادر شيء."""
-    monkeypatch.setattr(providers.urllib.request, "urlopen",
+    monkeypatch.setattr(providers, "_safe_urlopen",
                         _raising(urllib.error.URLError("no route")))
     with pytest.raises(RewriteUnavailableError):
         AnthropicProvider(api_key="k").complete("s", "u")
@@ -149,7 +149,7 @@ def test_retry_wrapper_retries_a_timeout(monkeypatch):
             raise TimeoutError("timed out")
         return _Ok()
 
-    monkeypatch.setattr(providers.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(providers, "_safe_urlopen", urlopen)
     monkeypatch.setattr(providers, "BACKOFF_SECONDS", 0)
     text = providers.complete_with_retry(AnthropicProvider(api_key="k"), "s", "u")
     assert text == "تم" and len(calls) == 2
@@ -175,7 +175,7 @@ def test_managed_waits_longer_than_the_server_budget(monkeypatch, asked, expecte
         seen.append(timeout)
         raise TimeoutError("timed out")
 
-    monkeypatch.setattr(providers.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(providers, "_safe_urlopen", urlopen)
     with pytest.raises(RewriteUnavailableError):
         _managed(monkeypatch).complete("s", "u", timeout=asked)
     assert seen == [expected]

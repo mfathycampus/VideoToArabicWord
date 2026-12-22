@@ -316,6 +316,31 @@ def require_secure_endpoint(url: str) -> None:
             "النص. استعمل https://، أو Ollama على هذا الجهاز.")
 
 
+class _NoCrossHostRedirect(urllib.request.HTTPRedirectHandler):
+    """تحويل لمضيف آخر لا يحمل المفتاح أو النص معه."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        from urllib.parse import urlsplit
+        old, new = urlsplit(req.full_url), urlsplit(newurl)
+        if new.hostname != old.hostname or (
+                old.scheme == "https" and new.scheme != "https"):
+            raise FatalProviderError(
+                "رفضنا تحويل طلب المزوّد إلى وجهة أخرى حمايةً للمفتاح والنص.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _env_api_key(name: str) -> Optional[str]:
+    """اسم متغير مفتاح فقط — ملف إعداد مُدسوس لا يسرّب HF_TOKEN كمفتاح."""
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]*_API_KEY", str(name or "")):
+        return None
+    return os.environ.get(name)
+
+
+def _safe_urlopen(request, timeout):
+    return urllib.request.build_opener(
+        _NoCrossHostRedirect()).open(request, timeout=timeout)
+
+
 def record_egress(provider: str, sent: bool, detail: str = "",
                   images: int = 0, categories: Optional[dict] = None,
                   content_sha256: str = "") -> None:
@@ -575,6 +600,10 @@ class OllamaProvider(LLMProvider):
         return any(hint in name for hint in _OLLAMA_VISION_HINTS)
 
     def is_available(self) -> bool:
+        if self.remote:
+            # لا ping تلقائي لخادم بعيد عند فتح الواجهة؛ الفشل الحقيقي
+            # يظهر عند الإرسال بعد الموافقة، وhttp البعيد مرفوض هناك.
+            return self.host.startswith("https://")
         try:
             with urllib.request.urlopen(f"{self.host}/api/tags", timeout=4) as r:
                 data = json.loads(r.read())
@@ -604,7 +633,7 @@ class OllamaProvider(LLMProvider):
             check_egress_gate()
         recorded = False
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with _safe_urlopen(request, timeout) as response:
                 if self.remote:
                     record_egress(self.info.name, True, images=images)
                     recorded = True
@@ -679,7 +708,7 @@ class OpenAICompatibleProvider(LLMProvider):
 
     @property
     def api_key(self) -> Optional[str]:
-        return self._explicit_key or os.environ.get(self.api_key_env)
+        return self._explicit_key or _env_api_key(self.api_key_env)
 
     def is_available(self) -> bool:
         return bool(self.api_key) and bool(self.base_url) and bool(self.model)
@@ -730,7 +759,7 @@ class OpenAICompatibleProvider(LLMProvider):
         check_egress_gate()
         recorded = False
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with _safe_urlopen(request, timeout) as response:
                 # الاتصال قام والردّ وصل ⇒ النصّ غادر الجهاز يقينًا.
                 record_egress(self.info.name, True, images=images)
                 recorded = True
@@ -987,7 +1016,7 @@ class AnthropicProvider(LLMProvider):
         تقديم الإعداد يجنّب أشهر التباس: ``setx`` لا يؤثر على البرامج
         المفتوحة، فيضبط المستخدم المفتاح ويظل يرى «غير مهيّأ».
         """
-        return self._explicit_key or os.environ.get(self.api_key_env)
+        return self._explicit_key or _env_api_key(self.api_key_env)
 
     def is_available(self) -> bool:
         """وجود المفتاح فقط — لا يُستهلك رصيد ولا يُرسل نص."""
@@ -1131,7 +1160,7 @@ class AnthropicProvider(LLMProvider):
         check_egress_gate()
         recorded = False
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with _safe_urlopen(request, timeout) as response:
                 record_egress(self.info.name, True, images=_body_images(body))
                 recorded = True
                 self._on_response_headers(getattr(response, "headers", None) or {})

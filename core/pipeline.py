@@ -473,6 +473,12 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         cancel_token = cancel_token or CancellationToken()
         from ai.providers import clear_sensitive_names, set_cancel_token
 
+        # سياسة الجهاز تمنع تنزيل النماذج: تُفرض هنا في كل مدخل
+        # (واجهة/دفعات/مجلد ليلي) لا في سؤال الواجهة وحده.
+        if "allow_model_download" in (
+                getattr(self.config, "policy_locked", {}) or {}):
+            allow_model_download = False
+
         clear_sensitive_names()
         set_cancel_token(cancel_token)
         clip = clip or ClipRange()
@@ -558,12 +564,12 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             return result
         except PipelineCancelledError:
             job.cancel()
-            if not self.config.application.keep_temp_on_success:
+            if not self.config.application.keep_temp_on_error:
                 self._cleanup_temp(getattr(job, "job_dir", None))
             logger.info("أُلغيت المهمة بطلب المستخدم.")
             raise
         except Exception as exc:
-            if not self.config.application.keep_temp_on_success:
+            if not self.config.application.keep_temp_on_error:
                 self._cleanup_temp(getattr(job, "job_dir", None))
             job.fail(f"{type(exc).__name__}: {exc}")
             logger.exception("فشل الـ pipeline")

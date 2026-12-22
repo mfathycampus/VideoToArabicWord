@@ -166,7 +166,7 @@ class ClipRange(BaseModel):
 class ApplicationConfig(BaseModel):
     language: str = "ar"
     output_dir: Path = Field(default_factory=lambda: Path.home() / "VideoToDocOutput")
-    keep_temp_on_error: bool = True
+    keep_temp_on_error: bool = False
     keep_temp_on_success: bool = False
     max_retries: int = 3
     # تنظيف الصوت قبل التفريغ (مرشّحات ffmpeg، بلا اعتمادية جديدة).
