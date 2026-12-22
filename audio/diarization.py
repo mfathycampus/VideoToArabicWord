@@ -152,7 +152,10 @@ def ensure_models(allow_download: bool, root: Optional[Path] = None,
     """يعيد مجلد النماذج بعد التأكّد من وجودها، وينزّل الناقص إن أُذن."""
     root = root or models_dir()
     root.mkdir(parents=True, exist_ok=True)
-    missing = [m for m in (*MODELS, *extra) if not model_path(m, root).is_file()]
+    # ملف صفر بايت «موجود» بلا محتوى: كان يمنع إعادة التنزيل للأبد.
+    missing = [m for m in (*MODELS, *extra)
+               if not model_path(m, root).is_file()
+               or model_path(m, root).stat().st_size == 0]
     if not missing:
         return root
     if not allow_download:
@@ -279,6 +282,7 @@ def diarize(wav_path: Path, num_speakers: int = 0,
                 raise InterruptedError("أُلغي تمييز المتحدّثين.")
             if time.monotonic() > deadline:
                 process.kill()
+                process.wait()
                 raise DiarizationFailed("تجاوز تمييز المتحدّثين المهلة.")
             time.sleep(0.2)
         output = (process.stdout.read() if process.stdout else b"").decode(

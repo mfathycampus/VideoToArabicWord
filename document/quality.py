@@ -448,9 +448,16 @@ def completeness(segments: Iterable, duration_seconds: Optional[float],
         # كلمة/دقيقة» و«106 ثوانٍ بلا تفريغ» ثلاث صيغ لحقيقة واحدة، وكلّها
         # توحي بعطلٍ لم يقع. رُصد (1.28.0، دليل Semesters).
         info["silent_source"] = True
-        warnings.append(
-            "silent_source: المصدر بلا كلام مسموع — المستند مبنيّ على الشاشة "
-            "وحدها؛ راجع خطواته مقابل اللقطات")
+        if times:
+            warnings.append(
+                "silent_source: المصدر بلا كلام مسموع — المستند مبنيّ على "
+                "الشاشة وحدها؛ راجع خطواته مقابل اللقطات")
+        else:
+            # مصدر صوتي صامت: لا شاشة ولا لقطات أصلًا، وقول «مبني على
+            # الشاشة» ادعاء بصري لم يحدث.
+            warnings.append(
+                "silent_source: المصدر بلا كلام مسموع ولا محتوى مرئي — "
+                "المستند يصرح بذلك؛ راجع التسجيل نفسه")
         return info, warnings
     if coverage < MIN_TRANSCRIPT_COVERAGE_PCT:
         warnings.append(

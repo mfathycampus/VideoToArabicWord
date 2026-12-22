@@ -25,7 +25,7 @@ VIDEO_SUFFIXES = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".flv",
                   ".ts", ".m4v", ".mpg", ".mpeg", ".3gp"}
 AUDIO_SUFFIXES = {".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg", ".opus",
                   ".wma", ".aiff", ".aif", ".amr", ".mka", ".oga", ".3ga",
-                  ".caf", ".ac3", ".m4b", ".mp2", ".au"}
+                  ".caf", ".ac3", ".dts", ".m4b", ".mp2", ".au", ".ra"}
 MEDIA_SUFFIXES = VIDEO_SUFFIXES | AUDIO_SUFFIXES
 
 ProgressFn = Callable[[int, int, str, float], None]

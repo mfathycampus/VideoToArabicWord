@@ -166,6 +166,9 @@ class DocumentGenerator:
         props.modified = _now
 
         cover_kwargs = {}
+        if metadata is not None and not metadata.has_video:
+            # غلاف مستند صوتي لا يعلن «محتوى مرئي» لم يحدث.
+            cover_kwargs["kicker"] = "تفريغ تسجيل صوتي"
         if plan.subtitle and _authored(plan):
             # نوع المستند («دليل إجرائي مصوّر») في شريط الغلاف بدل عبارة
             # عامّة، ولا يتكرّر سطرًا تحت العنوان.
@@ -180,7 +183,8 @@ class DocumentGenerator:
         document.sections[0].different_first_page_header_footer = True
 
         add_header(document, self.theme, plan.title)
-        add_page_number_footer(document, self.theme, self._footer_text(plan))
+        add_page_number_footer(document, self.theme,
+                               self._footer_text(plan, metadata))
 
         # فهرسٌ لا يملأ سطرين يأكل صفحة كاملة. رُصد على مخرج حقيقي:
         # سبع صفحات، **اثنتان منها** فهرسان بسطرٍ واحد لكلٍّ منهما —
@@ -267,7 +271,7 @@ class DocumentGenerator:
         return min(3.2, width * 1.35) if ratio >= 1.8 else width
 
     # ------------------------------------------------------------------
-    def _footer_text(self, plan: DocumentPlan) -> str:
+    def _footer_text(self, plan: DocumentPlan, metadata=None) -> str:
         """نصّ التذييل يسمّي المستند بنوعه.
 
         كان ثابتًا «تقرير تفريغ الفيديو» على كل صفحة — ومنها دليلٌ إجرائي
@@ -276,6 +280,9 @@ class DocumentGenerator:
         المستند الذي كتبه المؤلّف المرئي. ومن كتب نصًّا خاصًّا يبقى نصّه.
         """
         text = (self.config.footer_text or "").strip()
+        if (text in ("", LEGACY_FOOTER) and metadata is not None
+                and not metadata.has_video):
+            return "تقرير تفريغ تسجيل صوتي"
         if text in ("", LEGACY_FOOTER) and plan.subtitle and _authored(plan):
             if plan.generated_by == RECORDED:
                 return plan.subtitle.split(" — ")[0]

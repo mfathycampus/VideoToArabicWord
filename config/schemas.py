@@ -36,6 +36,10 @@ class VideoMetadata(BaseModel):
     has_audio: bool
     has_video: bool = True
     audio_sample_rate: Optional[int] = None
+    #: عدد المسارات الصوتية؛ الاستخراج يأخذ الأول ويُعلن ذلك إن تعددت.
+    audio_streams: int = 1
+    #: ترتيب المسار الصوتي المختار بين المسارات الصوتية (الافتراضي).
+    audio_stream_index: int = 0
     # الدوران المصرَّح به في الحاوية؛ OpenCV يتجاهله فنصححه يدويًا
     rotation: int = 0
     stored_width: Optional[int] = None

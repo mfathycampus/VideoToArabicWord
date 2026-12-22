@@ -140,11 +140,12 @@ def _broken(path: Path, exc: Exception) -> Policy:
                     allow_cloud_ai=False, allow_cloud_images=False,
                     allow_screen_guide=False, allow_usage_stats=False,
                     allow_model_download=False, allow_obs_download=False,
+                    allow_meeting_recording=False,
                     require_audit_log=True)
     policy.locked = {key: BROKEN_NOTICE for key in (
         "allow_cloud_ai", "allow_cloud_images", "allow_screen_guide",
         "allow_usage_stats", "allow_model_download", "allow_obs_download",
-        "require_audit_log")}
+        "allow_meeting_recording", "require_audit_log")}
     return policy
 
 
@@ -204,6 +205,8 @@ def load(path: Optional[Path] = None) -> Policy:
         # شيئًا، وrequire_*: false لا يلزم شيئًا.
         restrictive = (value is False if key.startswith("allow_")
                        else value is True if key.startswith("require_")
+                       # قائمة صيغ فارغة قفلٌ صريح «لا صيغ إضافية».
+                       else True if key == "lock_export_formats"
                        else bool(value))
         if restrictive:
             policy.locked[key] = policy.notice or "مفروض بسياسة الجهاز"

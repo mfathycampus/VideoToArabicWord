@@ -62,6 +62,8 @@ def default_audit_dir() -> Path:
 class AuditRecord:
     """سطرٌ واحد. الحقول مسطّحة عمدًا ليقرأها Excel بلا معالجة."""
     source_name: str = ""
+    #: ``audio`` | ``video`` من ميتاداتا المصدر الفعلية، فارغ قبل قراءتها.
+    source_type: str = ""
     source_bytes: int = 0
     duration_seconds: float = 0.0
     job_dir: str = ""
@@ -115,6 +117,7 @@ class AuditRecord:
             "host": _identity_hash(_hostname()),
             "os": f"{platform.system()} {platform.release()}",
             "source_name": clean(self.source_name),
+            "source_type": self.source_type,
             "source_bytes": self.source_bytes,
             "duration_seconds": round(self.duration_seconds, 2),
             "job_dir": clean(self.job_dir),
@@ -429,7 +432,8 @@ def record_job(config, source: Path, job_dir: Optional[Path] = None,
             left = bool(record.text_left_device or record.images_left_device)
         # 1.20.0: «كل إرسال فعلي يُسجَّل» — وعدٌ لا يتوقّف على خيار السجلّ
         # العام. المهمّة المحلّية بلا سجلّ إن عطّله المستخدم؛ ما خرج يُسجَّل.
-        if enabled or left:
+        if enabled or left or record.attempted_no_egress \
+                or record.permitted_providers:
             written = write(record, Path(record.job_dir) if record.job_dir else None)
             if left and not written:
                 logger.error("خرجت بيانات إلى مزوّد سحابي وتعذّرت كتابة سجلّ "
