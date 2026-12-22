@@ -180,7 +180,7 @@ _JS = """
     });
   }
   function seek(t){
-    if(!video){ pending=t; alert('اختر ملف الفيديو أولًا من أعلى الصفحة.'); return; }
+    if(!video){ pending=t; alert('اختر ملف التسجيل أولًا من أعلى الصفحة.'); return; }
     video.currentTime=t; video.play().catch(function(){});
     video.scrollIntoView({block:'nearest'});
   }
@@ -336,7 +336,7 @@ def _stamp_button(timestamp: Optional[float]) -> str:
     if not math.isfinite(float(timestamp)) or float(timestamp) < 0:
         return ""
     return (f'<button class="ts" data-t="{float(timestamp):.3f}" '
-            f'title="اقفز إلى هذه اللحظة في الفيديو">'
+            f'title="اقفز إلى هذه اللحظة في التسجيل">'
             f'{_esc(seconds_to_display(timestamp))}</button>')
 
 
@@ -355,7 +355,8 @@ def _render_block(block: DocumentBlock, images_dir: Path,
         text = (block.text or "").strip()
         if not text:
             return ""
-        return f'<p class="para" data-searchable>{_esc(text)}</p>'
+        return (f'<p class="para" data-searchable>{_esc(text)} '
+                f'{_stamp_button(block.timestamp)}</p>')
 
     if block.kind == "bullets":
         items = [b for b in (block.bullets or []) if (b or "").strip()]
@@ -378,7 +379,8 @@ def _render_block(block: DocumentBlock, images_dir: Path,
         if not text:
             return ""
         return (f'<div class="step"><span class="n">{step_number}</span>'
-                f'<p data-searchable>{_esc(text)}{_review_mark(block)}</p></div>')
+                f'<p data-searchable>{_esc(text)}{_review_mark(block)} '
+                f'{_stamp_button(block.timestamp)}</p></div>')
 
     if block.kind == "note":
         text = (block.text or "").strip()

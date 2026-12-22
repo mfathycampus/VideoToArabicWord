@@ -536,6 +536,7 @@ class OutputsMixin:
         failures: List[str] = []
         failure_reasons: Dict[str, str] = {}
         unavailable: Dict[str, str] = {}
+        skipped: Dict[str, str] = {}
         try:
             from document.exporters import ExportContext, write_exports
 
@@ -558,7 +559,7 @@ class OutputsMixin:
                     cancel_token=cancel_token,
                 ),
                 formats, failures=failures, unavailable=unavailable,
-                failure_reasons=failure_reasons)
+                failure_reasons=failure_reasons, skipped=skipped)
         except Exception as exc:
             if type(exc).__name__ == "PipelineCancelledError":
                 raise
@@ -567,6 +568,9 @@ class OutputsMixin:
                 f"output: تعذّرت الصيغ الإضافية ({'، '.join(formats)}) — المستند "
                 "كُتب كاملًا؛ التفاصيل في السجلّ")
             return []
+        for name, reason in skipped.items():
+            self._note_output_failure(
+                f"output: لم تُخرَج صيغة {name.upper()} — {reason}")
         for name, reason in unavailable.items():
             # اعتمادٌ غائب لا عطل: السبب وأمر التثبيت يصلان كما هما
             self._note_output_failure(

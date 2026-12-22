@@ -48,9 +48,13 @@ def build_chapters(plan: DocumentPlan,
         return []
 
     raw.sort(key=lambda item: item[0])
-    # الشرط الأول: البداية عند الصفر. إزاحة أول فصل أصدق من حقن فصل
-    # مُختلَق اسمه «مقدّمة» لا يقابله شيء في المستند.
-    raw[0] = (0.0, raw[0][1])
+    # الشرط الأول: البداية عند الصفر. تُزاح القائمة كلها بمقدار أول
+    # قسم (مقطع مقصوص/كلام يبدأ متأخرًا) لا أول فصل وحده، وإلا
+    # اختلطت توقيتات مطلقة بقائمة تبدأ من الصفر.
+    offset = raw[0][0]
+    if offset:
+        raw = [(start - offset, title) for start, title in raw]
+        duration_seconds = max(0.0, duration_seconds - offset)
 
     merged: List[Tuple[float, str]] = [raw[0]]
     folded: List[str] = []
@@ -96,8 +100,8 @@ def export(ctx: ExportContext) -> Optional[Path]:
             "تُخطّى قائمة الفصول (يوتيوب يرفض الأقصر).")
         return None
     path = ctx.sibling(".chapters.txt")
-    header = ("# الصق ما تحت هذا السطر في وصف الفيديو لتصير الفصول "
-              "قابلة للنقر على شريط التقدّم.\n")
+    header = ("# علامات زمنية: الصق ما تحت هذا السطر في وصف التسجيل "
+              "لتصير الفصول قابلة للنقر على شريط التقدّم.\n")
     atomic_write_text(path, header + render_chapters(chapters) + "\n")
     return path
 

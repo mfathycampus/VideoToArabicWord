@@ -226,3 +226,42 @@ def test_zero_byte_diarization_model_is_missing(tmp_path):
     with pytest.raises(Exception) as info:
         ensure_models(False, root=tmp_path)
     assert "غير مثبّت" in str(info.value)
+
+
+def test_subtitles_keep_numbered_speaker_on_turn_change():
+    from document.subtitles import build_cues
+
+    transcript = TranscriptionResult(
+        language="ar", full_text_raw="", full_text_clean="",
+        segments=[
+            AudioSegment(id=1, start=0, end=4, text_raw="هل نؤجل؟",
+                         text_clean="هل نؤجل؟", speaker="متحدث 1"),
+            AudioSegment(id=2, start=4, end=8, text_raw="نعم، للأحد.",
+                         text_clean="نعم، للأحد.", speaker="متحدث 2"),
+        ])
+    cues = build_cues(transcript)
+    assert cues[0][2].startswith("متحدث 1:")
+    assert cues[1][2].startswith("متحدث 2:")
+
+
+def test_chapters_shift_whole_list_not_first_only():
+    from config.schemas import DocumentPlan, DocumentSection
+    from document.exporters.chapters_export import build_chapters
+
+    plan = DocumentPlan(title="اجتماع", sections=[
+        DocumentSection(title="أ", start_timestamp=1800),
+        DocumentSection(title="ب", start_timestamp=2400),
+        DocumentSection(title="ج", start_timestamp=3000)])
+    assert build_chapters(plan, 3600) == [(0, "أ"), (600, "ب"), (1200, "ج")]
+
+
+def test_pptx_note_reaches_slide_bullets():
+    from config.schemas import DocumentBlock, DocumentSection
+    from document.exporters.pptx_export import section_bullets
+
+    section = DocumentSection(title="قرارات", blocks=[
+        DocumentBlock(kind="note", text="قررنا تأجيل الإطلاق إلى الأحد."),
+        DocumentBlock(kind="paragraph",
+                      text="ناقش الفريق خطة الإطلاق والميزانية مطولًا اليوم.")])
+    bullets = section_bullets(section)
+    assert bullets and "تأجيل الإطلاق" in bullets[0]
