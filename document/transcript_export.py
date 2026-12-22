@@ -48,8 +48,9 @@ def _paragraphs(transcript: TranscriptionResult
             buffer, start = [], None
         if start is None:
             start = segment.start
-        if new_turn and (segment.speaker or "").strip():
-            text = f"{segment.speaker.strip()}: {text}"
+        speaker = (segment.speaker or "").strip()
+        if new_turn and speaker:
+            text = f"{speaker}: {text}"
         buffer.append(text)
         previous_end = segment.end
 
