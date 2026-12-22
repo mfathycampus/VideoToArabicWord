@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import errno
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence
@@ -36,10 +38,37 @@ class BatchResult:
     output: Optional[Path] = None
     error: Optional[str] = None
     job_dir: Optional[Path] = None
+    #: خطأ منهجي/عابر (رصيد، قرص، إلغاء): المراقب لا يسمّمه في
+    #: السجل فاشلًا نهائيًا، فيُعاد بعد إصلاح السبب.
+    fatal: bool = False
 
 
 def is_audio(path: Path) -> bool:
     return path.suffix.lower() in AUDIO_SUFFIXES
+
+
+def _walk(folder: Path, recursive: bool) -> List[Path]:
+    """ملفات المجلد؛ لا تتبّع لمجلدات روابط رمزية في الجمع المتداخل.
+
+    رابط رمزي داخل مجلد مقرّر قد يخرج بالجمع إلى موضع غير مقصود
+    (مجلد نظام أو مشاركة أخرى) فيُعالج ما لم يضعه المستخدم هنا.
+    """
+    if not recursive:
+        return list(folder.iterdir())
+    found: List[Path] = []
+    stack = [folder]
+    while stack:
+        current = stack.pop()
+        try:
+            children = list(current.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            if child.is_dir() and not child.is_symlink():
+                stack.append(child)
+            elif child.is_file():
+                found.append(child)
+    return found
 
 
 def ignored_files(folder: Path, recursive: bool = False) -> List[Path]:
@@ -51,9 +80,8 @@ def ignored_files(folder: Path, recursive: bool = False) -> List[Path]:
     folder = Path(folder)
     if not folder.is_dir():
         return []
-    walker = folder.rglob("*") if recursive else folder.iterdir()
     return sorted(
-        (p for p in walker
+        (p for p in _walk(folder, recursive)
          if p.is_file() and not p.name.startswith(".")
          and p.suffix.lower() not in MEDIA_SUFFIXES),
         key=lambda p: p.name)
@@ -72,10 +100,10 @@ def iter_media(folder: Path, recursive: bool = False) -> List[Path]:
     folder = Path(folder)
     if not folder.is_dir():
         return []
-    walker = folder.rglob("*") if recursive else folder.iterdir()
     media = sorted(
-        (p for p in walker
-         if p.is_file() and p.suffix.lower() in MEDIA_SUFFIXES),
+        (p for p in _walk(folder, recursive)
+         if p.is_file() and not p.name.startswith(".")
+         and p.suffix.lower() in MEDIA_SUFFIXES),
         key=lambda p: p.name)
     ignored = ignored_files(folder, recursive)
     if ignored:
@@ -86,6 +114,51 @@ def iter_media(folder: Path, recursive: bool = False) -> List[Path]:
             f"مدعوم: {names}{more}. أعد تسمية الفيديو منها إلى .mp4 "
             "إن كان MP4 أو حوّله إلى MP4 (H.264).")
     return media
+
+
+def batch_estimate(sources: Sequence[Path]) -> tuple:
+    """(عدد الملفات، مجموع بايتاتها) — تقدير ما قبل البدء المتاح.
+
+    مدة المعالجة واستهلاك الرصيد لا يُقدَّران بصدق قبل التفريغ،
+    فيُعلن غياب التقدير بدل رقم مختلق.
+    """
+    total = 0
+    for source in sources:
+        try:
+            total += Path(source).stat().st_size
+        except OSError:
+            pass
+    return len(sources), total
+
+
+def _is_fatal_for_batch(exc: Exception) -> Optional[str]:
+    """خطأ يُصيب كل ملف تالٍ بالسبب نفسه: إكمال الدفعة هدر أو ضرر."""
+    if type(exc).__name__ == "FatalProviderError" or any(
+            base.__name__ == "FatalProviderError"
+            for base in type(exc).__mro__):
+        return "توقّفت الدفعة: سبب منهجي يصيب كل ملف تالٍ (رصيد/مفتاح/خدمة)"
+    if isinstance(exc, OSError) and exc.errno in (
+            errno.ENOSPC, errno.EDQUOT):
+        return "توقّفت الدفعة: القرص ممتلئ"
+    return None
+
+
+def _write_summary(output_dir: Path, results: List[BatchResult]) -> None:
+    """ملخص يبقى بعد إغلاق النافذة: نجح/فشل/لم يُحاوَل وأسبابه."""
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        ok = sum(1 for r in results if r.ok)
+        lines = [f"ملخص الدفعة: نجح {ok} من {len(results)}", ""]
+        for r in results:
+            detail = (r.output.name if r.ok and r.output
+                      else (r.error or ""))
+            lines.append(f"{'✓' if r.ok else '✗'} {r.source.name} — {detail}")
+        target = output_dir / "ملخص-الدفعة.txt"
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.replace(tmp, target)
+    except Exception as exc:
+        logger.warning(f"تعذّر كتابة ملخص الدفعة: {exc}")
 
 
 def process_folder(
@@ -123,13 +196,29 @@ def process_folder(
     if transcriber is not None:
         transcriber.keep_model_loaded = True
 
+    stop_reason: Optional[str] = None
     for index, source in enumerate(sources, start=1):
+        if stop_reason is not None:
+            result = BatchResult(
+                source=source, ok=False, fatal=True,
+                error=f"لم يُحاوَل — {stop_reason}")
+            results.append(result)
+            if on_file_done:
+                on_file_done(result)
+            continue
         if cancel_token and cancel_token.is_cancelled():
             logger.info("أُلغيت الدفعة بطلب المستخدم.")
-            break
+            stop_reason = "أُلغيت الدفعة بطلب المستخدم"
+            result = BatchResult(
+                source=source, ok=False, fatal=True,
+                error=f"لم يُحاوَل — {stop_reason}")
+            results.append(result)
+            if on_file_done:
+                on_file_done(result)
+            continue
 
         logger.info(f"[{index}/{total}] {source.name}")
-        job_dir = pipeline.job_dir_for(source, clip)
+        job_dir = None
 
         def progress(pct: float, _message: str, _name=source.name,
                      _index=index) -> None:
@@ -137,6 +226,9 @@ def process_folder(
                 on_progress(_index, total, _name, pct)
 
         try:
+            # داخل try: بصمة المصدر تفتح الملف، وملف بلا صلاحية
+            # واحد لا يسقط الدفعة كلها.
+            job_dir = pipeline.job_dir_for(source, clip)
             output = pipeline.run(
                 source,
                 cancel_token=cancel_token,
@@ -149,18 +241,32 @@ def process_folder(
                                  job_dir=job_dir)
         except PipelineCancelledError:
             logger.info("أُلغيت الدفعة أثناء معالجة ملف.")
-            results.append(BatchResult(source=source, ok=False,
-                                       error="أُلغيت", job_dir=job_dir))
-            break
+            result = BatchResult(source=source, ok=False,
+                                 error="أُلغيت أثناء المعالجة",
+                                 job_dir=job_dir, fatal=True)
+            results.append(result)
+            if on_file_done:
+                on_file_done(result)
+            stop_reason = "أُلغيت الدفعة بطلب المستخدم"
+            continue
         except Exception as exc:
             # ملف تالف بين عشرين سليمًا يجب ألا يُضيّع الليلة كلها
             logger.warning(f"فشل {source.name}: {type(exc).__name__}: {exc}")
             result = BatchResult(source=source, ok=False,
                                  error=f"{type(exc).__name__}: {exc}",
                                  job_dir=job_dir)
+            fatal = _is_fatal_for_batch(exc)
+            result.fatal = bool(fatal)
+            if fatal:
+                # نفاد رصيد/قرص ممتلئ: كل ملف تالٍ سيفشل بالسبب
+                # نفسه، ومحاولته قد تخصم أو تملأ أكثر. الباقي
+                # يُبلَّغ «لم يُحاوَل» لا فشلًا لكل ملف.
+                stop_reason = fatal
+                logger.warning(fatal)
 
         results.append(result)
         if on_file_done:
             on_file_done(result)
 
+    _write_summary(Path(output_dir), results)
     return results

@@ -58,18 +58,29 @@ class JobsPanelMixin:
             self, "اختر مجلد الوسائط", str(Path.home()))
         if not folder:
             return
+        from core.batch import ignored_files
+
         sources = iter_media(Path(folder))
+        ignored = ignored_files(Path(folder))
         if not sources:
             QMessageBox.information(
                 self, "لا توجد ملفات",
                 "لم يُعثر على ملفات فيديو أو صوت في هذا المجلد.")
             return
 
+        from core.batch import batch_estimate
+
+        _count, _size = batch_estimate(sources)
         answer = QMessageBox.question(
             self, "معالجة دفعية",
-            f"سيُعالَج {len(sources)} ملفًا واحدًا تلو الآخر:\n\n"
+            f"سيُعالَج {len(sources)} ملفًا ({_size / 1e9:.2f}GB) "
+            "واحدًا تلو الآخر. مدة المعالجة واستهلاك الرصيد "
+            "لا يُقدَّران قبل التفريغ:\n\n"
             + "\n".join(f"  • {p.name}" for p in sources[:8])
             + (f"\n  … و{len(sources) - 8} غيرها" if len(sources) > 8 else "")
+            + ("\nلن يُعالج لامتداد غير مدعوم: "
+               + "، ".join(p.name for p in ignored[:5]) if ignored else "")
+            + "\nالمستوى الأول من المجلد فقط؛ المجلدات الفرعية لا تُعالج."
             + "\n\nفشل ملف لا يوقف البقية. هل نبدأ؟",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes)

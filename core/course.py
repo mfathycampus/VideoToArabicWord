@@ -28,14 +28,14 @@ from utils.logger import logger
 #: الأمر لا التسمية هو المهمّ: تقريرٌ يقول «ينقص كذا» بلا أن يقول كيف
 #: يُستدرَك يترك القارئ حيث وجده.
 EXPECTED_OUTPUTS: Dict[str, tuple] = {
-    ".docx": ("مستند Word", ""),
-    ".html": ("صفحة تفاعلية", "--export html"),
-    ".pdf": ("ملف PDF", "--export pdf"),
-    ".pptx": ("شرائح", "--export pptx"),
-    ".srt": ("ترجمة", ""),
-    ".scorm.zip": ("حزمة SCORM", "--export scorm"),
-    ".study.html": ("دليل مذاكرة", "--study"),
-    ".flashcards.csv": ("بطاقات", "--study"),
+    ".docx": ("مستند Word", "أعد بناء المستند من «المهام السابقة» في الواجهة"),
+    ".html": ("صفحة تفاعلية", "python -m tools.run_pipeline --rebuild <مجلد المهمة> --export html"),
+    ".pdf": ("ملف PDF", "python -m tools.run_pipeline --rebuild <مجلد المهمة> --export pdf"),
+    ".pptx": ("شرائح", "python -m tools.run_pipeline --rebuild <مجلد المهمة> --export pptx"),
+    ".srt": ("ترجمة", "أعد بناء المستند من «المهام السابقة» في الواجهة"),
+    ".scorm.zip": ("حزمة SCORM", "python -m tools.run_pipeline --rebuild <مجلد المهمة> --export scorm"),
+    ".study.html": ("دليل مذاكرة", "فعّل الحزمة التعليمية وأعد معالجة الملف (لا تُبنى من إعادة البناء وحدها)"),
+    ".flashcards.csv": ("بطاقات", "فعّل الحزمة التعليمية وأعد معالجة الملف (لا تُبنى من إعادة البناء وحدها)"),
 }
 
 
@@ -104,10 +104,55 @@ def _read_json(path: Path) -> Optional[dict]:
     if not path.is_file():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except Exception as exc:
         logger.warning(f"تعذّرت قراءة {path.name}: {exc}")
         return None
+    if not isinstance(data, dict):
+        logger.warning(f"بنية {path.name} ليست قاموسًا، تُتجاهل.")
+        return None
+    return data
+
+
+def _as_float(value) -> float:
+    try:
+        return float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _as_list(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def expected_outputs_for(config=None) -> Dict[str, tuple]:
+    """ما يُحسب نقصُه: بما اختاره المستخدم وتسمح به باقته فقط.
+
+    القائمة الثابتة كانت تطالب كل محاضرة بـSCORM وشرائح ودليل
+    مذاكرة ولو باقتها لا تسمح أو لم يخترها صاحبها، فيبدو مقرّر
+    مكتمل ناقصًا دائمًا ويُطلب منه ما لا يستطيع تنفيذه.
+    """
+    from licensing import app_gate
+
+    document = getattr(config, "document", None)
+    formats = {str(f).strip().lower()
+               for f in (getattr(document, "export_formats", None)
+                         or ["html", "pdf"])}
+    study_on = bool(getattr(getattr(config, "study", None),
+                            "enabled", False))
+    wanted = {".srt"}
+    if app_gate.export_allowed("docx"):
+        wanted.add(".docx")
+    for fmt, suffix in (("html", ".html"), ("pdf", ".pdf"),
+                        ("pptx", ".pptx")):
+        if fmt in formats and app_gate.export_allowed(fmt):
+            wanted.add(suffix)
+    if "scorm" in formats and app_gate.feature_allowed("education"):
+        wanted.add(".scorm.zip")
+    if study_on and app_gate.feature_allowed("education"):
+        wanted.update({".study.html", ".flashcards.csv"})
+    return {s: EXPECTED_OUTPUTS[s] for s in EXPECTED_OUTPUTS
+            if s in wanted}
 
 
 def _present_outputs(job_dir: Path) -> List[str]:
@@ -117,7 +162,24 @@ def _present_outputs(job_dir: Path) -> List[str]:
     يمنع احتساب دليل المذاكرة صفحةً تفاعلية.
     """
     found: List[str] = []
-    names = [path.name for path in job_dir.iterdir() if path.is_file()]
+    try:
+        paths = [path for path in job_dir.iterdir() if path.is_file()]
+    except OSError:
+        return found
+    # فارغ أو ترجمة بلغة أخرى (.en.srt) لا يغطي غياب الأصل،
+    # والامتداد بحروف كبيرة على ويندوز موجود لا مفقود.
+    import re as _re
+
+    names = []
+    for path in paths:
+        try:
+            if path.stat().st_size == 0:
+                continue
+        except OSError:
+            continue
+        if _re.search(r"\.[a-z]{2}\.srt$", path.name.lower()):
+            continue
+        names.append(path.name.lower())
     for suffix in sorted(EXPECTED_OUTPUTS, key=len, reverse=True):
         matched = [name for name in names if name.endswith(suffix)]
         if matched:
@@ -126,38 +188,44 @@ def _present_outputs(job_dir: Path) -> List[str]:
     return found
 
 
-def _row_from_job(job: JobSummary) -> LectureRow:
+def _row_from_job(job: JobSummary,
+                  expected: Optional[Dict[str, tuple]] = None) -> LectureRow:
     row = LectureRow(
         name=job.name, job_dir=job.job_dir, status=job.status,
         status_label=job.status_label, progress=job.progress,
         stage=job.stage or "", last_error=job.last_error or "")
 
     metadata = _read_json(job.job_dir / "metadata.json") or {}
-    row.duration_seconds = float(metadata.get("duration_seconds") or 0.0)
+    row.duration_seconds = _as_float(metadata.get("duration_seconds"))
 
     plan = _read_json(job.job_dir / "plan.json") or {}
-    sections = plan.get("sections") or []
+    sections = [s for s in _as_list(plan.get("sections"))
+                if isinstance(s, dict)]
     row.sections = len(sections)
     row.figures = sum(1 for section in sections
-                      for block in (section.get("blocks") or [])
-                      if block.get("kind") == "figure")
+                      for block in _as_list(section.get("blocks"))
+                      if isinstance(block, dict)
+                      and block.get("kind") == "figure")
     score = plan.get("quality_score")
-    row.quality_score = float(score) if score is not None else None
-    row.quality_warnings = [str(w) for w in (plan.get("quality_warnings") or [])]
+    row.quality_score = _as_float(score) if score is not None else None
+    row.quality_warnings = [str(w) for w in
+                            _as_list(plan.get("quality_warnings"))]
 
     study = _read_json(job.job_dir / "study.json") or {}
-    row.questions = len(study.get("questions") or [])
-    row.glossary = len(study.get("glossary") or [])
+    row.questions = len(_as_list(study.get("questions")))
+    row.glossary = len(_as_list(study.get("glossary")))
 
     row.outputs = _present_outputs(job.job_dir)
     # النقص يُحسب للمكتملة وحدها: محاضرةٌ توقّفت في التفريغ ينقصها كل
     # شيء، وإدراج ذلك في التغطية يُغرق التقرير بضجيج نعرف سببه أصلًا.
     if row.is_complete:
-        row.missing = [s for s in EXPECTED_OUTPUTS if s not in row.outputs]
+        row.missing = [s for s in (expected or EXPECTED_OUTPUTS)
+                       if s not in row.outputs]
     return row
 
 
-def build_report(output_dir: Path, title: str = "") -> CourseReport:
+def build_report(output_dir: Path, title: str = "", config=None,
+                 expected: Optional[Dict[str, tuple]] = None) -> CourseReport:
     """يقرأ كل مهامّ مجلد الإخراج ويبني التقرير. لا يعالج ولا يغيّر شيئًا."""
     output_dir = Path(output_dir)
     report = CourseReport(title=title or output_dir.name,
@@ -175,7 +243,8 @@ def build_report(output_dir: Path, title: str = "") -> CourseReport:
     # الثانية نفسها، فترتيبٌ يعتمد على الوقت وحده يتبدّل بين تشغيلين
     # ويجعل «المحاضرة الثالثة» تظهر أولًا بلا سبب.
     jobs.sort(key=lambda job: (sort_key(job.updated_at), job.name))
-    report.lectures = [_row_from_job(job) for job in jobs]
+    expected = expected if expected is not None else expected_outputs_for(config)
+    report.lectures = [_row_from_job(job, expected) for job in jobs]
 
     for row in report.lectures:
         if not row.is_complete:

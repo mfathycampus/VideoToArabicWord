@@ -118,6 +118,12 @@ def read_job(job_dir: Path) -> Optional[JobSummary]:
                           source=None, document=None, updated_at=None,
                           last_error="تعذّرت قراءة job_state.json")
 
+    if not isinstance(state, dict):
+        return JobSummary(job_dir=job_dir, name=strip_source_fingerprint(job_dir.name),
+                          status="failed", status_label="حالة تالفة",
+                          stage=None, progress=0.0, source=None,
+                          document=None, updated_at=None,
+                          last_error="بنية job_state.json ليست قاموسًا")
     status = str(state.get("status", "queued"))
     source = state.get("video_path")
     updated = state.get("updated_at")
@@ -127,9 +133,11 @@ def read_job(job_dir: Path) -> Optional[JobSummary]:
         updated_at = None
 
     document = None
-    reference = (state.get("artifacts") or {}).get("document")
-    if reference and (job_dir / reference["filename"]).exists():
-        document = job_dir / reference["filename"]
+    artifacts = state.get("artifacts")
+    reference = artifacts.get("document") if isinstance(artifacts, dict) else None
+    if (isinstance(reference, dict) and reference.get("filename")
+            and (job_dir / str(reference["filename"])).exists()):
+        document = job_dir / str(reference["filename"])
     elif job_dir.exists():
         document = _first_existing(job_dir, (".docx",)) or _first_existing(
             job_dir, (".md", ".txt"))
@@ -140,11 +148,13 @@ def read_job(job_dir: Path) -> Optional[JobSummary]:
         status=status,
         status_label=STATUS_LABELS.get(status, status),
         stage=state.get("stage"),
-        progress=float(state.get("progress") or 0.0),
+        progress=(float(state["progress"])
+                  if isinstance(state.get("progress"), (int, float))
+                  else 0.0),
         source=Path(source) if source else None,
         document=document,
         updated_at=updated_at,
-        last_error=state.get("last_error"),
+        last_error=str(state["last_error"]) if state.get("last_error") else None,
     )
 
 

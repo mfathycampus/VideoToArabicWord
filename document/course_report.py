@@ -131,10 +131,19 @@ def _outputs_cell(row: LectureRow, base: Path) -> str:
         label = EXPECTED_OUTPUTS[suffix][0]
         if suffix not in row.outputs:
             continue
-        match = next((p for p in sorted(row.job_dir.iterdir())
-                      if p.is_file() and p.name.endswith(suffix)), None)
+        try:
+            candidates = sorted(row.job_dir.iterdir())
+        except OSError:
+            candidates = []
+        match = next((p for p in candidates
+                      if p.is_file() and p.name.lower().endswith(suffix)
+                      and p.stat().st_size > 0), None)
         if match is not None:
-            chips.append(f'<a href="{_esc(_rel(match, base))}">{_esc(label)}</a>')
+            from urllib.parse import quote
+
+            href = "/".join(quote(part) for part in
+                            _rel(match, base).split("/"))
+            chips.append(f'<a href="{_esc(href)}">{_esc(label)}</a>')
     # الناقص يظهر باهتًا لا يختفي: الفراغ يُقرأ «لم يُطلب»، والباهت
     # يُقرأ «مطلوب ولم يخرج» — وهو الفرق الذي يبني عليه القارئ قراره.
     for suffix in row.missing:
@@ -185,14 +194,18 @@ def _table(report: CourseReport, base: Path) -> str:
 
 
 def _coverage(report: CourseReport) -> str:
-    if not report.remedies:
+    if not report.total:
         return ('<div class="card"><div class="empty">'
-                'كل المحاضرات مكتملة وبكل مخرجاتها. ✓</div></div>')
+                'لا محاضرات في هذا المجلد بعد.</div></div>')
+    if not report.remedies and not report.incomplete and not any(
+            row.missing for row in report.lectures):
+        return ('<div class="card"><div class="empty">'
+                'كل المحاضرات مكتملة وبكل مخرجاتها المطلوبة. ✓</div></div>')
     items = "".join(
         f'<li><code>{_esc(remedy)}</code>'
         f'<span class="num">{count} محاضرة</span></li>'
         for remedy, count in sorted(report.remedies.items(),
-                                    key=lambda item: -item[1]))
+                                    key=lambda item: (-item[1], item[0])))
     return f'<div class="card"><ul class="rem">{items}</ul></div>'
 
 
@@ -206,7 +219,7 @@ def render_html(report: CourseReport, base: Optional[Path] = None) -> str:
         f"<title>تقرير المقرّر — {title}</title>\n<style>{_CSS}</style>\n"
         f'</head>\n<body>\n<header class="m"><div class="in">'
         f"<h1>تقرير المقرّر — {title}</h1>"
-        f'<div class="sub">{_esc(report.output_dir)}</div>'
+        f'<div class="sub">{report.completed} من {report.total} محاضرة مكتملة</div>'
         "</div></header>\n<div class=\"wrap\">"
         f"{_tiles(report)}"
         "<h2>المحاضرات</h2>"
