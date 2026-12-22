@@ -24,3 +24,17 @@ def test_manifest_identifier_escaped():
 def test_csv_formula_neutralized():
     assert _csv_safe("=SUM(A1)") == "'=SUM(A1)"
     assert _csv_safe("نص عادي") == "نص عادي"
+
+from licensing.entitlements import resolve, can_export, upgrade_message
+
+def test_signed_wider_contract_capped_for_solo():
+    ent = resolve("solo", {"entitlements": {
+        "exports": ["scorm", "study", "flashcards", "pdf"],
+        "scorm": True, "education": True}})
+    assert not ent["education"] and not ent["scorm"]
+    assert not can_export(ent, "scorm")
+    assert can_export(ent, "pdf")
+
+def test_study_upgrade_message_names_education_plan():
+    assert "التعليمية" in upgrade_message("study")
+    assert "التعليمية" in upgrade_message("flashcards")

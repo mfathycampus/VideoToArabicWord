@@ -58,7 +58,7 @@ _LEGACY: Entitlements = {"exports": ALL_EXPORTS, "scorm": True,
                          "screen_guide_trial_uses": 0, "watermark": False,
                          "devices": 0, "managed_minutes": 0}
 
-_FEATURE_AR = {"scorm": "حزم SCORM", "education": "الحزمة التعليمية",
+_FEATURE_AR = {"scorm": "حزم SCORM", "study": "دليل المذاكرة", "flashcards": "بطاقات Anki", "education": "الحزمة التعليمية",
                "batch": "المعالجة الجماعية", "translation": "الترجمة",
                "screen_guide": "«سجّلني»"}
 _BOOL_KEYS = ("scorm", "education", "batch", "translation",
@@ -89,9 +89,13 @@ def resolve(tier: str, extra: dict | None = None) -> Entitlements:
     if (extra or {}).get("watermark") is not None:
         base["watermark"] = bool((extra or {})["watermark"]) or base["watermark"]
     if (tier or "") in ("free", "solo", "managed"):
-        # «سجّلني» للتعليمية والفرق فقط، بلا تجربة لمرة واحدة.
+        # «سجّلني» والتعليم للتعليمية والفرق فقط، حتى لو وقّع عقد أوسع.
         base["screen_guide"] = False
         base["screen_guide_trial_uses"] = 0
+        base["education"] = False
+        base["scorm"] = False
+        base["exports"] = [e for e in base["exports"]
+                           if e not in ("scorm", "study", "flashcards")]
     if (tier or "") == "free":
         # سقفٌ صارم للمجانية: عقدٌ قديم/موقّع بصلاحيات أوسع لا يفتح ما
         # خارج الاتفاق (PDF فقط بعلامة، جهاز واحد، بلا «سجّلني» إطلاقًا).
