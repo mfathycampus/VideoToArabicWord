@@ -1,6 +1,6 @@
 {
   "_note": "عدد أخطاء mypy المسموح لكل ملف — لا يُرفع يدويًّا. python tools/typecheck.py --update بعد التنظيف.",
-  "total": 38,
+  "total": 37,
   "files": {
     "ai/rewriter.py": 1,
     "core/pipeline.py": 1,
@@ -18,7 +18,6 @@
     "ui/main_window.py": 5,
     "ui/rewrite_panel.py": 1,
     "ui/screenguide_dialog.py": 1,
-    "utils/audit.py": 1,
     "utils/updater.py": 1,
     "video/frame_quality.py": 1,
     "video/keyframe_selector.py": 1,

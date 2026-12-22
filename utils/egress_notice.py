@@ -92,7 +92,8 @@ def cloud_egress_labels(config) -> dict:
     الترجمة تستعمل مزوّد الحزمة التعليمية حتى لو الحزمة معطّلة،
     فتُحسب من إعداد الدراسة متى طُلبت لغات ترجمة.
     """
-    labels = {"rewrite": None, "study": None, "translation": None}
+    labels: dict[str, Optional[str]] = {
+        "rewrite": None, "study": None, "translation": None}
     rewrite = getattr(config, "rewrite", None)
     if rewrite is not None and getattr(rewrite, "enabled", False):
         labels["rewrite"] = _settings_label(rewrite)

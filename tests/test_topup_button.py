@@ -110,5 +110,7 @@ def test_managed_with_whatsapp_opens_a_ready_request(qapp, monkeypatch, tmp_path
     window.on_failed(format_error_for_user(CreditExhaustedError()))
     assert "طلب الشحن عبر واتساب" in shown["buttons"]
     assert opened and opened[0].startswith("https://wa.me/966500000000?text=")
-    assert "VTAW-M" in unquote(opened[0]) and "DEV" in unquote(opened[0])
+    # اليوم السابع: الكود وبصمة الجهاز لا يسافران في رابط واتساب.
+    assert "VTAW-M" not in unquote(opened[0])
+    assert "DEV" not in unquote(opened[0])
     window.close()

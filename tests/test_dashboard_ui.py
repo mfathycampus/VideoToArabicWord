@@ -103,8 +103,16 @@ def test_logo_box_offers_the_choices(window, tmp_path, monkeypatch):
 
 def test_header_promise_matches_cloud_rewrite(window):
     window.config.rewrite.enabled = False
+    window.config.study.enabled = False
+    window.config.document.translate_to = []
     window._refresh_privacy_header()
-    assert window.privacy_header.text() == "المعالجة على جهازك بالكامل"
+    assert window.privacy_header.text() == "التفريغ والمعالجة على جهازك"
+    # دراسة سحابية وحدها تكسر وعد «على جهازك» أيضًا (اليوم السابع).
+    window.config.study.enabled = True
+    window.config.study.provider = "anthropic"
+    window._refresh_privacy_header()
+    assert "مزوّد سحابي" in window.privacy_header.text()
+    window.config.study.enabled = False
     window.config.rewrite.enabled = True
     window.config.rewrite.provider = "anthropic"
     window.config.rewrite.send_images = True

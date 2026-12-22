@@ -743,15 +743,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                              self.audit_check.isChecked()),
                      self._save_config()))
         toggles.addWidget(self.audit_check)
-        audit_open = QPushButton("فتح سجل التدقيق")
-        audit_open.setToolTip("يفتح مجلد سجل التدقيق (audit.jsonl).")
-        audit_open.clicked.connect(self._open_audit_log)
-        toggles.addWidget(audit_open)
-        audit_export = QPushButton("تصدير CSV")
-        audit_export.setToolTip(
-            "ينشئ audit.csv بجوار السجل لمراجعة الامتثال.")
-        audit_export.clicked.connect(self._export_audit_csv)
-        toggles.addWidget(audit_export)
+        self._add_audit_buttons(toggles)
         toggles.addStretch(1)
         advanced_layout.addLayout(toggles)
 
@@ -761,6 +753,17 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         advanced_layout.addLayout(self._build_study_row())
         settings_layout.addWidget(self._build_logo_box())
         settings_layout.addWidget(advanced)
+
+    def _add_audit_buttons(self, toggles) -> None:
+        """زرا فتح سجل التدقيق وتصديره CSV (اليوم السابع)."""
+        audit_open = QPushButton("فتح سجل التدقيق")
+        audit_open.setToolTip("يفتح مجلد سجل التدقيق (audit.jsonl).")
+        audit_open.clicked.connect(self._open_audit_log)
+        toggles.addWidget(audit_open)
+        audit_export = QPushButton("تصدير CSV")
+        audit_export.setToolTip("ينشئ audit.csv بجوار السجل لمراجعة الامتثال.")
+        audit_export.clicked.connect(self._export_audit_csv)
+        toggles.addWidget(audit_export)
 
     def _build_run_section(self, layout: QVBoxLayout) -> None:
         """قسم «المعالجة والسجلّ» — جزء من ``_build_ui`` (1.22.7)."""

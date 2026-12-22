@@ -242,7 +242,7 @@ def _append_line(directory: Path, payload: dict) -> Path:
     return path
 
 
-def write(record: AuditRecord, *extra_dirs: Path) -> List[Path]:
+def write(record: AuditRecord, *extra_dirs: Optional[Path]) -> List[Path]:
     """يُلحق السطر بالسجلّ المركزي وبكل مجلد إضافي. لا يرمي أبدًا."""
     payload = record.as_line()
     written: List[Path] = []
