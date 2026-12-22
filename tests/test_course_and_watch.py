@@ -297,7 +297,7 @@ class FakeTranslator(LLMProvider):
         elif self.mode == "garbage":
             return "ليست بالشكل المطلوب إطلاقًا"
         return "\n".join(
-            line.split("|", 1)[0] + "|EN:" + line.split("|", 1)[1]
+            line.split("|", 1)[0] + "|Translated cue " + line.split("|", 1)[0]
             for line in lines)
 
 
@@ -309,7 +309,8 @@ def test_translation_never_touches_the_timings():
     """النموذج لا يُسأل عن التوقيت — من يُمليه يخترعه."""
     out = translate_cues(_cues(), FakeTranslator(), TranslationConfig())
     assert [(s, e) for s, e, _ in out] == [(0.0, 2.0), (2.0, 4.0), (4.0, 6.0)]
-    assert [t for _s, _e, t in out] == ["EN:الأولى", "EN:الثانية", "EN:الثالثة"]
+    assert [t for _s, _e, t in out] == [
+        "Translated cue 1", "Translated cue 2", "Translated cue 3"]
 
 
 def test_a_batch_that_changes_the_card_count_is_rejected_whole():
@@ -337,7 +338,7 @@ def test_translated_files_carry_the_language_code(tmp_path):
         transcript, tmp_path / "درس.docx", FakeTranslator(),
         TranslationConfig(target="en"))
     assert sorted(p.name for p in written) == ["درس.en.srt", "درس.en.vtt"]
-    assert "EN:مرحبًا" in (tmp_path / "درس.en.srt").read_text(encoding="utf-8")
+    assert "Translated cue 1" in (tmp_path / "درس.en.srt").read_text(encoding="utf-8")
 
 
 def test_translation_batches_respect_the_batch_size():
