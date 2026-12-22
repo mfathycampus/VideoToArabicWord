@@ -184,9 +184,11 @@ def test_every_slide_renders(rendered_deck):
     plan, bbox, _ = rendered_deck
     pages = list(_pages(bbox))
     figures = sum(1 for s in plan.sections for b in s.blocks if b.kind == "figure")
-    agenda = -(-len(plan.sections) // 24)
-    # غلاف + فهرس + ملخّص + قسم لكل + لقطة لكل + ختام
-    assert len(pages) == 1 + agenda + 1 + len(plan.sections) + figures + 1
+    from document.exporters.pptx_export import AGENDA_PER_SLIDE
+    agenda = -(-len(plan.sections) // AGENDA_PER_SLIDE)
+    # غلاف + فهرس + ملخّص + قسم لكل + لقطة لكل (عدا صورة الغلاف) + ختام
+    assert len(pages) == (1 + agenda + 1 + len(plan.sections)
+                          + figures - 1 + 1)
 
 
 def test_no_text_leaves_the_slide(rendered_deck):

@@ -283,7 +283,8 @@ def _review_map(plan: Optional[DocumentPlan]) -> str:
     units: List[str] = []
     for number, section in enumerate(plan.sections, start=1):
         # صفحة قراءة لا شريحة: الخطوة تُعرض كاملة دون اقتطاع
-        bullets = section_bullets(section, max_chars=600, max_items=20)
+        bullets = section_bullets(section, max_chars=600, max_items=20,
+                                condense=False)
         has_steps = any(b.kind == "step" for b in section.blocks)
         shots = sum(1 for b in section.blocks
                     if b.kind == "figure" and b.image_filename)
