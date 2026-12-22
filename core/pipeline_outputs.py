@@ -30,8 +30,7 @@ class OutputsMixin:
 
         return [f for f in (formats or []) if app_gate.export_allowed(str(f))]
 
-    @staticmethod
-    def _write_transcript_files(transcript, base_path: Path,
+    def _write_transcript_files(self, transcript, base_path: Path,
                                 title: str, cancel_token=None) -> List[Path]:
         """يكتب النص وMarkdown والترجمات — بلا مستند Word.
 
@@ -39,7 +38,16 @@ class OutputsMixin:
         """
         from document.transcript_export import write_transcript
 
-        formats = OutputsMixin._allowed_formats(("txt", "md", "srt", "vtt"))
+        requested = ["txt", "md"]
+        if getattr(self.config.document, "export_subtitles", True):
+            from document.subtitles import normalize_subtitle_formats
+
+            try:
+                requested += normalize_subtitle_formats(
+                    self.config.document.subtitle_formats)
+            except ValueError:
+                pass
+        formats = OutputsMixin._allowed_formats(requested)
         if not formats:
             from licensing import app_gate
 
@@ -96,27 +104,53 @@ class OutputsMixin:
     def _write_subtitles(self, transcript, output_docx: Path, job,
                          cancel_token=None) -> None:
         """يكتب SRT/VTT بجوار المستند من توقيت الكلمات المحفوظ."""
-        if not self.config.document.export_subtitles or not transcript.segments:
+        if not self.config.document.export_subtitles:
             return
-        formats = self._allowed_formats(
-            self.config.document.subtitle_formats)
+        if not transcript.segments:
+            self._note_output_failure(
+                "output: لم تُكتب ملفات الترجمة — لا كلام في التفريغ.")
+            return
+        try:
+            from document.subtitles import (
+                normalize_subtitle_formats,
+                write_subtitles,
+            )
+
+            requested = normalize_subtitle_formats(
+                self.config.document.subtitle_formats)
+        except Exception as exc:
+            self._note_output_failure(f"output: {exc}")
+            return
+        formats = self._allowed_formats(requested)
         if not formats:
             from licensing import app_gate
 
             self._note_output_failure(
                 "output: " + app_gate.upgrade_message("srt"))
             return
-        try:
-            from document.subtitles import write_subtitles
+        if len(formats) < len(requested):
+            from licensing import app_gate
 
-            written = write_subtitles(transcript, output_docx, formats,
-                                      cancel_token=cancel_token)
-            for path in written:
-                job.register_artifact(f"subtitles_{path.suffix.lstrip('.')}",
-                                      path)
+            locked = [f for f in requested if f not in formats]
+            self._note_output_failure(
+                "output: لم تُكتب صيغة الترجمة "
+                + "، ".join(locked) + " — "
+                + app_gate.upgrade_message(locked[0]))
+        try:
+            written = write_subtitles(
+                transcript, output_docx, formats, cancel_token=cancel_token,
+                anonymize=getattr(self.config.document,
+                                  "anonymize_names", False),
+                on_written=(lambda path: job.register_artifact(
+                    f"subtitles_{path.suffix.lstrip('.')}", path))
+                if job is not None else None)
             if written:
                 logger.info("ملفات الترجمة: "
                             + "، ".join(p.name for p in written))
+            else:
+                self._note_output_failure(
+                    "output: لم تُكتب ملفات الترجمة — لا بطاقات صالحة "
+                    "في التفريغ.")
         except Exception as exc:
             if type(exc).__name__ == "PipelineCancelledError":
                 raise
@@ -320,18 +354,64 @@ class OutputsMixin:
             cancel_token=cancel_token)
 
     def _write_translations(self, transcript, output_docx: Path, job,
-                            cancel_token=None) -> None:
+                            cancel_token=None, progress=None) -> None:
         """يترجم ملفّات الترجمة إلى اللغات المطلوبة — مخرج إضافي لا شرط.
 
         يستعمل مزوّد الحزمة التعليمية نفسه: مزوّدٌ ثانٍ بمفتاح ثانٍ
         وإعدادٍ ثانٍ لنفس النوع من العمل تعقيدٌ بلا مقابل.
         """
-        targets = [str(t).strip().lower()
-                   for t in (getattr(self.config.document, "translate_to", [])
-                             or []) if str(t).strip()]
-        if not targets or not transcript.segments:
+        raw_targets = [str(t).strip().lower()
+                       for t in (getattr(self.config.document,
+                                         "translate_to", []) or [])
+                       if str(t).strip()]
+        # لغة مكررة في الإعداد لا تُترجم ولا تُخصم مرتين.
+        targets = list(dict.fromkeys(raw_targets))
+        if not targets:
             return
+        if not getattr(self.config.document, "export_subtitles", True):
+            self._note_output_failure(
+                "output: لم تُكتب الترجمة لأن ملفات الترجمة معطّلة "
+                "في الإعدادات.")
+            return
+        if not transcript.segments:
+            self._note_output_failure(
+                "output: لم تُكتب الترجمة — لا كلام في التفريغ.")
+            return
+
+        from ai.translator import LANGUAGES, normalize_language
+        from document.subtitles import normalize_subtitle_formats
         from licensing import app_gate
+
+        valid_targets: list = []
+        for target in targets:
+            try:
+                valid_targets.append(normalize_language(target))
+            except ValueError as exc:
+                self._note_output_failure(f"output: {exc}")
+        targets = valid_targets
+        if not targets:
+            return
+        try:
+            requested_formats = normalize_subtitle_formats(
+                self.config.document.subtitle_formats)
+        except ValueError as exc:
+            self._note_output_failure(f"output: {exc}")
+            return
+        if not requested_formats:
+            self._note_output_failure(
+                "output: لم تُكتب الترجمة — اختر SRT أو VTT أولًا.")
+            return
+        formats = self._allowed_formats(requested_formats)
+        if not formats:
+            self._note_output_failure(
+                "output: " + app_gate.upgrade_message(requested_formats[0]))
+            return
+        if len(formats) < len(requested_formats):
+            locked = [f for f in requested_formats if f not in formats]
+            self._note_output_failure(
+                "output: لم تُكتب صيغة الترجمة المترجمة "
+                + "، ".join(locked) + " — "
+                + app_gate.upgrade_message(locked[0]))
         if not app_gate.feature_allowed("translation"):
             logger.info("الترجمة خارج الباقة الحالية — تُخطّى.")
             self._note_output_failure(
@@ -339,7 +419,11 @@ class OutputsMixin:
             return
         try:
             from ai.providers import provider_from_settings
-            from ai.translator import TranslationConfig, translate_subtitles
+            from ai.translator import (
+                TranslationConfig,
+                TranslationReport,
+                translate_subtitles,
+            )
 
             settings = self.config.study
             provider = provider_from_settings(settings)
@@ -359,20 +443,51 @@ class OutputsMixin:
                 f"output: تعذّرت الترجمة ({'، '.join(targets)}) — "
                 f"{str(exc)[:120]}. المستند كُتب كاملًا")
             return
+
+        logger.info(
+            "بدء ترجمة ملفات الترجمة إلى "
+            + "، ".join(LANGUAGES[t][0] for t in targets)
+            + " — قد يستدعي ذلك مزوّد الذكاء الاصطناعي المضبوط.")
         failed: list = []
-        for target in targets:
+        for position, target in enumerate(targets):
+            if progress is not None:
+                progress(position, len(targets), LANGUAGES[target][0])
+            report = TranslationReport()
             try:
-                for path in translate_subtitles(
-                        transcript, output_docx, provider,
-                        TranslationConfig(
-                            target=target,
-                            timeout_seconds=settings.timeout_seconds,
-                            anonymize_names=getattr(
-                                self.config.document, "anonymize_names",
-                                False)),
-                        self.config.document.subtitle_formats,
-                        cancel_token=cancel_token):
-                    job.register_artifact(f"translation_{target}", path)
+                written = translate_subtitles(
+                    transcript, output_docx, provider,
+                    TranslationConfig(
+                        target=target,
+                        timeout_seconds=settings.timeout_seconds,
+                        anonymize_names=getattr(
+                            self.config.document, "anonymize_names",
+                            False)),
+                    formats, cancel_token=cancel_token, report=report,
+                    cache_path=(Path(job.job_dir)
+                                / f"translation-{target}.json"
+                                if job is not None
+                                and getattr(job, "job_dir", None)
+                                else None),
+                    on_written=(lambda path, target=target:
+                                job.register_artifact(
+                                    f"translation_{target}_"
+                                    f"{path.suffix.lstrip('.')}", path))
+                    if job is not None else None)
+                if not written:
+                    failed.append(target)
+                    self._note_output_failure(
+                        f"output: لم تُكتب ترجمة {LANGUAGES[target][0]} — "
+                        "لا بطاقات صالحة في التفريغ.")
+                if report.fallback:
+                    self._note_output_failure(
+                        f"output: ترجمة {LANGUAGES[target][0]} ناقصة: "
+                        f"بقيت {report.fallback} بطاقة من {report.total} "
+                        "بالعربية لتعذّر ترجمتها؛ راجعها قبل النشر.")
+                if report.unreadable:
+                    self._note_output_failure(
+                        f"output: في ترجمة {LANGUAGES[target][0]} "
+                        f"{report.unreadable} بطاقة أطول من حد القراءة "
+                        "المريح؛ راجعها قبل النشر.")
             except Exception as exc:
                 if type(exc).__name__ == "PipelineCancelledError":
                     raise
@@ -381,12 +496,14 @@ class OutputsMixin:
                 failed.append(target)
                 from ai.providers import CreditExhaustedError, FatalProviderError
                 if isinstance(exc, CreditExhaustedError):
-                    # رصيد الترجمة يصعد برسالة التجدّد نفسها، لا ملاحظة عامة.
+                    # نفاد رصيد الترجمة يوقف الترجمة وحدها؛ المستند
+                    # وبقية المخرجات لا تسقط معه.
                     self._note_output_failure(f"output: {exc}")
-                    raise
+                    failed.extend(targets[position + 1:])
+                    break
                 if isinstance(exc, FatalProviderError):
                     self._note_output_failure(f"output: {exc}")
-                    failed.extend(t for t in targets[targets.index(target) + 1:])
+                    failed.extend(targets[position + 1:])
                     break
         if failed:
             # 1.22.3: كان الفشل في السجلّ التقني وحده، فيظنّ المستخدم أن

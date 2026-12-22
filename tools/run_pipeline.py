@@ -121,9 +121,17 @@ def main() -> int:
     if args.study_model:
         config.study.model = args.study_model
     if args.translate:
-        config.document.translate_to = [
+        from ai.translator import LANGUAGES
+
+        codes = list(dict.fromkeys(
             code.strip().lower() for code in args.translate.split(",")
-            if code.strip()]
+            if code.strip()))
+        unknown = [code for code in codes if code not in LANGUAGES]
+        if unknown:
+            parser.error(
+                "لغة ترجمة غير مدعومة: " + "، ".join(unknown)
+                + " — المدعوم: " + "، ".join(LANGUAGES))
+        config.document.translate_to = codes
     if args.export is not None:
         # ``--export none`` تعطيلٌ صريح. بلا هذه الحالة لا سبيل لإيقاف
         # صيغةٍ مفعّلة في ملف الإعداد من سطر الأوامر إلا بتحرير الملف.

@@ -37,7 +37,7 @@ def _paragraphs(transcript: TranscriptionResult
     # 1.28.0: دورٌ جديد يبدأ فقرة جديدة باسم متحدّثه — «طالب: …».
     starts = turn_starts(transcript.segments)
     for segment in transcript.segments:
-        text = (segment.text_clean or segment.text_raw).strip()
+        text = (segment.text_clean or "").strip() or (segment.text_raw or "").strip()
         if not text:
             continue
         gap = (segment.start - previous_end) if previous_end is not None else 0.0
@@ -48,8 +48,8 @@ def _paragraphs(transcript: TranscriptionResult
             buffer, start = [], None
         if start is None:
             start = segment.start
-        if new_turn:
-            text = f"{segment.speaker}: {text}"
+        if new_turn and (segment.speaker or "").strip():
+            text = f"{segment.speaker.strip()}: {text}"
         buffer.append(text)
         previous_end = segment.end
 
@@ -98,9 +98,9 @@ def write_transcript(transcript: TranscriptionResult, base_path: Path,
 
     if not transcript.segments:
         return []
-    if anonymize:
-        transcript = scrub_transcript(transcript, anonymize=True)
-        title = scrub_value(title)
+    # الأسرار تُنقّى دائمًا؛ إخفاء الأسماء وحده اختياري.
+    transcript = scrub_transcript(transcript, anonymize=anonymize)
+    title = scrub_value(title, detect_names=anonymize)
 
     renderers = {
         "txt": lambda: render_text(transcript, with_timecodes),
@@ -109,7 +109,13 @@ def write_transcript(transcript: TranscriptionResult, base_path: Path,
         "vtt": lambda: render_vtt(transcript),
     }
     written: List[Path] = []
+    seen = set()
     for name in formats:
+        key = str(name or "").strip().lower().lstrip(".")
+        if key in seen:
+            continue
+        seen.add(key)
+        name = key
         check_cancel(cancel_token)
         render = renderers.get(name.lower())
         if render is None:

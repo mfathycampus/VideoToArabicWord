@@ -14,163 +14,393 @@
 """
 from __future__ import annotations
 
+import math
+import re
 from pathlib import Path
-from typing import List, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from config.schemas import AudioSegment, TranscriptionResult
 
 # أقصى طول للسطر الواحد في الترجمة. الأطول منه يُقسَم على سطرين.
 MAX_LINE_CHARS = 42
+MAX_CUE_CHARS = MAX_LINE_CHARS * 2
 # أقصى مدة لبطاقة واحدة — بطاقة طويلة تبقى على الشاشة بعد انتهاء الكلام
 MAX_CUE_SECONDS = 7.0
 MIN_CUE_SECONDS = 0.7
 
+_GENERIC_SPEAKER = re.compile(
+    r"^(?:متحدث|متحدّث|speaker)\s*\d*$", re.IGNORECASE)
+
+
+def _finite(value: object) -> Optional[float]:
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
 
 def _stamp(seconds: float, separator: str) -> str:
     """``HH:MM:SS,mmm`` لـ SRT و ``HH:MM:SS.mmm`` لـ VTT."""
-    total_ms = max(0, int(round(float(seconds) * 1000)))
+    value = _finite(seconds)
+    if value is None:
+        raise ValueError("طابع زمني غير صالح في ملف الترجمة")
+    total_ms = max(0, int(round(value * 1000)))
     hours, rest = divmod(total_ms, 3_600_000)
     minutes, rest = divmod(rest, 60_000)
     secs, millis = divmod(rest, 1000)
     return f"{hours:02d}:{minutes:02d}:{secs:02d}{separator}{millis:03d}"
 
 
-def _wrap(text: str, width: int = MAX_LINE_CHARS) -> str:
-    """يقسم النص على سطرين كحد أقصى عند حدود الكلمات.
+def _clean_text(text: object) -> str:
+    value = str(text or "")
+    value = "".join(
+        ch for ch in value
+        if (ch in "\n\t" or ord(ch) >= 32)
+        and ch not in "\u202a\u202b\u202c\u202d\u202e"
+                      "\u2066\u2067\u2068\u2069\ufeff")
+    return " ".join(value.split())
 
-    الترجمة تُقرأ في ثانية أو اثنتين؛ سطر طويل يعبر الشاشة يجعلها بلا
-    فائدة. القسمة عند الكلمات لا الحروف تحفظ التشكيل العربي سليمًا.
+
+def _wrap(text: str, width: int = MAX_LINE_CHARS) -> str:
+    """يقسم النص على سطرين متوازنين عند حدود الكلمات.
+
+    لا يترك السطر الثاني فقرة كاملة كما كانت القسمة عند أول تجاوز
+    للسطر الأول تفعل. كلمة واحدة أطول من الحد تبقى كما هي؛ قطعها
+    حرفيًا يفسدها، وبطاقة بهذا الشكل تُقسَّم قبل الوصول إلى هنا.
     """
-    text = " ".join(text.split())
+    text = _clean_text(text)
     if len(text) <= width:
         return text
     words = text.split(" ")
-    first: List[str] = []
-    length = 0
-    for index, word in enumerate(words):
-        if length + len(word) + (1 if first else 0) > width and first:
-            return " ".join(first) + "\n" + " ".join(words[index:])
-        first.append(word)
-        length += len(word) + (1 if length else 0)
-    return text
+    if len(words) == 1:
+        return text
+    best_index = 1
+    best_score = None
+    for index in range(1, len(words)):
+        first = " ".join(words[:index])
+        second = " ".join(words[index:])
+        overflow = max(0, len(first) - width) + max(0, len(second) - width)
+        score = (overflow, abs(len(first) - len(second)))
+        if best_score is None or score < best_score:
+            best_index, best_score = index, score
+    return (" ".join(words[:best_index]) + "\n"
+            + " ".join(words[best_index:]))
 
 
-def _split_long_segment(segment: AudioSegment
-                        ) -> List[Tuple[float, float, str]]:
-    """يقسّم مقطعًا طويلًا إلى بطاقات، مستعينًا بتوقيت الكلمات إن وُجد.
+def escape_cue_text(text: str, *, vtt: bool) -> str:
+    """نص بطاقة لا يكسر بنية SRT/VTT ولا يتحول إلى وسم تنسيق."""
+    clean = _clean_text(text).replace("-->", "→")
+    if vtt:
+        return (clean.replace("&", "&amp;")
+                .replace("<", "&lt;").replace(">", "&gt;"))
+    # مشغّلات SRT تتفاوت في فهم كيانات HTML؛ الأقواس المشابهة تحفظ
+    # المعنى بصريًا ولا تُقرأ وسمًا.
+    return clean.replace("<", "‹").replace(">", "›")
 
-    مقاطع Whisper قد تبلغ 20 ثانية. بطاقة ترجمة بهذا الطول تُظهر كلامًا
-    قيل قبل عشر ثوانٍ. توقيت الكلمات — المحفوظ ولم يُستعمل — يسمح بقطع
-    البطاقة عند حدود كلمة حقيقية بدل تقسيم زمني أعمى.
-    """
-    text = (segment.text_clean or segment.text_raw).strip()
-    if not text:
+
+def normalize_subtitle_formats(formats: Sequence[str]) -> List[str]:
+    """صيغ SRT/VTT مطبّعة ومزالة التكرار، أو خطأ واضح لصيغة مجهولة."""
+    normalized: List[str] = []
+    unknown: List[str] = []
+    for item in formats or []:
+        name = str(item or "").strip().lower().lstrip(".")
+        if not name:
+            continue
+        if name not in ("srt", "vtt"):
+            unknown.append(name)
+        elif name not in normalized:
+            normalized.append(name)
+    if unknown:
+        raise ValueError(
+            "صيغة ملف ترجمة غير مدعومة: " + "، ".join(sorted(set(unknown)))
+            + " — المدعوم SRT وVTT فقط.")
+    return normalized
+
+
+def _token_chunks(tokens: List[str], parts: int) -> List[List[str]]:
+    """يوزع الكلمات على البطاقات بتوازن الحروف لا بعدد الكلمات وحده."""
+    parts = max(1, min(parts, len(tokens)))
+    chunks: List[List[str]] = []
+    start = 0
+    remaining_chars = sum(len(token) + 1 for token in tokens)
+    for part in range(parts):
+        if part == parts - 1:
+            chunks.append(tokens[start:])
+            break
+        target = remaining_chars / (parts - part)
+        end = start
+        size = 0
+        # اترك كلمة واحدة على الأقل لكل بطاقة تالية.
+        while end < len(tokens) - (parts - part - 1):
+            token_size = len(tokens[end]) + 1
+            if end > start and size + token_size > target:
+                break
+            size += token_size
+            end += 1
+            if size >= target:
+                break
+        chunks.append(tokens[start:end])
+        remaining_chars -= size
+        start = end
+    return [chunk for chunk in chunks if chunk]
+
+
+def _split_by_tokens(start: float, end: float,
+                     text: str) -> List[Tuple[float, float, str]]:
+    tokens = text.split()
+    if not tokens:
         return []
-    duration = max(0.0, segment.end - segment.start)
-    if duration <= MAX_CUE_SECONDS:
-        return [(segment.start, segment.end, text)]
-
-    words = [w for w in (segment.words or []) if (w.word or "").strip()]
-    if not words:
-        # بلا توقيت كلمات: قسمة زمنية متساوية على عدد البطاقات المطلوب
-        parts = max(2, int(duration // MAX_CUE_SECONDS) + 1)
-        chunk = duration / parts
-        tokens = text.split()
-        per = max(1, len(tokens) // parts)
-        cues: List[Tuple[float, float, str]] = []
-        for index in range(parts):
-            piece = " ".join(tokens[index * per:(index + 1) * per]
-                             if index < parts - 1 else tokens[index * per:])
-            if piece:
-                cues.append((segment.start + index * chunk,
-                             segment.start + (index + 1) * chunk, piece))
-        return cues
-
-    cues = []
-    current: List[str] = []
-    start = words[0].start
-    for word in words:
-        current.append(word.word.strip())
-        spans_too_long = word.end - start >= MAX_CUE_SECONDS
-        line_too_long = len(" ".join(current)) >= MAX_LINE_CHARS * 2
-        if spans_too_long or line_too_long:
-            cues.append((start, word.end, " ".join(current)))
-            current, start = [], word.end
-    if current:
-        cues.append((start, words[-1].end, " ".join(current)))
+    duration = max(0.0, end - start)
+    parts = max(
+        1,
+        math.ceil(duration / MAX_CUE_SECONDS) if duration else 1,
+        math.ceil(len(text) / MAX_CUE_CHARS),
+    )
+    chunks = _token_chunks(tokens, parts)
+    total_weight = sum(len(" ".join(chunk)) + 1 for chunk in chunks)
+    cues: List[Tuple[float, float, str]] = []
+    cursor = start
+    consumed = 0
+    for index, chunk in enumerate(chunks):
+        piece = " ".join(chunk)
+        weight = len(piece) + 1
+        if index == len(chunks) - 1:
+            piece_end = end
+        else:
+            consumed += weight
+            piece_end = start + duration * consumed / total_weight
+        # كلام قليل في مقطع طويل: لا تبقى كلمة على الشاشة نصف دقيقة.
+        piece_end = min(piece_end, cursor + MAX_CUE_SECONDS)
+        if piece_end <= cursor:
+            piece_end = min(end, cursor + MIN_CUE_SECONDS)
+        cues.append((cursor, piece_end, piece))
+        cursor = piece_end
     return cues
+
+
+def _valid_words(segment: AudioSegment, start: float, end: float):
+    words = []
+    for word in segment.words or []:
+        text = _clean_text(word.word)
+        word_start = _finite(word.start)
+        word_end = _finite(word.end)
+        if not text or word_start is None or word_end is None:
+            continue
+        word_start = min(max(word_start, start), end)
+        word_end = min(max(word_end, word_start), end)
+        if word_end > word_start:
+            words.append((word_start, word_end, text))
+    words.sort(key=lambda item: (item[0], item[1]))
+    return words
+
+
+def _split_segment(segment: AudioSegment
+                   ) -> List[Tuple[float, float, str]]:
+    """يقسّم مقطعًا بحسب المدة وطول النص، بتوقيت الكلمات إن صلح."""
+    text = _clean_text(segment.text_clean) or _clean_text(segment.text_raw)
+    start = _finite(segment.start)
+    end = _finite(segment.end)
+    if not text or start is None or end is None:
+        return []
+    if end <= 0:
+        return []
+    start = max(0.0, start)
+    end = max(start, end)
+    if end <= start:
+        end = start + MIN_CUE_SECONDS
+    if end - start <= MAX_CUE_SECONDS and len(text) <= MAX_CUE_CHARS:
+        return [(start, end, text)]
+
+    words = _valid_words(segment, start, end)
+    # توقيت الكلمات يفيد حين يغطي المقطع فعلًا؛ كلمات قليلة من مقطع
+    # طويل تعني نصًا مفقودًا إن بُنيت البطاقات منها وحدها.
+    words_text = " ".join(word[2] for word in words)
+    if (words and end - start > MAX_CUE_SECONDS and len(words) >= 4
+            and len(words_text) >= len(text) * 0.8):
+        cues: List[Tuple[float, float, str]] = []
+        current: List[str] = []
+        cue_start = words[0][0]
+        cue_end = words[0][1]
+        for word_start, word_end, word_text in words:
+            candidate = " ".join([*current, word_text])
+            if current and (word_end - cue_start > MAX_CUE_SECONDS
+                            or len(candidate) > MAX_CUE_CHARS
+                            or word_start - cue_end > 2.5):
+                cues.append((cue_start, cue_end, " ".join(current)))
+                current, cue_start = [], word_start
+            current.append(word_text)
+            cue_end = word_end
+        if current:
+            cues.append((cue_start,
+                         min(cue_end, cue_start + MAX_CUE_SECONDS),
+                         " ".join(current)))
+        return cues
+    return _split_by_tokens(start, end, text)
+
+
+# الاسم القديم يبقى لأي مستدعٍ خارجي/اختبار قديم.
+_split_long_segment = _split_segment
+
+
+def _speaker_prefix(segment: AudioSegment) -> str:
+    speaker = _clean_text(segment.speaker)
+    if not speaker or _GENERIC_SPEAKER.match(speaker):
+        return ""
+    return speaker
 
 
 def build_cues(transcript: TranscriptionResult
                ) -> List[Tuple[float, float, str]]:
-    """يحوّل المقاطع إلى بطاقات ترجمة نظيفة ومرتّبة بلا تداخل."""
-    from audio.diarization import turn_starts
-
-    # 1.28.0: أول بطاقة في كل دور متحدّث تحمل اسمه — «طالب: …».
-    starts = turn_starts(transcript.segments)
-    cues: List[Tuple[float, float, str]] = []
-    for segment in transcript.segments:
-        pieces = _split_long_segment(segment)
-        if pieces and segment.id in starts:
+    """يحوّل المقاطع إلى بطاقات نظيفة مرتبة، بلا تداخل أو حذف صامت."""
+    segments = sorted(
+        transcript.segments,
+        key=lambda segment: (
+            _finite(segment.start) if _finite(segment.start) is not None
+            else float("inf"),
+            _finite(segment.end) if _finite(segment.end) is not None
+            else float("inf"),
+            segment.id,
+        ))
+    raw: List[Tuple[float, float, str]] = []
+    previous_speaker = ""
+    for segment in segments:
+        pieces = _split_segment(segment)
+        speaker = _speaker_prefix(segment)
+        if pieces and speaker and speaker != previous_speaker:
             first_start, first_end, first_text = pieces[0]
-            pieces[0] = (first_start, first_end, f"{segment.speaker}: {first_text}")
-        cues.extend(pieces)
+            pieces[0] = (first_start, first_end, f"{speaker}: {first_text}")
+        if speaker:
+            previous_speaker = speaker
+        raw.extend(pieces)
 
     cleaned: List[Tuple[float, float, str]] = []
-    for start, end, text in cues:
-        text = " ".join(text.split())
-        if not text:
+    for start, end, text in sorted(raw, key=lambda cue: (cue[0], cue[1])):
+        text = _clean_text(text)
+        if not text or end <= start:
             continue
-        end = max(end, start + MIN_CUE_SECONDS)
-        # لا تتداخل بطاقة مع سابقتها: المشغّلات تُظهر الاثنتين معًا
         if cleaned and start < cleaned[-1][1]:
-            previous = cleaned[-1]
-            cleaned[-1] = (previous[0], min(previous[1], start), previous[2])
+            prev_start, prev_end, prev_text = cleaned[-1]
+            if end <= prev_end:
+                # كلام متزامن/مقطع محتوى: يُدمج ولا يُحذف بصمت.
+                if text not in prev_text:
+                    cleaned[-1] = (prev_start, prev_end,
+                                   f"{prev_text} / {text}")
+                continue
+            start = prev_end
         cleaned.append((start, end, text))
-    return [c for c in cleaned if c[1] > c[0]]
+
+    # دمج الكلام المتزامن قد يصنع بطاقة أطول من سطرين؛ تُقسَّم داخل
+    # مدتها بدل خروجها فقرة واحدة.
+    expanded: List[Tuple[float, float, str]] = []
+    for start, end, text in cleaned:
+        if len(text) > MAX_CUE_CHARS:
+            expanded.extend(_split_by_tokens(start, end, text))
+        else:
+            expanded.append((start, end, text))
+    cleaned = expanded
+
+    # تناوب أسرع من حد القراءة: تُدمج البطاقات المتجاورة بدل بطاقة
+    # خاطفة لا تُقرأ أو تداخل يخفيها.
+    merged: List[Tuple[float, float, str]] = []
+    for start, end, text in cleaned:
+        if (merged and merged[-1][1] - merged[-1][0] < MIN_CUE_SECONDS
+                and start <= merged[-1][0] + MIN_CUE_SECONDS):
+            prev_start, _prev_end, prev_text = merged[-1]
+            merged[-1] = (prev_start, end, f"{prev_text} / {text}")
+        else:
+            merged.append((start, end, text))
+
+    # حد أدنى للقراءة دون تجاوز البطاقة التالية أو خلق تداخل، وتكميم
+    # للمللي ثانية حتى لا تُطبع بداية ونهاية متطابقتان.
+    result: List[Tuple[float, float, str]] = []
+    for index, (start, end, text) in enumerate(merged):
+        desired_end = max(end, start + MIN_CUE_SECONDS)
+        if index + 1 < len(merged):
+            desired_end = min(desired_end, merged[index + 1][0])
+        start_ms = int(round(start * 1000))
+        end_ms = int(round(desired_end * 1000))
+        if end_ms <= start_ms:
+            end_ms = start_ms + 1
+        result.append((start_ms / 1000, end_ms / 1000, text))
+    return result
 
 
-def render_srt(transcript: TranscriptionResult) -> str:
+def render_srt_cues(cues) -> str:
     blocks = []
-    for index, (start, end, text) in enumerate(build_cues(transcript), start=1):
+    for index, (start, end, text) in enumerate(cues, start=1):
         blocks.append(
             f"{index}\n"
             f"{_stamp(start, ',')} --> {_stamp(end, ',')}\n"
-            f"{_wrap(text)}\n")
+            f"{_wrap(escape_cue_text(text, vtt=False))}\n")
     return "\n".join(blocks)
+
+
+def render_vtt_cues(cues) -> str:
+    blocks = ["WEBVTT\n"]
+    for start, end, text in cues:
+        blocks.append(
+            f"{_stamp(start, '.')} --> {_stamp(end, '.')}\n"
+            f"{_wrap(escape_cue_text(text, vtt=True))}\n")
+    return "\n".join(blocks)
+
+
+def render_srt(transcript: TranscriptionResult) -> str:
+    return render_srt_cues(build_cues(transcript))
 
 
 def render_vtt(transcript: TranscriptionResult) -> str:
-    blocks = ["WEBVTT\n"]
-    for start, end, text in build_cues(transcript):
-        blocks.append(
-            f"{_stamp(start, '.')} --> {_stamp(end, '.')}\n"
-            f"{_wrap(text)}\n")
-    return "\n".join(blocks)
+    return render_vtt_cues(build_cues(transcript))
 
 
 def write_subtitles(transcript: TranscriptionResult, base_path: Path,
                     formats: Sequence[str] = ("srt", "vtt"),
-                    cancel_token=None, anonymize: bool = False) -> List[Path]:
+                    cancel_token=None, anonymize: bool = False,
+                    on_written=None) -> List[Path]:
     """يكتب ملفات الترجمة بجوار المستند ويعيد مساراتها.
 
-    لا يُفشل المهمة عند الخطأ: الترجمة مخرج إضافي لا شرط نجاح.
+    الأسرار تُنقّى دائمًا، والأسماء عند تفعيل الإخفاء. الصيغة المجهولة
+    خطأ واضح لا تخطٍّ صامت يظن معه المستخدم أن الملف كُتب.
     """
-    from document.privacy import atomic_write_text, check_cancel, scrub_transcript
+    from document.privacy import (
+        atomic_write_text,
+        check_cancel,
+        scrub_transcript,
+        scrub_value,
+    )
 
-    if anonymize:
-        transcript = scrub_transcript(transcript, anonymize=True)
-    renderers = {"srt": render_srt, "vtt": render_vtt}
+    normalized = normalize_subtitle_formats(formats)
+    if not normalized:
+        return []
+    transcript = scrub_transcript(transcript, anonymize=anonymize)
+    # تنقية البطاقة كاملة بعد بنائها: رقم مقسوم على كلمات بتوقيتات
+    # منفصلة يعود إن نُقّيت كل كلمة وحدها.
+    cues = [(start, end, scrub_value(text, detect_names=anonymize))
+            for start, end, text in build_cues(transcript)]
+    cues = [cue for cue in cues if cue[2].strip()]
+    renderers = {"srt": render_srt_cues, "vtt": render_vtt_cues}
     written: List[Path] = []
-    for name in formats:
+    for name in normalized:
         check_cancel(cancel_token)
-        render = renderers.get(name.lower())
-        if render is None:
-            continue
-        content = render(transcript)
+        content = renderers[name](cues)
         if not content.strip() or content.strip() == "WEBVTT":
             continue
-        path = base_path.with_suffix(f".{name.lower()}")
-        atomic_write_text(path, content)
+        base = Path(base_path)
+        # جذع ينتهي برمز لغة (lesson.en) لا يصطدم بترجمة إنجليزية
+        # لمستند lesson في المجلد نفسه.
+        stem = base.stem
+        if "." in stem and stem.rsplit(".", 1)[1].lower() in {
+                "ar", "en", "fr", "es", "de", "tr", "ur", "id", "hi"}:
+            path = base.with_name(f"{stem}.ar.{name}")
+        else:
+            path = base.with_suffix(f".{name}")
+        try:
+            atomic_write_text(path, content)
+        except PermissionError as exc:
+            raise PermissionError(
+                f"تعذّرت كتابة {path.name} — الملف مقفل أو للقراءة فقط؛ "
+                "أغلقه في المشغّل ثم أعد التصدير.") from exc
         written.append(path)
+        if on_written is not None:
+            on_written(path)
     return written

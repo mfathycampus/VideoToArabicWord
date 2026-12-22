@@ -57,6 +57,13 @@ _LEGACY: Entitlements = {"exports": ALL_EXPORTS, "scorm": True,
                          "translation": True, "screen_guide": True,
                          "screen_guide_trial_uses": 0, "watermark": False,
                          "devices": 0, "managed_minutes": 0}
+# طبقة مستقبلية لا يعرفها هذا الإصدار: لا تفتح كل شيء ضمنيًا؛ ما وقّعه
+# الخادم صراحة في entitlements وحده يُحترم.
+_CLOSED: Entitlements = {"exports": ["pdf"], "scorm": False,
+                         "education": False, "batch": False,
+                         "translation": False, "screen_guide": False,
+                         "screen_guide_trial_uses": 0, "watermark": True,
+                         "devices": 1, "managed_minutes": 0}
 
 _FEATURE_AR = {"scorm": "حزم SCORM", "study": "دليل المذاكرة", "flashcards": "بطاقات Anki", "education": "الحزمة التعليمية",
                "batch": "المعالجة الجماعية", "translation": "الترجمة",
@@ -68,7 +75,8 @@ _INT_KEYS = ("devices", "managed_minutes", "screen_guide_trial_uses")
 
 def resolve(tier: str, extra: dict | None = None) -> Entitlements:
     """صلاحيات طبقة، مع تقدّم ما وقّعه الخادم في العقد على الافتراضي."""
-    src = TIER_ENTITLEMENTS.get(tier or "", _LEGACY)
+    tier = (tier or "").strip().lower()
+    src = TIER_ENTITLEMENTS.get(tier, _LEGACY if not tier else _CLOSED)
     base: Entitlements = {**src, "exports": list(src["exports"])}
     signed = (extra or {}).get("entitlements")
     if isinstance(signed, dict):
@@ -88,7 +96,7 @@ def resolve(tier: str, extra: dict | None = None) -> Entitlements:
                 target[key] = value
     if (extra or {}).get("watermark") is not None:
         base["watermark"] = bool((extra or {})["watermark"]) or base["watermark"]
-    if (tier or "") in ("free", "solo", "managed"):
+    if tier in ("free", "solo", "managed"):
         # «سجّلني» والتعليم للتعليمية والفرق فقط، حتى لو وقّع عقد أوسع.
         base["screen_guide"] = False
         base["screen_guide_trial_uses"] = 0
@@ -96,7 +104,7 @@ def resolve(tier: str, extra: dict | None = None) -> Entitlements:
         base["scorm"] = False
         base["exports"] = [e for e in base["exports"]
                            if e not in ("scorm", "study", "flashcards")]
-    if (tier or "") == "free":
+    if tier == "free":
         # سقفٌ صارم للمجانية: عقدٌ قديم/موقّع بصلاحيات أوسع لا يفتح ما
         # خارج الاتفاق (PDF فقط بعلامة، جهاز واحد، بلا «سجّلني» إطلاقًا).
         free = TIER_ENTITLEMENTS["free"]
@@ -126,6 +134,6 @@ def upgrade_message(feature: str) -> str:
         return ("مستند Word القابل للتحرير غير متاح في الباقة المجانية؛ "
                 "مخرجها PDF فقط بعلامة مائية. رقِّ إلى «الأساسية» من "
                 "https://getmaeen.com لفتح Word وكل التصديرات بلا علامة.")
-    return (f"تصدير «{feature}» غير متاح في باقتك الحالية؛ الباقة المجانية "
-            "تصدّر PDF فقط بعلامة مائية. رقِّ إلى «الأساسية» من "
-            "https://getmaeen.com لفتح كل التصديرات بلا علامة مائية.")
+    return (f"تصدير «{feature}» غير متاح في باقتك الحالية؛ يفتحه "
+            "الاشتراك في «الأساسية» فأعلى من https://getmaeen.com "
+            "(المجانية PDF فقط بعلامة مائية).")

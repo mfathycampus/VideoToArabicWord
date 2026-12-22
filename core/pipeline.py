@@ -368,7 +368,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 if self.config.document.export_subtitles and formats:
                     transcript = scrub_transcript(
                         transcript, anonymize=anonymize)
-                    write_subtitles(transcript, target, formats)
+                    write_subtitles(transcript, target, formats,
+                                    anonymize=anonymize)
             except Exception as exc:
                 logger.warning(f"تعذّرت إعادة كتابة الترجمات: {exc}")
 
@@ -932,8 +933,13 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             self._write_subtitles(transcript, output_docx, job,
                                   cancel_token=cancel_token)
 
-            self._write_translations(transcript, output_docx, job,
-                                     cancel_token=cancel_token)
+            self._write_translations(
+                transcript, output_docx, job, cancel_token=cancel_token,
+                progress=lambda done, total, language: emit(
+                    Stage.DOCUMENT,
+                    0.86 + 0.06 * (done / max(1, total)),
+                    f"ترجمة ملفات الترجمة إلى {language}… "
+                    f"({done + 1}/{total})"))
 
             emit(Stage.DOCUMENT, 0.93, "تصيير الصيغ الإضافية…")
             self._write_exports(plan, metadata, images_dir, output_docx, job,
