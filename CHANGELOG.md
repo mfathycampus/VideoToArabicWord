@@ -1,3 +1,7 @@
+## 1.30.3 — إصدار تلقائي (2026-12-23)
+
+- Merge pull request #95 from mfathycampus/fix/stage-fingerprint-isolation
+
 ## 1.30.2 — إصدار تلقائي (2026-12-23)
 
 - Merge pull request #94 from mfathycampus/feature/infographic-video-export
