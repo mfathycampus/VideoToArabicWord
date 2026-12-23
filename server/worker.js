@@ -527,7 +527,8 @@ async function calibrate(code, unitsUsed, cost) {
 async function topup(code) {
   const text = prompt("كم دقيقة تُضاف إلى " + code + "؟ (سالب للخصم)", "300");
   if (!text) return;
-  try { await api("/admin/topup", {code, minutes: +text}); }
+  try { await api("/admin/topup", {code, minutes: +text,
+    request_id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()))}); }
   catch (err) { alert(err.message); }
   loadCodes();
 }
@@ -704,10 +705,10 @@ function nextResetEpoch(now = Date.now()) {
   const d = new Date(now);
   return Math.floor(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / 1000);
 }
-async function ensureFreeMonthly(env, code, stored) {
+async function ensureFreeMonthly(env, code, stored, force = false) {
   if (!env.WALLET || stored.tier !== "free") return null;
   const cfg = await globalConfig(env);
-  return wallet(env, code, { op: "free_ensure", month: monthKey(),
+  return wallet(env, code, { op: "free_ensure", month: monthKey(), force,
     target_units: Math.round((stored.free_monthly_minutes || FREE_MONTHLY_MINUTES) * cfg.units_per_minute) });
 }
 
@@ -1043,9 +1044,24 @@ function resolveConfig(env, stored) {
 }
 const usdCost = (inTokens, outTokens, cfg) =>
   (inTokens * cfg.price_in + outTokens * cfg.price_out) / 1e6;
-const monthKey = () => new Date().toISOString().slice(0, 7);
-const dayKey = () => new Date().toISOString().slice(0, 10);
-const toMinutes = (units, upm) => Math.round((units / upm) * 10) / 10;
+const monthKey = () => new Date(Date.now()).toISOString().slice(0, 7);
+const dayKey = () => new Date(Date.now()).toISOString().slice(0, 10);
+// تقريب للأسفل لمنزلتين: لا يضخّم متبقيًا (29.999 لا تصير 30) ولا
+// يحوّل رصيدًا صغيرًا باقيًا إلى صفر. قيمة شاذة تعود صفرًا للعرض فقط؛
+// الخصم نفسه على النقاط الصحيحة لا على هذا الرقم.
+const toMinutes = (units, upm) => {
+  const u = Number(units), per = Number(upm);
+  if (!Number.isFinite(u) || !Number.isFinite(per) || u <= 0 || per <= 0) return 0;
+  return Math.floor((u / per) * 100) / 100;
+};
+// نقاط صالحة من أي مصدر: NaN/لانهاية/سالب لا تسمّم المحفظة أبدًا.
+// ``fallback`` لما لا بديل له (فعليّ التسوية الشاذ يُحسب بالتقدير).
+const cleanUnits = (value, fallback = 0) => {
+  // ``null`` هنا NaN عبر JSON غالبًا، لا صفرًا مقصودًا.
+  if (value === null || value === undefined || value === "") return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : fallback;
+};
 const costSar = (inTokens, outTokens, cfg) =>
   Math.round(((inTokens * cfg.price_in + outTokens * cfg.price_out) / 1e6)
              * cfg.usd_sar * 100) / 100;
@@ -1062,7 +1078,7 @@ const managedError = (status, type, message, headers = {}) =>
 const holdStarted = (entry) =>
   (typeof entry === "number" ? entry : (entry && entry.t) || 0);
 const holdAmount = (entry) =>
-  (entry && typeof entry === "object" ? Number(entry.take) || 0 : 0);
+  (entry && typeof entry === "object" ? cleanUnits(entry.take) : 0);
 
 export class Wallet {
   constructor(state) {
@@ -1076,13 +1092,19 @@ export class Wallet {
   async sweep(now) {
     const store = this.state.storage;
     const values = await store.get(["units", "inflight", "stale"]);
-    const units = values.get("units") || 0;
+    const units = cleanUnits(values.get("units"));
     const inflight = values.get("inflight") || {};
     const stale = values.get("stale") || {};
     let changed = false;
     for (const [id, entry] of Object.entries(inflight)) {
       if (now - holdStarted(entry) > STALE_HOLD_MS) {
-        if (holdAmount(entry) > 0) stale[id] = { t: now, take: holdAmount(entry) };
+        if (holdAmount(entry) > 0) {
+          stale[id] = { t: now, take: holdAmount(entry),
+            ...(entry && typeof entry === "object" && entry.gen !== undefined
+              ? { gen: entry.gen } : {}),
+            ...(entry && typeof entry === "object" && entry.idem
+              ? { idem: entry.idem } : {}) };
+        }
         delete inflight[id];
         changed = true;
       }
@@ -1129,6 +1151,12 @@ export class Wallet {
         } else if (body.op === "lic_reset") {
           result = resetDevices(state, Math.floor(now / 1000));
           await store.put("lic", result);
+        } else if (body.op === "lic_trim") {
+          // خفض باقة: أجهزة فوق حدّها الجديد تُفكّ فورًا (الأقدم يبقى)
+          // فلا تستهلك أجهزة الباقة الأعلى رصيد الأدنى.
+          const max = Math.max(1, Math.floor(Number(body.max_devices) || 1));
+          result = { ...state, devices: state.devices.slice(0, max) };
+          await store.put("lic", result);
         } else if (body.op === "lic_state") {
           if (fresh) await store.put("lic", state);
           result = state;
@@ -1140,39 +1168,136 @@ export class Wallet {
         { headers: { "content-type": "application/json" } });
     }
 
-    if (body.op === "free_ensure") {
+    if (body.op === "wallet_clear") {
+      // حذف كود/إعادة إصداره بالاسم نفسه يبدأ من صفر: رصيد وسجلّ
+      // ومنع تكرار التجسيد السابق لا يرثها كود جديد (هوية الرصيد).
+      await store.delete(["units", "inflight", "stale", "settled", "idem",
+        "add_idem", "log", "calls", "in", "out", "hour", "free_month",
+        "free_target", "gen"]);
+      result = { ok: true };
+    } else if (body.op === "idem_check") {
+      // فحص سريع قبل فحص الرصيد: إعادة نداء اكتمل وخصم تعود بنتيجته
+      // ولو صار الرصيد صفرًا بعدها. الحسم الذرّي عند ``reserve``.
+      const idem = (await store.get("idem")) || {};
+      const done = body.idem ? idem[body.idem] : undefined;
+      result = done
+        ? { state: "done", status: done.status,
+            units: cleanUnits(await store.get("units")) }
+        : { state: "new" };
+    } else if (body.op === "free_ensure") {
+      // تجدد المجانية: أول شهر جديد (بتوقيت الخادم UTC) يعود الرصيد
+      // إلى الهدف كاملًا والمتبقي لا يُرحَّل — مرة واحدة في الشهر.
+      // ``gen`` يتقدم مع كل تجدد/خفض قسري: حجزٌ من الجيل السابق
+      // تسويته لا تعدّل رصيد الجيل الجديد (لا تضخيم فوق الهدف ولا
+      // خصم استهلاك شهرٍ مضى من شهر جديد).
       const swept = await this.sweep(now);
-      const month = await store.get("free_month");
+      const saved = await store.get(["free_month", "free_target", "gen"]);
+      const month = saved.get("free_month");
+      const gen = cleanUnits(saved.get("gen"));
+      const target = cleanUnits(body.target_units);
       let units = swept.units;
-      if (month !== body.month) {
-        units = Math.max(0, Math.round(body.target_units || 0));
-        await store.put({ units, free_month: body.month });
+      if (!/^\d{4}-\d{2}$/.test(String(body.month || ""))) {
+        result = { units, month: month || null, error: "bad_month" };
+      } else if (month === undefined && !body.force && units > 0) {
+        // أول تسجيل شهر لكود قائم: رصيده الحالي (إصدار/شحن سابق
+        // لأول قراءة) يبقى كما هو ويُثبَّت شهره، لا يُصفَّر للهدف.
+        // محفظة فارغة بلا شهر تبدأ بالهدف في الفرع التالي.
+        await store.put({ free_month: body.month, free_target: target });
+        result = { units, month: body.month };
+      } else if (month !== body.month || body.force) {
+        units = target;
+        await store.put({ units, free_month: body.month,
+          free_target: target, gen: gen + 1 });
+        result = { units, month: body.month, renewed: true };
+      } else {
+        // الهدف نفسه تغيّر داخل الشهر (خفض/رفع دقائق الباقة أو
+        // معايرة النقاط): يُطبَّق الفرق فقط، فشحن إضافي فوق الهدف
+        // لا يُمحى وخفضٌ لا ينتظر الشهر القادم.
+        const prevTarget = saved.get("free_target");
+        if (prevTarget !== undefined && cleanUnits(prevTarget) !== target) {
+          units = Math.max(0, units + target - cleanUnits(prevTarget));
+          await store.put({ units, free_target: target, gen: gen + 1 });
+        }
+        result = { units, month: body.month };
       }
-      result = { units, month: body.month };
+    } else if (body.op === "tier_adjust") {
+      // ترقية/خفض باقة مدفوعة ذرّيًا: ``grant`` يرفع إلى الهدف دون
+      // مساس بشحن فوقه، ``cap`` يخفض إلى الهدف فورًا. الجيل يتقدم
+      // فلا تعدّل تسوية حجزٍ سابق رصيد الباقة الجديدة.
+      const swept = await this.sweep(now);
+      const target = cleanUnits(body.target_units);
+      const gen = cleanUnits(await store.get("gen"));
+      const units = body.mode === "cap"
+        ? Math.min(swept.units, target)
+        : Math.max(swept.units, target);
+      await store.put({ units, gen: gen + 1 });
+      result = { units };
     } else if (body.op === "get") {
       const swept = await this.sweep(now);
       const values = await store.get(["calls", "in", "out"]);
       result = {
-        units: swept.units, calls: values.get("calls") || 0,
-        in_tokens: values.get("in") || 0, out_tokens: values.get("out") || 0,
+        units: swept.units, calls: cleanUnits(values.get("calls")),
+        in_tokens: cleanUnits(values.get("in")),
+        out_tokens: cleanUnits(values.get("out")),
       };
     } else if (body.op === "add") {
-      const units = Math.round(((await store.get("units")) || 0) + body.units);
-      await store.put("units", units);
-      result = { units };
+      // شحن/تصحيح إداري: قيمة شاذة لا تغيّر شيئًا، والنتيجة لا تسلب
+      // أبدًا (تصحيح أكبر من الرصيد يقف عند صفر لا دينًا صامتًا).
+      // ``idem`` اختياري: إعادة إرسال الشحن نفسه لا تضاعفه.
+      const current = cleanUnits(await store.get("units"));
+      const amount = Number(body.units);
+      if (!Number.isFinite(amount)) {
+        result = { units: current, error: "bad_units" };
+      } else {
+        const seen = (await store.get("add_idem")) || {};
+        for (const [k, t] of Object.entries(seen)) {
+          if (now - (t || 0) > 86400000) delete seen[k];
+        }
+        if (body.idem && seen[body.idem]) {
+          result = { units: current, duplicate: true };
+        } else {
+          const units = Math.max(0, Math.round(current + amount));
+          if (body.idem) seen[body.idem] = now;
+          await store.put({ units, add_idem: seen });
+          result = { units };
+        }
+      }
     } else if (body.op === "reserve") {
       // يحجز من الرصيد قبل النداء. تقديرٌ أكبر من الرصيد يُرفض كاملًا:
       // حجزُ جزءٍ منه كان يسمح بنداءٍ واحد يتجاوز الرصيد ثم يصير سالبًا.
       const swept = await this.sweep(now);
       let units = swept.units;
       const inflight = swept.inflight;
-      const want = Math.max(1, Math.ceil(body.want || 0));
+      const wantRaw = Number(body.want);
+      const want = Number.isFinite(wantRaw) && wantRaw > 0
+        ? Math.ceil(wantRaw) : 0;
+      // منع التكرار ذرّيًا مع الحجز: مفتاح اكتمل يعيد نتيجته بلا
+      // حجز جديد، ومفتاح جارٍ يُرفض مؤقتًا، ومفتاح عالق (مات نداؤه
+      // بعد خصم تقديره) لا يُعاد تنفيذه صامتًا.
+      const idemDone = (await store.get("idem")) || {};
+      const stale = (await store.get("stale")) || {};
+      const pendingSame = body.idem && Object.values(inflight)
+        .some((entry) => entry && typeof entry === "object"
+          && entry.idem === body.idem);
+      const staleSame = body.idem && Object.values(stale)
+        .some((entry) => entry && entry.idem === body.idem);
       // الحدّ الساعي: المُسوّى في النافذة + الحجوزات الجارية + هذا النداء.
       const hour = (await store.get("hour")) || { start: now, units: 0 };
-      const hourUsed = now - hour.start > 3600000 ? 0 : (hour.units || 0);
+      const hourUsed = now - hour.start > 3600000
+        ? 0 : cleanUnits(hour.units);
       const inflightUnits = Object.values(inflight)
         .reduce((sum, entry) => sum + holdAmount(entry), 0);
-      if (Object.keys(inflight).length >= (body.max_concurrent || 3)) {
+      if (body.idem && idemDone[body.idem]) {
+        const done = idemDone[body.idem];
+        result = { ok: false, reason: "duplicate", status: done.status,
+                   units };
+      } else if (pendingSame) {
+        result = { ok: false, reason: "pending", units };
+      } else if (staleSame) {
+        result = { ok: false, reason: "duplicate_unknown", units };
+      } else if (!want) {
+        result = { ok: false, reason: "invalid", units };
+      } else if (Object.keys(inflight).length >= (body.max_concurrent || 3)) {
         result = { ok: false, reason: "busy" };
       } else if (units <= 0 || want > units) {
         result = { ok: false, reason: "empty", units };
@@ -1184,43 +1309,86 @@ export class Wallet {
       } else {
         const id = crypto.randomUUID();
         units -= want;
-        inflight[id] = { t: now, take: want };
+        inflight[id] = { t: now, take: want,
+          gen: cleanUnits(await store.get("gen")),
+          ...(body.idem ? { idem: String(body.idem) } : {}) };
         await store.put({ units, inflight });
         result = { ok: true, id, take: want, units };
       }
     } else if (body.op === "settle") {
       // يردّ الفرق بين المحجوز والمستهلك فعلًا. ``actual`` = 0 عند الفشل.
       const values = await store.get(
-        ["units", "inflight", "stale", "calls", "in", "out", "log", "hour"]);
+        ["units", "inflight", "stale", "settled", "idem", "gen",
+         "calls", "in", "out", "log", "hour"]);
       const inflight = values.get("inflight") || {};
       const stale = values.get("stale") || {};
-      // المحجوز يُردّ **من السجلّ** لا من قول المنادي، ومرّة واحدة. حجزٌ
-      // عُدّ عالقًا وبقي مخصومًا بالتقدير: تسويته المتأخرة تردّ الفرق فقط.
-      const entry = inflight[body.id];
-      const held = entry !== undefined
-        ? (typeof entry === "object" ? holdAmount(entry) : (body.take || 0))
-        : (stale[body.id] ? stale[body.id].take || 0 : 0);
-      delete inflight[body.id];
-      delete stale[body.id];
-      // لا رصيد سالب: تجاوز الفعلي للتقدير (خطأ تقدير صغير) لا يُرحَّل دينًا.
-      const units = Math.max(0, Math.round((values.get("units") || 0)
-                               + held - (body.actual || 0)));
-      // سجلّ استهلاك مختصر (بلا أي محتوى): وقت وعدد نقاط فقط، آخر 150 نداء.
-      const log = values.get("log") || [];
+      const settled = values.get("settled") || {};
+      for (const [k, t] of Object.entries(settled)) {
+        if (now - (t || 0) > 86400000) delete settled[k];
+      }
+      const current = cleanUnits(values.get("units"));
       const hour = values.get("hour") || { start: now, units: 0 };
       if (now - hour.start > 3600000) { hour.start = now; hour.units = 0; }
-      if (body.counted) {
-        log.push({ t: now, u: body.actual || 0 });
-        while (log.length > 150) log.shift();
-        hour.units += body.actual || 0;
+      hour.units = cleanUnits(hour.units);
+      // تسوية مكررة أو لحجز مجهول لا تخصم شيئًا: كان تكرار التسوية
+      // بالفعلي نفسه يخصمه ثانية لأن المحجوز صار صفرًا.
+      if (!body.id || settled[body.id]
+          || (inflight[body.id] === undefined && !stale[body.id])) {
+        await store.put({ settled, hour });
+        result = { units: current, hour_units: hour.units, duplicate: true };
+      } else {
+        // المحجوز يُردّ **من السجلّ** لا من قول المنادي، ومرّة واحدة.
+        // حجزٌ عُدّ عالقًا وبقي مخصومًا بالتقدير: تسويته المتأخرة
+        // تردّ الفرق فقط. حجز جيلٍ سابق (تجدد/خفض بين الحجز
+        // والتسوية) لا يعدّل رصيد الجيل الحالي إطلاقًا.
+        const entry = inflight[body.id] !== undefined
+          ? inflight[body.id] : stale[body.id];
+        const held = typeof entry === "object"
+          ? holdAmount(entry) : cleanUnits(body.take);
+        const entryGen = entry && typeof entry === "object"
+          ? entry.gen : undefined;
+        const sameGen = entryGen === undefined
+          || entryGen === cleanUnits(values.get("gen"));
+        delete inflight[body.id];
+        delete stale[body.id];
+        settled[body.id] = now;
+        // فعليّ شاذ (NaN/سالب من usage فاسد) يُحسب بالمحجوز تقديرًا
+        // لا بصفر مجاني ولا بقيمة تسمّم الرصيد.
+        const actual = cleanUnits(body.actual, held);
+        // لا رصيد سالب: تجاوز الفعلي للتقدير لا يُرحَّل دينًا.
+        const units = sameGen
+          ? Math.max(0, current + held - actual) : current;
+        // سجلّ استهلاك مختصر (بلا أي محتوى): وقت وعدد نقاط فقط، آخر 150.
+        const log = values.get("log") || [];
+        if (body.counted) {
+          log.push({ t: now, u: actual });
+          while (log.length > 150) log.shift();
+          hour.units += actual;
+        }
+        // شاهد اكتمال النداء المُخصوم يُحفظ بمفتاح منع التكرار
+        // (يومًا، آخر 50) — الحالة فقط، لا نصّ النتيجة: وعد الخدمة
+        // أن الخادم لا يحفظ المحتوى، فإعادة العميل تُرفض بلا خصم
+        // ثانٍ بدل أن تُعاد لها نتيجة محفوظة.
+        const idem = values.get("idem") || {};
+        for (const [k, v] of Object.entries(idem)) {
+          if (now - ((v && v.t) || 0) > 86400000) delete idem[k];
+        }
+        const idemKey = entry && typeof entry === "object" ? entry.idem : null;
+        if (idemKey && body.counted && body.idem_result) {
+          idem[idemKey] = { t: now,
+            status: cleanUnits(body.idem_result.status, 200) || 200 };
+          const keys = Object.keys(idem)
+            .sort((a, b) => (idem[a].t || 0) - (idem[b].t || 0));
+          while (keys.length > 50) delete idem[keys.shift()];
+        }
+        await store.put({
+          units, inflight, stale, settled, idem, log, hour,
+          calls: cleanUnits(values.get("calls")) + (body.counted ? 1 : 0),
+          in: cleanUnits(values.get("in")) + cleanUnits(body.in_tokens),
+          out: cleanUnits(values.get("out")) + cleanUnits(body.out_tokens),
+        });
+        result = { units, hour_units: hour.units };
       }
-      await store.put({
-        units, inflight, stale, log, hour,
-        calls: (values.get("calls") || 0) + (body.counted ? 1 : 0),
-        in: (values.get("in") || 0) + (body.in_tokens || 0),
-        out: (values.get("out") || 0) + (body.out_tokens || 0),
-      });
-      result = { units, hour_units: hour.units };
     } else if (body.op === "get_log") {
       result = { log: (await store.get("log")) || [],
                  units: (await this.sweep(now)).units };
@@ -1549,16 +1717,29 @@ async function managedUsage(request, env) {
   const auth = await managedAuth(request, env);
   if (auth.error) return auth.error;
   const cfg = await globalConfig(env);
+  await ensureFreeMonthly(env, auth.code, auth.stored);
   const info = await wallet(env, auth.code, { op: "get_log" });
   const calls = (info.log || []).map((entry) => ({
-    at: Math.floor(entry.t / 1000),
-    minutes: Math.round((entry.u / cfg.units_per_minute) * 100) / 100,
+    at: Math.floor(cleanUnits(entry && entry.t) / 1000),
+    minutes: Math.round(
+      (cleanUnits(entry && entry.u) / cfg.units_per_minute) * 100) / 100,
   }));
   return json({
     credit_minutes: Math.max(0, toMinutes(info.units, cfg.units_per_minute)),
     expires_at: auth.stored.activated_at + effectiveDays(auth.stored) * 86400,
     calls,
   });
+}
+
+// إعادة نداء مُدار اكتمل وخصم: لا نداء جديد ولا خصم ثانٍ. نتيجة
+// النداء لا تُحفظ على الخادم (وعد الخصوصية)، فلا تُعاد للعميل؛
+// يُقال صراحة إنه اكتمل وخُصم وأن إعادة يدوية ستخصم من جديد.
+function idemCompleted(units, upm) {
+  return managedError(409, "api_error",
+    "هذا الطلب اكتمل وخُصم من رصيدك من قبل، ولم يُخصم شيء إضافي "
+    + "الآن. نتيجته لا تُحفظ على الخادم فلا يمكن إعادتها؛ إن أعدت "
+    + "الطلب يدويًا فسيُخصم من جديد.",
+    { "x-maeen-credit-minutes": String(toMinutes(units, upm)) });
 }
 
 async function managedMessages(request, env, ctx) {
@@ -1610,6 +1791,16 @@ async function managedMessages(request, env, ctx) {
     Math.max(1, Math.floor(Number(input.max_tokens) || 1024)));
 
   await ensureFreeMonthly(env, code, auth.stored);
+  // مفتاح منع تكرار النداء المنطقي (عميل قديم بلا مفتاح يعمل كما
+  // كان، بلا حماية من خصم مضاعف عند إعادته بعد انقطاع).
+  const idemRaw = (request.headers.get("x-maeen-idempotency-key") || "").trim();
+  const idem = /^[A-Za-z0-9._-]{8,128}$/.test(idemRaw) ? idemRaw : null;
+  if (idem) {
+    const prior = await wallet(env, code, { op: "idem_check", idem });
+    if (prior.state === "done") {
+      return idemCompleted(prior.units, flag.units_per_minute);
+    }
+  }
   // تقليص الخرج بما يسعه الرصيد: رصيدٌ صغير لا يفتح نداءً ضخمًا، بل
   // نداءً على قدره. دخلٌ وحده أكبر من الرصيد يُرفض قبل أي خصم.
   const balance = await wallet(env, code, { op: "get" });
@@ -1629,7 +1820,22 @@ async function managedMessages(request, env, ctx) {
     max_concurrent: num(env.MAX_CONCURRENT, 3),
     hour_limit_units: Math.round(
       (flag.hourly_limit_minutes || 0) * flag.units_per_minute),
+    ...(idem ? { idem } : {}),
   });
+  if (!hold.ok && hold.reason === "duplicate") {
+    return idemCompleted(hold.units, flag.units_per_minute);
+  }
+  if (!hold.ok && hold.reason === "pending") {
+    return managedError(429, "rate_limit_error",
+      "الطلب نفسه ما زال جاريًا. انتظر قليلًا ثم أعد المحاولة.",
+      { "retry-after": "5" });
+  }
+  if (!hold.ok && hold.reason === "duplicate_unknown") {
+    return managedError(409, "api_error",
+      "طلبٌ سابق بهذا المفتاح انقطع بعد حجز تقديره من رصيدك، فلا "
+      + "يُعاد تنفيذه تلقائيًا حتى لا يُخصم مرتين. لم يُخصم شيء "
+      + "إضافي الآن؛ راجع رصيدك ثم أعد الطلب يدويًا إن لزم.");
+  }
   if (!hold.ok) {
     if (hold.reason === "hourly") {
       return managedError(429, "rate_limit_error",
@@ -1681,7 +1887,8 @@ async function managedMessages(request, env, ctx) {
   } catch (err) {
     // الطلب أُرسل: المهلة/الانقطاع لا يعني أن المزوّد لم يخصم. التسوية
     // بالتقدير المحجوز لا بصفر، وإلا صار قطع الاتصال استهلاكًا مجانيًّا.
-    await settle({ actual: hold.take, counted: true });
+    await settle({ actual: hold.take, counted: true,
+      idem_result: { status: 502 } });
     return managedError(502, "api_error", "تعذّر الوصول إلى Claude. أعد المحاولة.");
   }
 
@@ -1705,13 +1912,17 @@ async function managedMessages(request, env, ctx) {
   try {
     usage = JSON.parse(text).usage || null;
   } catch (err) { /* ردٌّ سليم الحالة بلا usage مفهوم: نخصم المحجوز */ }
+  // عدّادات usage شاذة (نص/سالب/NaN) لا تسمّم الخصم: كلٌّ منها
+  // يُنقّى وحده، وغياب usage كله يعني خصم المحجوز كما كان.
   const inTokens = usage
-    ? (usage.input_tokens || 0) + (usage.cache_creation_input_tokens || 0)
-      + (usage.cache_read_input_tokens || 0) : 0;
-  const outTokens = usage ? usage.output_tokens || 0 : 0;
+    ? cleanUnits(usage.input_tokens)
+      + cleanUnits(usage.cache_creation_input_tokens)
+      + cleanUnits(usage.cache_read_input_tokens) : 0;
+  const outTokens = usage ? cleanUnits(usage.output_tokens) : 0;
   const after = await settle({
     actual: usage ? inTokens + OUTPUT_WEIGHT * outTokens : hold.take,
     in_tokens: inTokens, out_tokens: outTokens, counted: true,
+    idem_result: { status: 200 },
   });
   // إنفاق عام + تنبيهات (الرصيد، السقف، الاستهلاك الشاذّ). لا يؤخّر الردّ.
   const spendTask = (async () => {
@@ -1971,8 +2182,18 @@ async function route(request, env, ctx) {
                    note: String(body.note || "تعليق «تجربة»").slice(0, 120),
                    request_id: requestId };
         }
-        if (body.managed && !env.WALLET) {
+        if ((body.managed || body.tier === "free"
+             || body.tier === "education") && !env.WALLET) {
           return json({ error: "المحفظة غير مربوطة بعد — انشر الخادم بالإعداد الجديد." }, 500);
+        }
+        // رصيد إصدار شاذ (سالب/NaN/فلكي) يُرفض قبل إنشاء أي كود،
+        // لا يُبتلع بصمت فيخرج كود مُدار برصيد صفر أو سالب.
+        if (body.credit_minutes !== undefined
+            && body.credit_minutes !== null && body.credit_minutes !== "") {
+          const asked = Number(body.credit_minutes);
+          if (!Number.isFinite(asked) || asked < 0 || asked > 100000) {
+            return json({ error: "عدد دقائق الرصيد غير صالح." }, 400);
+          }
         }
         const count = clampInt(body.count, 1, 50, 1);
         let codes;
@@ -1987,7 +2208,10 @@ async function route(request, env, ctx) {
           if (await env.LICENSES.get(custom)) {
             return json({ error: "هذا الكود موجود من قبل." }, 409);
           }
-          if (env.WALLET) await wallet(env, custom, { op: "lic_clear" });
+          if (env.WALLET) {
+            await wallet(env, custom, { op: "lic_clear" });
+            await wallet(env, custom, { op: "wallet_clear" });
+          }
           codes = [custom];
         } else {
           codes = newCodes(count);
@@ -2010,11 +2234,19 @@ async function route(request, env, ctx) {
           ...(body.tier === "free" ? { free_monthly_minutes: FREE_MONTHLY_MINUTES } : {}),
           created_at: Math.floor(Date.now() / 1000),
         };
+        const credit = body.tier === "free" ? FREE_MONTHLY_MINUTES
+          : Number(body.credit_minutes) || (body.tier === "education" ? 1800 : 0);
         for (const code of codes) {
           await env.LICENSES.put(code, JSON.stringify(record));
-          const credit = body.tier === "free" ? FREE_MONTHLY_MINUTES
-            : Number(body.credit_minutes) || (body.tier === "education" ? 1800 : 0);
-          if ((body.managed || body.tier === "free" || body.tier === "education") && credit > 0) {
+          if (env.WALLET) {
+            // إصدار جديد لا يرث رصيد تجسيد سابق للاسم نفسه.
+            await wallet(env, code, { op: "wallet_clear" });
+          }
+          if (body.tier === "free") {
+            // يُثبَّت شهر التجدد من الإصدار: شحن لاحق قبل أول قراءة
+            // لا يمحوه أول ``free_ensure``.
+            await ensureFreeMonthly(env, code, record, true);
+          } else if ((body.managed || body.tier === "education") && credit > 0) {
             await wallet(env, code, {
               op: "add",
               units: Math.round(credit * (await globalConfig(env)).units_per_minute),
@@ -2029,7 +2261,7 @@ async function route(request, env, ctx) {
           codes.length === 1 ? codes[0] : "",
           `${codes.length} كود · ${record.tier || "—"} · ${record.days} يومًا · `
           + `${record.max_devices} جهاز`
-          + (record.managed ? ` · رصيد ${Number(body.credit_minutes) || 0} د` : "")
+          + (record.managed ? ` · رصيد ${credit} د` : "")
           + (record.note ? ` · ${record.note}` : ""));
         return json({ ok: true, codes });
       }
@@ -2041,8 +2273,12 @@ async function route(request, env, ctx) {
         for (const name of await listAllKeys(env, `usage:${code}:`)) {
           await env.LICENSES.delete(name);
         }
-        // وحالته في الكائن: كودٌ يُعاد إصداره بالاسم نفسه يبدأ بلا أجهزة.
-        if (env.WALLET) await wallet(env, code, { op: "lic_clear" });
+        // وحالته في الكائن: كودٌ يُعاد إصداره بالاسم نفسه يبدأ بلا
+        // أجهزة وبلا رصيد أو سجلّ من تجسيده السابق.
+        if (env.WALLET) {
+          await wallet(env, code, { op: "lic_clear" });
+          await wallet(env, code, { op: "wallet_clear" });
+        }
         await adminLog(env, "delete", code);
         return json({ ok: true });
       }
@@ -2099,13 +2335,109 @@ async function route(request, env, ctx) {
           return json({ error: "عدد دقائق غير صالح." }, 400);
         }
         const upm = (await globalConfig(env)).units_per_minute;
+        // ``request_id`` اختياري: إعادة إرسال الشحن نفسه (نقرتان/
+        // انقطاع بعد التنفيذ) لا تضاعفه.
+        const requestId = String(body.request_id || "").trim();
+        if (requestId && !/^[A-Za-z0-9._-]{8,128}$/.test(requestId)) {
+          return json({ error: "request_id غير صالح." }, 400);
+        }
         const result = await wallet(env, code, {
           op: "add", units: Math.round(amount * upm),
+          ...(requestId ? { idem: requestId } : {}),
         });
         const credit = toMinutes(result.units, upm);
         await adminLog(env, "topup", code,
-          `${amount > 0 ? "+" : ""}${amount} د · الرصيد بعدها ${credit} د`);
-        return json({ ok: true, credit_minutes: credit });
+          `${amount > 0 ? "+" : ""}${amount} د · الرصيد بعدها ${credit} د`
+          + (result.duplicate ? " · مكرر لم يُنفَّذ" : ""));
+        return json({ ok: true, credit_minutes: credit,
+          ...(result.duplicate ? { duplicate: true } : {}),
+          // شحن المجانية يسري حتى تجدد أول الشهر ثم يعود الرصيد
+          // إلى 30 والمتبقي لا يُرحَّل — يُقال لا يُكتشف.
+          ...(stored.tier === "free" ? { note:
+            "رصيد الخطة المجانية يتجدد إلى 30 دقيقة أول الشهر "
+            + "والمتبقي لا يُرحَّل، بما فيه هذا الشحن." } : {}) });
+      }
+
+      // تغيير باقة كود قائم (ترقية/خفض في منتصف الشهر) — سياسة
+      // الرصيد معلنة في الرد لا صامتة: ترقية ترفع إلى دقائق الباقة
+      // الجديدة دون مساس بشحن فوقها، خفض يقيّد إلى سقفها فورًا،
+      // خفض للمجانية يصفّر إلى 30 ويبدأ تجددها الشهري، وخفض لباقة
+      // بلا رصيد مُدار يجمّد الرصيد (لا يمحوه) حتى ترقية لاحقة.
+      // مدّة الكود وتفعيله لا يتغيران هنا.
+      if (request.method === "POST" && path === "/admin/tier") {
+        if (!env.WALLET) return json({ error: "المحفظة غير مربوطة." }, 500);
+        const body = (await readJson(request)) || {};
+        const code = normCode(body.code);
+        const tier = String(body.tier || "");
+        if (!["free", "managed", "education", "solo"].includes(tier)) {
+          return json({ error: "باقة غير مدعومة لتغيير الرصيد." }, 400);
+        }
+        const stored = validCode(code)
+          ? await env.LICENSES.get(code, "json") : null;
+        if (!stored) return json({ error: "كود غير معروف." }, 404);
+        let asked = null;
+        if (body.credit_minutes !== undefined
+            && body.credit_minutes !== null && body.credit_minutes !== "") {
+          asked = Number(body.credit_minutes);
+          if (!Number.isFinite(asked) || asked < 0 || asked > 100000) {
+            return json({ error: "عدد دقائق الرصيد غير صالح." }, 400);
+          }
+        }
+        const upm = (await globalConfig(env)).units_per_minute;
+        const prevTier = stored.tier || (stored.managed ? "managed" : "solo");
+        const prevMinutes = (entitlementsFor(prevTier, stored) || {})
+          .managed_minutes || 0;
+        const next = { ...stored, tier };
+        let units;
+        if (tier === "free") {
+          next.managed = true;
+          next.free_monthly_minutes = FREE_MONTHLY_MINUTES;
+          next.max_devices = 1;
+          next.plan = "مجاني · 30 دقيقة شهريًا";
+          await env.LICENSES.put(code, JSON.stringify(next));
+          units = (await ensureFreeMonthly(env, code, next, true)).units;
+        } else if (tier === "solo") {
+          delete next.managed;
+          delete next.free_monthly_minutes;
+          await env.LICENSES.put(code, JSON.stringify(next));
+          units = (await wallet(env, code, { op: "get" })).units;
+        } else {
+          const target = asked ?? (tier === "education" ? 1800 : 600);
+          next.managed = true;
+          delete next.free_monthly_minutes;
+          await env.LICENSES.put(code, JSON.stringify(next));
+          // من مجانية/أدنى: منح الهدف. من أعلى: تقييد إلى الهدف.
+          // صريح ``credit_minutes`` يفرض الهدف في الحالين.
+          const mode = asked !== null || target < prevMinutes
+            ? "cap" : "grant";
+          const adjusted = await wallet(env, code, {
+            op: "tier_adjust", mode,
+            target_units: Math.round(target * upm) });
+          // ``cap`` وحده لا يرفع رصيدًا أدنى من الهدف عند خفضٍ
+          // صريح بطلب المشرف؛ الهدف الصريح يُضبط تمامًا.
+          units = adjusted.units;
+          if (asked !== null && units < Math.round(target * upm)) {
+            units = (await wallet(env, code, {
+              op: "tier_adjust", mode: "grant",
+              target_units: Math.round(target * upm) })).units;
+          }
+        }
+        const maxDevices = next.max_devices
+          || (entitlementsFor(tier, next) || {}).devices || 1;
+        const trimmed = await wallet(env, code, {
+          op: "lic_trim", max_devices: maxDevices,
+          seed: licenseStateOf(stored) });
+        await env.LICENSES.put(code, JSON.stringify(
+          withLicenseState(next, trimmed)));
+        const credit = toMinutes(units, upm);
+        await adminLog(env, "tier", code,
+          `${prevTier} ← ${tier} · الرصيد ${credit} د`);
+        return json({ ok: true, tier, credit_minutes: credit,
+          note: tier === "free"
+            ? "الرصيد 30 دقيقة يتجدد أول كل شهر والمتبقي لا يُرحَّل."
+            : tier === "solo"
+              ? "لا رصيد مُدار في هذه الباقة؛ الرصيد السابق مجمّد لا محذوف."
+              : "طُبّق رصيد الباقة الجديدة فورًا؛ مدّة الكود لم تتغير." });
       }
 
       // تجربة وصول التنبيهات إلى جوالك.

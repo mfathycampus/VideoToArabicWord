@@ -59,7 +59,9 @@ class FakeStorage {                  // ينسخ القيم كما يفعل تخ
       this.map.set(key, structuredClone(value));
     }
   }
-  async delete(key) { this.map.delete(key); }
+  async delete(key) {
+    for (const k of Array.isArray(key) ? key : [key]) this.map.delete(k);
+  }
 }
 
 // الكائن الدائم لا يسلّم حدثًا جديدًا وعمليةُ تخزينٍ جارية («بوّابة الدخل»)، فمعالجٌ
@@ -221,7 +223,7 @@ test("نداءٌ ناجح يخصم الاستهلاك الفعلي ويعيد ا
   const reply = await messages(env, code);
   assert.equal(reply.status, 200, reply.text);
   assert.equal((await walletOp(env, code, { op: "get" })).units, 78000);
-  assert.equal(reply.headers.get("x-maeen-credit-minutes"), "9.8");
+  assert.equal(reply.headers.get("x-maeen-credit-minutes"), "9.75");  // تقريب للأسفل لا تضخيم
 });
 
 test("انقطاع بعد إرسال الطلب يُسوّى بالتقدير لا بصفر", async () => {
@@ -1086,4 +1088,204 @@ test("كود مجاني قائم بـ7 أيام يُصحَّح عند إعادة
     { headers: { "x-api-key": code, "x-device": DEVICE } });
   assert.equal(balance.data.managed_remaining, 18);
   assert.equal(balance.data.expires_at - payload.issued_at >= 364 * 86400, true);
+});
+
+// ══ اليوم العاشر: رصيد الدقائق — تكرار/شذوذ/تجدد/خفض ═══════════════
+test("تسوية مكررة بالفعلي نفسه أو لحجز مجهول لا تخصم ثانية", async () => {
+  const env = makeEnv();
+  await walletOp(env, "C", { op: "add", units: 10000 });
+  const hold = await walletOp(env, "C", { op: "reserve", want: 4000 });
+  const first = await walletOp(env, "C",
+    { op: "settle", id: hold.id, take: 4000, actual: 1000, counted: true });
+  assert.equal(first.units, 9000);
+  const again = await walletOp(env, "C",
+    { op: "settle", id: hold.id, take: 4000, actual: 1000, counted: true });
+  assert.equal(again.units, 9000);
+  assert.equal(again.duplicate, true);
+  const unknown = await walletOp(env, "C",
+    { op: "settle", id: "no-such-hold", take: 4000, actual: 1000 });
+  assert.equal(unknown.units, 9000);
+});
+
+test("قيم شاذة لا تسمّم المحفظة: NaN/سالب في الحجز والإضافة والتسوية", async () => {
+  const env = makeEnv();
+  await walletOp(env, "C", { op: "add", units: 10000 });
+  assert.equal((await walletOp(env, "C", { op: "add", units: NaN })).units, 10000);
+  assert.equal((await walletOp(env, "C", { op: "reserve", want: NaN })).ok, false);
+  assert.equal((await walletOp(env, "C", { op: "reserve", want: -5 })).ok, false);
+  const hold = await walletOp(env, "C", { op: "reserve", want: 4000 });
+  const settled = await walletOp(env, "C",
+    { op: "settle", id: hold.id, take: 4000, actual: NaN, counted: true });
+  assert.equal(settled.units, 6000);          // الفعلي الشاذ = التقدير المحجوز
+  assert.equal((await walletOp(env, "C", { op: "add", units: -999999 })).units, 0);
+});
+
+test("تجدد الشهر مع حجز جارٍ: تسوية الشهر الماضي لا تعدّل رصيد الجديد", async () => {
+  const env = makeEnv();
+  const call = (body) => walletOp(env, "F", body);
+  await call({ op: "free_ensure", month: "2026-12", target_units: 3000 });
+  const hold = await call({ op: "reserve", want: 1000 });
+  let r = await call({ op: "free_ensure", month: "2027-01", target_units: 3000 });
+  assert.equal(r.units, 3000);
+  r = await call({ op: "settle", id: hold.id, take: 1000, actual: 200, counted: true });
+  assert.equal(r.units, 3000);                // لا 3800 تضخيمًا ولا 2800 خصمًا
+  // خفض الهدف داخل الشهر يطبّق الفرق فقط ولا يمحو شحنًا فوق الهدف
+  await call({ op: "add", units: 500 });
+  r = await call({ op: "free_ensure", month: "2027-01", target_units: 2000 });
+  assert.equal(r.units, 2500);
+  r = await call({ op: "free_ensure", month: "2027-01", target_units: 2000 });
+  assert.equal(r.units, 2500);                // مرة واحدة
+});
+
+test("أول تسجيل شهر يحفظ رصيدًا قائمًا ولا يصفّره للهدف", async () => {
+  const env = makeEnv();
+  await walletOp(env, "F", { op: "add", units: 4000 });   // شحن قبل أول قراءة
+  const r = await walletOp(env, "F",
+    { op: "free_ensure", month: "2027-01", target_units: 3000 });
+  assert.equal(r.units, 4000);
+});
+
+const idemMessages = (env, code, key) => call(env, "POST", "/v1/messages", {
+  headers: { "x-api-key": code, "x-device": DEVICE,
+             "x-maeen-idempotency-key": key },
+  body: { max_tokens: 1000, messages: [{ role: "user", content: "مرحبا" }] },
+});
+
+test("إعادة النداء المُدار بالمفتاح نفسه: رفض صريح بلا خصم ثانٍ ولا حفظ محتوى", async () => {
+  const env = makeEnv();
+  const code = await managedCode(env, 10);
+  let upstream = 0;
+  globalThis.fetch = async () => { upstream += 1; return upstreamOk(); };
+  const first = await idemMessages(env, code, "logical-call-1");
+  assert.equal(first.status, 200, first.text);
+  const retry = await idemMessages(env, code, "logical-call-1");
+  assert.equal(retry.status, 409, retry.text);
+  assert.match(retry.text, /لم يُخصم شيء إضافي/);
+  assert.equal(upstream, 1);
+  assert.equal((await walletOp(env, code, { op: "get" })).units, 78000);
+  // مفتاح جديد = نداء منطقي جديد يخصم من جديد
+  await idemMessages(env, code, "logical-call-2");
+  assert.equal(upstream, 2);
+  assert.equal((await walletOp(env, code, { op: "get" })).units, 76000);
+});
+
+test("انقطاع بعد الإرسال ثم إعادة بالمفتاح نفسه لا يخصم التقدير مرتين", async () => {
+  const env = makeEnv();
+  const code = await managedCode(env, 10);
+  let upstream = 0;
+  globalThis.fetch = async () => { upstream += 1; throw new Error("down"); };
+  assert.equal((await idemMessages(env, code, "logical-call-x")).status, 502);
+  assert.equal((await idemMessages(env, code, "logical-call-x")).status, 409);
+  assert.equal(upstream, 1);
+  assert.equal((await walletOp(env, code, { op: "get" })).units, 80000 - 5003);
+});
+
+test("مفتاح جارٍ يُرفض مؤقتًا ومفتاح عالق لا يُعاد تنفيذه", async () => {
+  const env = makeEnv();
+  const code = await managedCode(env, 10);
+  let upstream = 0;
+  globalThis.fetch = async () => { upstream += 1; return upstreamOk(); };
+  await walletOp(env, code, { op: "reserve", want: 1000, idem: "pending-key-1" });
+  assert.equal((await idemMessages(env, code, "pending-key-1")).status, 429);
+  now += 11 * 60 * 1000;                       // صار عالقًا
+  assert.equal((await idemMessages(env, code, "pending-key-1")).status, 409);
+  assert.equal(upstream, 0);
+});
+
+test("شحن مكرر بـrequest_id لا يتضاعف، وتصحيح سالب يقف عند صفر", async () => {
+  const env = makeEnv();
+  const code = await managedCode(env, 10);
+  const topup = (minutes, request_id) => call(env, "POST", "/admin/topup",
+    { admin: true, body: { code, minutes, request_id } });
+  let r = await topup(5, "topup-req-1");
+  assert.equal(r.data.credit_minutes, 15);
+  r = await topup(5, "topup-req-1");
+  assert.equal(r.data.credit_minutes, 15);
+  assert.equal(r.data.duplicate, true);
+  r = await topup(-1000, "topup-req-2");
+  assert.equal(r.data.credit_minutes, 0);
+});
+
+test("إصدار برصيد شاذ يُرفض، وشحن مجانية قبل أول قراءة يبقى", async () => {
+  const env = makeEnv();
+  const bad = await call(env, "POST", "/admin/codes",
+    { admin: true, body: { managed: true, tier: "managed", credit_minutes: -5 } });
+  assert.equal(bad.status, 400);
+  const code = await newCode(env, { tier: "free" });
+  await call(env, "POST", "/activate", { body: { code, device: DEVICE } });
+  await call(env, "POST", "/admin/topup",
+    { admin: true, body: { code, minutes: 10, request_id: "free-topup-1" } });
+  const balance = await call(env, "GET", "/managed/balance",
+    { headers: { "x-api-key": code, "x-device": DEVICE } });
+  assert.equal(balance.data.credit_minutes, 40);
+});
+
+test("حذف كود وإعادة إصداره بالاسم نفسه لا يرث رصيدًا", async () => {
+  const env = makeEnv();
+  const custom = "VTAW-AAAA-BBBB-CCCC-DDDD";
+  await call(env, "POST", "/admin/codes", { admin: true,
+    body: { code: custom, managed: true, tier: "managed", credit_minutes: 50 } });
+  await call(env, "POST", "/admin/delete", { admin: true, body: { code: custom } });
+  await call(env, "POST", "/admin/codes", { admin: true,
+    body: { code: custom, managed: true, tier: "managed", credit_minutes: 5 } });
+  assert.equal((await walletOp(env, custom, { op: "get" })).units, 5 * 8000);
+});
+
+test("ترقية تمنح الهدف وخفض يقيّد فورًا وخفض للمجانية يصفّر ويجدّد", async () => {
+  const env = makeEnv();
+  const code = await managedCode(env, 10);
+  const tier = (t, extra = {}) => call(env, "POST", "/admin/tier",
+    { admin: true, body: { code, tier: t, ...extra } });
+  let r = await tier("education");
+  assert.equal(r.data.credit_minutes, 1800);
+  r = await tier("managed");
+  assert.equal(r.data.credit_minutes, 600);
+  r = await tier("free");
+  assert.equal(r.data.credit_minutes, 30);
+  const balance = await call(env, "GET", "/managed/balance",
+    { headers: { "x-api-key": code, "x-device": DEVICE } });
+  assert.equal(balance.data.credit_minutes, 30);
+  assert.equal(balance.data.tier, "free");
+  r = await tier("solo");
+  assert.equal(r.data.credit_minutes, 30);     // مجمّد لا محذوف
+  const denied = await call(env, "GET", "/managed/balance",
+    { headers: { "x-api-key": code, "x-device": DEVICE } });
+  assert.equal(denied.status, 403);
+  r = await tier("managed");
+  assert.equal(r.data.credit_minutes, 600);
+});
+
+test("خفض للمجانية يفكّ أجهزة فوق حدّها فلا تستهلك رصيدها", async () => {
+  const env = makeEnv();
+  const code = await newCode(env,
+    { tier: "education", max_devices: 5, credit_minutes: 100 });
+  await call(env, "POST", "/activate", { body: { code, device: DEVICE } });
+  await call(env, "POST", "/activate", { body: { code, device: OTHER } });
+  await call(env, "POST", "/admin/tier",
+    { admin: true, body: { code, tier: "free" } });
+  const other = await call(env, "GET", "/managed/balance",
+    { headers: { "x-api-key": code, "x-device": OTHER } });
+  assert.equal(other.status, 403);
+  const mine = await call(env, "GET", "/managed/balance",
+    { headers: { "x-api-key": code, "x-device": DEVICE } });
+  assert.equal(mine.data.credit_minutes, 30);
+});
+
+test("سجل الاستهلاك يطبّق تجدد الشهر قبل عرض الرصيد", async () => {
+  const env = makeEnv();
+  const code = await newCode(env, { tier: "free" });
+  await call(env, "POST", "/activate", { body: { code, device: DEVICE } });
+  await walletOp(env, code, { op: "add", units: -30 * 8000 });
+  now += 20 * 86400000;                        // شهر ميلادي جديد (UTC)
+  const usage = await call(env, "GET", "/managed/usage",
+    { headers: { "x-api-key": code, "x-device": DEVICE } });
+  assert.equal(usage.data.credit_minutes, 30);
+});
+
+test("رصيد كسره طويل يُعرض مقربًا للأسفل لا مضخّمًا", async () => {
+  const env = makeEnv();
+  const code = await managedCode(env, 10);
+  globalThis.fetch = async () => upstreamOk({ input_tokens: 8, output_tokens: 0 });
+  const reply = await messages(env, code);
+  assert.equal(reply.headers.get("x-maeen-credit-minutes"), "9.99");
 });
