@@ -76,10 +76,10 @@ class _Card(QFrame):
         self.setObjectName("statCard")
         self.setStyleSheet(
             f"#statCard {{ background: {theme.SURFACE};"
-            f" border: 1px solid {theme.BORDER_SOFT}; border-radius: 12px; }}"
+            f" border: 1px solid {theme.BORDER_SOFT}; border-radius: 16px; }}"
             f"#statCard QLabel {{ background: transparent; }}")
         self.body = QVBoxLayout(self)
-        self.body.setContentsMargins(14, 12, 14, 12)
+        self.body.setContentsMargins(18, 16, 18, 16)
         self.body.setSpacing(6)
         if title:
             heading = QLabel(title)
@@ -94,7 +94,7 @@ class StatTile(_Card):
     def __init__(self, label: str, parent=None) -> None:
         super().__init__("", parent)
         self.value = QLabel("—")
-        self.value.setStyleSheet(f"color: {theme.INK}; font-size: 24px;"
+        self.value.setStyleSheet(f"color: {theme.INK}; font-size: 30px;"
                                  " font-weight: 700;")
         self.label = QLabel(label)
         self.label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
@@ -233,7 +233,7 @@ class StatsDashboard(QWidget):
 
         head = QHBoxLayout()
         title = QLabel("إحصاءاتك")
-        title.setStyleSheet(f"color: {theme.ACCENT}; font-size: 15px; font-weight: 700;")
+        title.setObjectName("sectionTitle")
         self.subtitle = QLabel("")
         self.subtitle.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         head.addWidget(title)
@@ -259,7 +259,7 @@ class StatsDashboard(QWidget):
         self.empty.setWordWrap(True)
         self.empty.setStyleSheet(
             f"background: {theme.SURFACE}; border: 1px dashed {theme.BORDER};"
-            f" border-radius: 12px; padding: 18px; color: {theme.MUTED};")
+            f" border-radius: 16px; padding: 18px; color: {theme.MUTED};")
         self.empty.setVisible(False)
         root.addWidget(self.empty)
 

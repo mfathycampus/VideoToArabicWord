@@ -204,7 +204,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.setWindowTitle("معين — الفيديو إلى مستند Word")
         # الحد الأدنى يكفي أضيق مجموعة؛ الباقي يتكفّل به التمرير
         self.setMinimumSize(720, 480)
-        self.resize(900, 760)
+        self.resize(1180, 820)
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
 
         # منطقة تمرير حول المحتوى كله.
@@ -221,12 +221,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # الإعدادات، وأسماء العناصر لم تتغيّر.
         root = QWidget()
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(12)
+        layout.setContentsMargins(26, 4, 26, 28)
+        layout.setSpacing(20)
         settings_root = QWidget()
         settings_layout = QVBoxLayout(settings_root)
-        settings_layout.setContentsMargins(18, 18, 18, 18)
-        settings_layout.setSpacing(12)
+        settings_layout.setContentsMargins(26, 4, 26, 28)
+        settings_layout.setSpacing(20)
 
         layout.addWidget(self._build_upgrade_banner())
         layout.addWidget(self._build_gpu_banner())
@@ -263,17 +263,20 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             self.pages.addWidget(scroll)
 
+        # هيكل إعادة التصميم: شريط جانبي داكن بكامل الارتفاع يحمل
+        # الهوية والتنقّل والترخيص، ومحتوى فاتح بترويسة صفحة واضحة.
         shell = QWidget()
-        shell_layout = QVBoxLayout(shell)
-        shell_layout.setContentsMargins(18, 14, 18, 0)
+        shell_layout = QHBoxLayout(shell)
+        shell_layout.setContentsMargins(0, 0, 0, 0)
         shell_layout.setSpacing(0)
-        shell_layout.addWidget(self._build_header())
-        body = QHBoxLayout()
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(0)
-        body.addWidget(self._build_sidebar())
-        body.addWidget(self.pages, 1)
-        shell_layout.addLayout(body, 1)
+        shell_layout.addWidget(self._build_sidebar())
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(0)
+        content_layout.addWidget(self._build_header())
+        content_layout.addWidget(self.pages, 1)
+        shell_layout.addWidget(content, 1)
         self.setCentralWidget(shell)
         self.show_page(0)
         self.dashboard.refresh()
@@ -282,38 +285,72 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._on_engine_changed()
 
     def _build_source_section(self, layout: QVBoxLayout) -> None:
-        """قسم «المصدر ومجلد الحفظ» — جزء من ``_build_ui`` (1.22.7)."""
-        # --- اختيار الملف ---
-        file_box = QGroupBox("المصدر ومجلد الحفظ")
-        file_box_layout = QVBoxLayout(file_box)
-        self.file_label = QLabel("لم يُختَر ملف بعد — ابدأ باختيار فيديو")
+        """بطاقة البدء: عنوان وعد، منطقة اختيار كبيرة، ومصادر بديلة.
+
+        إعادة تصميم 2026-12-23: فعل أساسي واحد ظاهر (اختيار فيديو داخل
+        منطقة الاختيار)، والبقية بطاقات مصدر هادئة — لا خمسة أزرار
+        متساوية الوزن تتنافس على العين.
+        """
+        card = QFrame()
+        card.setObjectName("card")
+        theme.shadow(card)
+        box = QVBoxLayout(card)
+        box.setContentsMargins(28, 24, 28, 24)
+        box.setSpacing(16)
+
+        title = QLabel("حوّل تسجيلك إلى مستند جاهز")
+        title.setObjectName("heroTitle")
+        box.addWidget(title)
+        subtitle = QLabel(
+            "فيديو شرح أو اجتماع أو محاضرة صوتية — يخرج مستندًا منسّقًا "
+            "بلقطات وخطوات مرقّمة، والمعالجة على جهازك.")
+        subtitle.setObjectName("heroSubtitle")
+        subtitle.setWordWrap(True)
+        box.addWidget(subtitle)
+
+        # منطقة الاختيار: إطار متقطّع كبير، اسم الملف وزر الاختيار.
+        drop = QFrame()
+        drop.setObjectName("dropZone")
+        drop_layout = QVBoxLayout(drop)
+        drop_layout.setContentsMargins(24, 24, 24, 24)
+        drop_layout.setSpacing(12)
+        drop_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.file_label = QLabel("لم يُختَر ملف بعد")
+        self.file_label.setObjectName("fileName")
+        self.file_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.file_label.setWordWrap(True)
-        file_box_layout.addWidget(self.file_label)
-        # شبكة لا صفٌّ واحد: أربعة أزرار بجانب اسم الملف كانت تُقصّ عند
-        # العروض الضيّقة، والمسار الأساسي (فيديو) مميَّز بصريًّا عن البقية.
-        file_layout = QGridLayout()
-        file_layout.setContentsMargins(0, 0, 0, 0)
+        drop_layout.addWidget(self.file_label)
+        hint = QLabel("ابدأ باختيار فيديو شرح أو اجتماع")
+        hint.setObjectName("fileHint")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        drop_layout.addWidget(hint)
         browse = QPushButton("اختيار فيديو…")
+        browse.setProperty("primary", "true")
         browse.setProperty("sourcePrimary", "true")
+        browse.setCursor(Qt.CursorShape.PointingHandCursor)
         browse.setToolTip("المسار الأساسي: فيديو شرح أو اجتماع يصير مستندًا منسّقًا بلقطات.")
         browse.clicked.connect(self.choose_file)
         self.browse_button = browse
-        # الصوت مسار كامل لا حالة حدّية: محاضرة مسجَّلة صوتيًا، مقابلة،
-        # حلقة بودكاست. المستند يخرج منسّقًا كاملًا بلا لقطات فقط.
-        browse_audio = QPushButton("اختيار ملف صوتي…")
+        browse_row = QHBoxLayout()
+        browse_row.addStretch(1)
+        browse_row.addWidget(browse)
+        browse_row.addStretch(1)
+        drop_layout.addLayout(browse_row)
+        box.addWidget(drop)
+
+        # مصادر بديلة كبطاقات هادئة.
+        browse_audio = QPushButton("ملف صوتي\nمحاضرة أو مقابلة أو بودكاست")
         browse_audio.setToolTip(
             "يقبل أي امتداد صوتي يفكّه ffmpeg — mp3، m4a، wav، flac، opus…\n"
             "المخرج مستند Word منسّق بالكامل بلا لقطات شاشة.")
         browse_audio.clicked.connect(self.choose_audio_file)
-        browse_folder = QPushButton("مجلد كامل…")
+        browse_folder = QPushButton("مجلد كامل\nكل ملفات الوسائط واحدًا تلو الآخر")
         browse_folder.setToolTip(
             "يعالج كل ملفات الوسائط في مجلد، واحدًا تلو الآخر.\n"
             "فشل ملف لا يوقف البقية.")
         browse_folder.clicked.connect(self.choose_folder)
         self.batch_button = browse_folder
-        # تسجيل الشاشة (شرح أو Teams/Zoom/Meet…) عبر OBS المحمول؛ الأداة تُنزَّل
-        # بإذن المستخدم عند أول استعمال. السياسة قد تعطّله فيظهر مع سببه.
-        self.record_button = QPushButton("تسجيل الشاشة…")
+        self.record_button = QPushButton("تسجيل الشاشة\nشرح أو اجتماع مباشر")
         self.record_button.setToolTip(
             "يسجّل شاشتك وصوت الجهاز والميكروفون أثناء أي شرح أو اجتماع "
             "(Teams أو Zoom أو Meet أو بدونها)، ثم يعالج التسجيل كأي فيديو.\n"
@@ -324,10 +361,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             self.record_button.setToolTip(
                 self._policy_reason("allow_meeting_recording")
                 or "تسجيل الشاشة معطّل.")
-        # «سجّلني»: كل نقرة في أي برنامج تصير خطوة مرقّمة بصورتها، ثم دليلٌ
-        # إجرائي مصوّر وإنفوجرافيك — بلا فيديو وبلا تفريغ (screenguide/).
         from screenguide import screen_guide_supported
-        self.screen_guide_button = QPushButton("سجّلني — دليل خطوة بخطوة…")
+        self.screen_guide_button = QPushButton(
+            "سجّلني — دليل خطوة بخطوة\nكل نقرة في أي برنامج تصبح خطوة مرقّمة بصورتها، بلا فيديو")
         self.screen_guide_button.setToolTip(
             "تنفّذ الإجراء بنفسك في أي برنامج، وكل نقرة تصبح خطوة مرقّمة بصورتها،\n"
             "ثم يُكتب دليل مصوّر (Word وPDF وصفحة ويب) وإنفوجرافيك لكل إجراء.\n"
@@ -340,39 +376,42 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         elif not screen_guide_supported():
             self.screen_guide_button.setEnabled(False)
             self.screen_guide_button.setToolTip("يحتاج معين على Windows.")
-        for i, btn in enumerate((browse, browse_audio, browse_folder,
+        for btn in (browse_audio, browse_folder, self.record_button):
+            btn.setProperty("sourceCard", "true")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.screen_guide_button.setProperty("featured", "true")
+        self.screen_guide_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        alt = QGridLayout()
+        alt.setSpacing(12)
+        for i, btn in enumerate((browse_audio, browse_folder,
                                  self.record_button)):
-            file_layout.addWidget(btn, i // 2, i % 2)
-        file_box_layout.addLayout(file_layout)
-        guide_row = QHBoxLayout()
-        guide_row.addWidget(self.screen_guide_button)
-        guide_hint = QLabel(
-            "سجّل إجراءً في أي برنامج ← دليل مصوّر بخطوات مرقّمة، بلا فيديو.")
-        guide_hint.setStyleSheet(f"color: {theme.MUTED};")
-        guide_row.addWidget(guide_hint)
-        guide_row.addStretch(1)
-        file_box_layout.addLayout(guide_row)
+            alt.addWidget(btn, 0, i)
+        box.addLayout(alt)
+        box.addWidget(self.screen_guide_button)
 
-        # مجلد الحفظ صفٌّ داخل نفس المجموعة لا مجموعة مستقلة: مجموعة
-        # كاملة لحقل واحد تُهدر ~90 بكسل من ارتفاع الواجهة بلا مقابل.
         output_row = QHBoxLayout()
-        output_row.addWidget(QLabel("مجلد الحفظ:"))
+        output_row.setSpacing(8)
+        output_caption = QLabel("مجلد الحفظ")
+        output_caption.setObjectName("sectionHint")
+        output_row.addWidget(output_caption)
         self.output_label = QLabel(str(self.config.application.output_dir))
         self.output_label.setWordWrap(True)
-        self.output_label.setStyleSheet(f"color: {theme.MUTED};")
+        self.output_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         change_output = QPushButton("تغيير…")
+        change_output.setProperty("ghost", "true")
         change_output.clicked.connect(self.choose_output_dir)
         output_row.addWidget(self.output_label, 1)
         output_row.addWidget(change_output)
-        file_box_layout.addLayout(output_row)
+        box.addLayout(output_row)
 
-        layout.addWidget(file_box)
+        layout.addWidget(card)
 
     def _build_model_section(self, settings_layout: QVBoxLayout) -> None:
         """قسم «نموذج التفريغ» — جزء من ``_build_ui`` (1.22.7)."""
         # --- النموذج ---
         model_box = QGroupBox("نموذج التفريغ")
         model_layout = QVBoxLayout(model_box)
+        model_layout.setSpacing(14)
 
         # محرّك التفريغ (ADR-017). لا تُعرض القائمة حين لا يوجد خيار
         # فعلي — صفٌّ بخيار وحيد ضجيج بصري لا معلومة.
@@ -384,6 +423,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         infos = {i.name: i for i in available_engines(show_optional)}
 
         self.engine_combo = QComboBox()
+        self.engine_combo.setMaximumWidth(520)
         for name in names:
             info = infos.get(name)
             if info is None:
@@ -412,6 +452,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # القراءة من 13 إلى 39.
         profile_row = QHBoxLayout()
         self.profile_combo = QComboBox()
+        self.profile_combo.setMaximumWidth(520)
         for key, label in profile_choices():
             profile = PROFILES[key]
             suffix = "" if profile.measured else "  (قيم مبدئية)"
@@ -425,6 +466,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.profile_combo.currentIndexChanged.connect(self._on_profile_changed)
         profile_row.addWidget(QLabel("نوع التسجيل:"))
         profile_row.addWidget(self.profile_combo, 1)
+        profile_row.addStretch(1)
         model_layout.addLayout(profile_row)
 
         # تحذير OCR يظهر تحت القائمة مباشرةً — عند الاختيار لا بعد ساعة.
@@ -439,6 +481,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         model_row = QHBoxLayout()
         self.model_combo = QComboBox()
+        self.model_combo.setMaximumWidth(520)
         for spec in AVAILABLE_MODELS:
             self.model_combo.addItem(self._model_item_text(spec), spec.name)
         # يُستعاد المحفوظ قبل ربط الإشارة: كانت القائمة تبدأ دائمًا بأوّل
@@ -456,6 +499,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.gpu_button.clicked.connect(self._download_gpu_runtime)
         self.gpu_button.setVisible(False)
         model_row.addWidget(self.gpu_button)
+        model_row.addStretch(1)
 
         model_layout.addLayout(model_row)
         # أسلوب التفريغ في صفٍّ مستقل: مشاركته صفَّ النموذج كانت تقصّ
@@ -463,6 +507,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         beam_row = QHBoxLayout()
         beam_row.addWidget(QLabel("أسلوب التفريغ:"))
         self.beam_combo = QComboBox()
+        self.beam_combo.setMaximumWidth(520)
         self.beam_combo.addItem("دقيق (الافتراضي)", 5)
         self.beam_combo.addItem(
             f"سريع — أسرع ~{GREEDY_SPEEDUP:.2f}×", 1)
@@ -474,6 +519,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.beam_combo.setCurrentIndex(index if index >= 0 else 0)
         self.beam_combo.currentIndexChanged.connect(self._on_beam_changed)
         beam_row.addWidget(self.beam_combo, 1)
+        beam_row.addStretch(1)
         model_layout.addLayout(beam_row)
 
         # رمز HuggingFace — النماذج مقيّدة الوصول تحتاجه. الحقل هنا بدل
@@ -506,6 +552,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # --- صياغة النص ---
         rewrite_box = QGroupBox("صياغة النص (اختياري)")
         rewrite_layout = QVBoxLayout(rewrite_box)
+        rewrite_layout.setSpacing(14)
         self.rewrite_check = QCheckBox(
             "إعادة صياغة التفريغ إلى نص وثيقة احترافي بالذكاء الاصطناعي")
         self.rewrite_check.setChecked(self.config.rewrite.enabled)
@@ -515,6 +562,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         provider_row = QHBoxLayout()
         provider_row.addWidget(QLabel("المزوّد:"))
         self.provider_combo = QComboBox()
+        self.provider_combo.setMaximumWidth(520)
         from ai.providers import provider_choices
         for value, label in provider_choices(self._managed_allowed()):
             self.provider_combo.addItem(label, value)
@@ -535,6 +583,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "(يستهلك أقل من دقيقة رصيد) — لتشخيص جهازٍ لا تعمل عليه الصياغة.")
         self.check_button.clicked.connect(self.check_managed_connection)
         provider_row.addWidget(self.check_button)
+        provider_row.addStretch(1)
         self.provider_row = QWidget()
         self.provider_row.setLayout(provider_row)
         rewrite_layout.addWidget(self.provider_row)
@@ -624,6 +673,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # --- خيارات متقدّمة ---
         advanced = QGroupBox("خيارات متقدّمة")
         advanced_layout = QVBoxLayout(advanced)
+        advanced_layout.setSpacing(14)
 
         # نطاق المعالجة: أرخص طريقة لتجربة إعداد على محاضرة طويلة
         clip_row = QHBoxLayout()
@@ -787,14 +837,41 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         toggles.addWidget(audit_export, 3, 1)
 
     def _build_run_section(self, layout: QVBoxLayout) -> None:
-        """قسم «المعالجة والسجلّ» — جزء من ``_build_ui`` (1.22.7)."""
-        # --- التشغيل ---
-        run_box = QGroupBox("المعالجة")
-        run_layout = QVBoxLayout(run_box)
-        buttons = QGridLayout()
+        """بطاقة المعالجة: زر أساسي كبير، أفعال ثانوية هادئة، تقدّم وحالة."""
+        card = QFrame()
+        card.setObjectName("card")
+        theme.shadow(card)
+        run_layout = QVBoxLayout(card)
+        run_layout.setContentsMargins(28, 22, 28, 22)
+        run_layout.setSpacing(14)
+
+        head = QHBoxLayout()
+        title = QLabel("المعالجة")
+        title.setObjectName("sectionTitle")
+        head.addWidget(title)
+        head.addStretch(1)
+        self.status_label = QLabel("جاهز")
+        self.status_label.setObjectName("statusLabel")
+        head.addWidget(self.status_label)
+        run_layout.addLayout(head)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setFormat("%p%")
+        self.progress.setVisible(False)
+        run_layout.addWidget(self.progress)
+
+        self.estimate_label = QLabel("")
+        self.estimate_label.setWordWrap(True)
+        self.estimate_label.setVisible(False)
+        self.estimate_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
+        run_layout.addWidget(self.estimate_label)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
         self.start_button = QPushButton("ابدأ المعالجة")
-        # زرٌّ أساسي واحد في النافذة كلها — انظر ``ui/theme.py``.
         self.start_button.setProperty("primary", "true")
+        self.start_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.start_button.clicked.connect(self.start)
         self.start_button.setEnabled(False)
         self.start_button.setToolTip(
@@ -802,71 +879,55 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.pause_button = QPushButton("إيقاف مؤقت")
         self.pause_button.clicked.connect(self.toggle_pause)
         self.pause_button.setEnabled(False)
+        self.pause_button.setVisible(False)
         self.cancel_button = QPushButton("إلغاء")
         self.cancel_button.clicked.connect(self.cancel)
         self.cancel_button.setEnabled(False)
-        # إعادة البناء من الخطة المحفوظة: تغيير الخط أو الشعار أو حجم
-        # الصور كان يستلزم إعادة المهمة كاملة — ساعات على المعالج — رغم
-        # أن كل ما يحتاجه التوليد محفوظ على القرص.
+        self.cancel_button.setVisible(False)
         self.rebuild_button = QPushButton("أعد بناء المستند")
         self.rebuild_button.setToolTip(
             "يعيد توليد ملف Word من الخطة المحفوظة بالإعدادات الحالية — "
             "بلا إعادة تفريغ أو تحليل.")
         self.rebuild_button.clicked.connect(self.rebuild_document)
         self.rebuild_button.setEnabled(False)
+        self.rebuild_button.setVisible(False)
         self.open_button = QPushButton("فتح المستند")
         self.open_button.clicked.connect(self.open_result)
         self.open_button.setEnabled(False)
-        for i, b in enumerate((self.start_button, self.pause_button,
-                               self.cancel_button, self.rebuild_button,
-                               self.open_button)):
-            buttons.addWidget(b, i // 3, i % 3)
-        run_layout.addLayout(buttons)
+        actions.addWidget(self.start_button)
+        actions.addWidget(self.open_button)
+        actions.addStretch(1)
+        for btn in (self.pause_button, self.cancel_button, self.rebuild_button):
+            btn.setProperty("ghost", "true")
+            actions.addWidget(btn)
+        run_layout.addLayout(actions)
 
         tools_row = QHBoxLayout()
+        tools_row.setSpacing(8)
         jobs_button = QPushButton("المهام السابقة…")
-        jobs_button.setToolTip(
-            "كل ما عالجته وحالته — مع فتح واستئناف وإعادة بناء.")
+        jobs_button.setToolTip("كل ما عالجته وحالته — مع فتح واستئناف وإعادة بناء.")
         jobs_button.clicked.connect(self.show_jobs)
         merge_button = QPushButton("ادمج مهامّ في مستند واحد…")
         merge_button.setToolTip(
             "محاضرة مقسّمة إلى أجزاء تصير وثيقة واحدة بفهرس\n"
             "وترقيم أشكال متصلين.")
         merge_button.clicked.connect(self.merge_jobs)
-        tools_row.addWidget(jobs_button)
-        tools_row.addWidget(merge_button)
-        tools_row.addStretch(1)
-        run_layout.addLayout(tools_row)
-
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 100)
-        self.progress.setFormat("%p%")
-        run_layout.addWidget(self.progress)
-
-        self.status_label = QLabel("جاهز")
-        run_layout.addWidget(self.status_label)
-
-        self.estimate_label = QLabel("")
-        self.estimate_label.setWordWrap(True)
-        self.estimate_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
-        run_layout.addWidget(self.estimate_label)
-        layout.addWidget(run_box)
-
-        # --- السجل ---
-        # داخل مجموعة «المعالجة» ومطويّ افتراضيًّا: الصفحة الرئيسية
-        # للإحصاءات، والسجلّ تفصيلٌ يُفتح عند الحاجة (ويُفتح وحده عند الخطأ).
-        self.log = QTextEdit()
-        self.log.setReadOnly(True)
-        # ارتفاع محدّد لا تمدّد: داخل منطقة تمرير، العنصر المتمدّد يدفع
-        # المحتوى ويجعل شريط التمرير بلا معنى.
-        self.log.setMinimumHeight(120)
-        self.log.setMaximumHeight(200)
         self.log_toggle = QPushButton("إظهار السجلّ")
         self.log_toggle.setCheckable(True)
         self.log_toggle.toggled.connect(self._set_log_visible)
-        tools_row.addWidget(self.log_toggle)
+        for btn in (jobs_button, merge_button, self.log_toggle):
+            btn.setProperty("ghost", "true")
+            tools_row.addWidget(btn)
+        tools_row.addStretch(1)
+        run_layout.addLayout(tools_row)
+
+        self.log = QTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMinimumHeight(120)
+        self.log.setMaximumHeight(200)
         run_layout.addWidget(self.log)
         self.log.setVisible(False)
+        layout.addWidget(card)
 
     # ------------------------------------------------------------------
     #: ``مفتاح الصيغة: (التسمية، التلميح)``. التلميح يقول الاعتماد
@@ -1060,19 +1121,21 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 batch = getattr(self, "batch_button", None)
                 if batch is not None:
                     allowed = app_gate.feature_allowed("batch")
-                    batch.setText("مجلد كامل…" if allowed
-                                  else f"مجلد كامل… — {theme.PLAN_BADGE}")
+                    batch.setText(
+                        "مجلد كامل\nكل ملفات الوسائط واحدًا تلو الآخر" if allowed
+                        else f"مجلد كامل — {theme.PLAN_BADGE}\n"
+                             "كل ملفات الوسائط واحدًا تلو الآخر")
                     if not allowed:
                         batch.setToolTip(app_gate.upgrade_message("batch"))
                 guide = getattr(self, "screen_guide_button", None)
                 if guide is not None:
                     allowed, trial = app_gate.screen_guide_status()
                     if allowed and trial:
-                        guide.setText("سجّلني — تجربة مرة واحدة…")
+                        guide.setText("سجّلني — تجربة مرة واحدة\nكل نقرة تصبح خطوة مرقّمة بصورتها")
                     elif allowed:
-                        guide.setText("سجّلني — دليل خطوة بخطوة…")
+                        guide.setText("سجّلني — دليل خطوة بخطوة\nكل نقرة تصبح خطوة مرقّمة بصورتها")
                     else:
-                        guide.setText(f"سجّلني — دليل خطوة بخطوة… ({theme.PLAN_BADGE})")
+                        guide.setText(f"سجّلني — دليل خطوة بخطوة ({theme.PLAN_BADGE})\nكل نقرة تصبح خطوة مرقّمة بصورتها")
                         if guide.isEnabled():
                             guide.setToolTip(
                                 app_gate.upgrade_message("screen_guide"))
@@ -1387,32 +1450,78 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
     PAGE_TITLES = ("الرئيسية", "الإعدادات")
 
     def _build_sidebar(self) -> QWidget:
+        """شريط جانبي داكن: هوية، تنقّل، وترخيص وإصدار في الأسفل."""
+        from PyQt6.QtGui import QPixmap
+
         bar = QWidget()
-        bar.setFixedWidth(150)
+        bar.setObjectName("sidebar")
+        bar.setFixedWidth(208)
         column = QVBoxLayout(bar)
-        column.setContentsMargins(0, 18, 0, 18)
+        column.setContentsMargins(20, 28, 20, 22)
         column.setSpacing(6)
+
+        assets = Path(__file__).resolve().parents[1] / "assets"
+        wordmark = assets / "logo_wordmark_light.png"
+        logo = wordmark if wordmark.is_file() else assets / "logo_light.png"
+        if not logo.is_file():
+            logo = assets / "logo.png"
+        mark = QLabel()
+        if logo.is_file():
+            mark.setPixmap(QPixmap(str(logo)).scaledToHeight(
+                46 if wordmark.is_file() else 36,
+                Qt.TransformationMode.SmoothTransformation))
+        mark.setAccessibleName("معين")
+        column.addWidget(mark)
+        tagline = QLabel("من التسجيل إلى مستند جاهز")
+        tagline.setObjectName("sidebarTagline")
+        column.addWidget(tagline)
+        column.addSpacing(26)
+
         self.nav_buttons = []
         for index, title in enumerate(self.PAGE_TITLES):
             button = QPushButton(title)
             button.setCheckable(True)
+            button.setProperty("nav", "true")
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setStyleSheet(
-                f"QPushButton {{ text-align: right; padding: 9px 14px;"
-                f" border: none; border-radius: 8px; background: transparent;"
-                f" font-size: 14px; }}"
-                f"QPushButton:hover {{ background: {theme.BORDER_SOFT}; }}"
-                f"QPushButton:checked {{ background: {theme.SURFACE};"
-                f" color: {theme.ACCENT}; font-weight: 700;"
-                f" border: 1px solid {theme.BORDER_SOFT}; }}")
             button.clicked.connect(lambda _=False, i=index: self.show_page(i))
             column.addWidget(button)
             self.nav_buttons.append(button)
         column.addStretch(1)
+
+        # الخصوصية والترخيص والإصدار: معلومة ثابتة مكانها أسفل الشريط.
+        self.privacy_header = QLabel("")
+        self.privacy_header.setObjectName("sidebarFoot")
+        self.privacy_header.setWordWrap(True)
+        column.addWidget(self.privacy_header)
+        self._refresh_privacy_header()
+        self.license_badge = QLabel("")
+        self.license_badge.setObjectName("sidebarFoot")
+        self.license_badge.setWordWrap(True)
+        self.license_badge.setVisible(False)
+        self.license_badge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.license_badge.setToolTip("اضغط لتغيير كود التفعيل")
+        self.license_badge.mousePressEvent = lambda _e: self.change_license_code()
+        column.addWidget(self.license_badge)
+        self.update_status = QLabel("")
+        self.update_status.setObjectName("sidebarFoot")
+        self.update_status.setWordWrap(True)
+        self.update_status.setToolTip(
+            "يتحقق البرنامج عند فتحه من أحدث إصدار على GitHub ويثبّته "
+            "تلقائيًا إن وُجد، مع إشعارك قبل التثبيت.")
+        column.addWidget(self.update_status)
+        version = QLabel(f"الإصدار {APP_VERSION}")
+        version.setObjectName("sidebarFoot")
+        column.addWidget(version)
         return bar
+
+    PAGE_SUBTITLES = ("اختر مصدرك، وابدأ المعالجة، واستلم مستندك.",
+                      "كل ما يُضبط مرّة ويُنسى — النموذج والصياغة والخصوصية.")
 
     def show_page(self, index: int) -> None:
         self.pages.setCurrentIndex(index)
+        if hasattr(self, "page_title"):
+            self.page_title.setText(self.PAGE_TITLES[index])
+            self.page_subtitle.setText(self.PAGE_SUBTITLES[index])
         for i, button in enumerate(self.nav_buttons):
             button.setChecked(i == index)
         if index == 0 and hasattr(self, "dashboard"):
@@ -1438,6 +1547,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         """إعلان إحصاءات الاستخدام: ما يُرسل، ولمن، وكيف يُوقف."""
         box = QGroupBox("الخصوصية والإحصاءات")
         column = QVBoxLayout(box)
+        column.setSpacing(12)
         self.share_stats_check = QCheckBox(
             "مشاركة إحصاءات استخدام مجمّعة مع مسؤول الترخيص")
         self.share_stats_check.setChecked(
@@ -1462,6 +1572,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         """تغيير كود التفعيل من الإعدادات — مثل الضغط على شريط الترخيص."""
         box = QGroupBox("الترخيص")
         column = QVBoxLayout(box)
+        column.setSpacing(12)
         self.license_change_button = QPushButton("تغيير كود التفعيل…")
         self.license_change_button.clicked.connect(self.change_license_code)
         column.addWidget(self.license_change_button)
@@ -1529,79 +1640,21 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         stats_report.report_in_background(self.config)
 
     def _build_header(self) -> QWidget:
-        """شريط علوي يحمل شعار البرنامج واسمه.
-
-        ليس زينة: هو ما يفرّق البرنامج عن نافذة أدوات عامّة، وما يجعل
-        المعلّم يتعرّف عليه بين نوافذه. والشعار نفسه هو أيقونة شريط
-        المهام وترويسة المستند — مصدر واحد في ``assets/logo.png``.
-        """
-        from PyQt6.QtGui import QPixmap
-
+        """ترويسة المحتوى: عنوان الصفحة ووصفها — الهوية في الشريط الجانبي."""
         bar = QWidget()
-        bar.setStyleSheet(f"background: {theme.INK}; border-radius: 10px;")
         row = QHBoxLayout(bar)
-        row.setContentsMargins(16, 11, 16, 11)
+        row.setContentsMargins(26, 28, 26, 8)
         row.setSpacing(12)
-
-        mark = QLabel()
-        # النسخة الفاتحة، والعلامة وحدها بلا أسطر النصّ. عطلان كانا
-        # هنا وقد رآهما المستخدم معًا: الشعار مرسوم بلون الشريط نفسه
-        # فلا يُرى، وأسطر النصّ عند 34 بكسل بقعٌ رمادية لا تُقرأ.
-        assets = Path(__file__).resolve().parents[1] / "assets"
-        # شعار «معين» الأفقي (العلامة + الاسم) إن وُجد، وإلا العلامة وحدها
-        # مع الاسم نصًّا — فلا يخرج الشريط بلا اسم لو فُقد أصلٌ من الحزمة.
-        wordmark = assets / "logo_wordmark_light.png"
-        has_wordmark = wordmark.is_file()
-        logo = wordmark if has_wordmark else assets / "logo_light.png"
-        if not logo.is_file():
-            logo = assets / "logo.png"
-        if logo.is_file():
-            mark.setPixmap(QPixmap(str(logo)).scaledToHeight(
-                54 if has_wordmark else 34,
-                Qt.TransformationMode.SmoothTransformation))
-        mark.setAccessibleName("معين")
-        row.addWidget(mark)
-
         titles = QVBoxLayout()
-        titles.setSpacing(1)
-        name = QLabel("معين")
-        name.setStyleSheet(
-            f"color: {theme.ON_INK}; font-size: 15px; font-weight: 600;")
-        note = QLabel("")
-        note.setStyleSheet(f"color: {theme.ON_INK_MUTED}; font-size: 12px;")
-        self.privacy_header = note
-        name.setVisible(not has_wordmark)
-        titles.addWidget(name)
-        titles.addWidget(note)
-        self._refresh_privacy_header()
+        titles.setSpacing(2)
+        self.page_title = QLabel(self.PAGE_TITLES[0])
+        self.page_title.setObjectName("pageTitle")
+        self.page_subtitle = QLabel(self.PAGE_SUBTITLES[0])
+        self.page_subtitle.setObjectName("pageSubtitle")
+        titles.addWidget(self.page_title)
+        titles.addWidget(self.page_subtitle)
         row.addLayout(titles)
         row.addStretch(1)
-
-        # شريط الترخيص: يبقى فارغًا حتى يضبطه ``license_verdict`` (بعد
-        # الإنشاء من ``app.py``، وبعد كل فحصٍ في ``_license_allows_processing``)
-        # — انظر ``_refresh_license_badge``.
-        self.license_badge = QLabel("")
-        self.license_badge.setStyleSheet(
-            f"color: {theme.ON_INK_MUTED}; font-size: 12px;")
-        self.license_badge.setVisible(False)
-        # 1.22.0: الضغط عليه يفتح «تغيير كود التفعيل».
-        self.license_badge.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.license_badge.setToolTip("اضغط لتغيير كود التفعيل")
-        self.license_badge.mousePressEvent = lambda _e: self.change_license_code()
-        row.addWidget(self.license_badge)
-
-        version = QLabel(APP_VERSION)
-        version.setStyleSheet(f"color: {theme.ON_INK_FAINT}; font-size: 12px;")
-        row.addWidget(version)
-
-        # لا زر تحقق يدوي: التحديث تلقائي عند الفتح، وهذه حالته فقط.
-        self.update_status = QLabel("")
-        self.update_status.setStyleSheet(
-            f"color: {theme.ON_INK_MUTED}; font-size: 12px;")
-        self.update_status.setToolTip(
-            "يتحقق البرنامج عند فتحه من أحدث إصدار على GitHub ويثبّته "
-            "تلقائيًا إن وُجد، مع إشعارك قبل التثبيت.")
-        row.addWidget(self.update_status)
         return bar
 
     # ------------------------------------------------------------------
@@ -1810,8 +1863,10 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         box = QGroupBox("شعار المستندات والمخرجات")
         layout = QVBoxLayout(box)
+        layout.setSpacing(14)
         row = QHBoxLayout()
         self.logo_combo = QComboBox()
+        self.logo_combo.setMaximumWidth(520)
         for key, (label, _light, _dark) in CHOICES.items():
             self.logo_combo.addItem(label, key)
         row.addWidget(self.logo_combo, 1)
@@ -1821,6 +1876,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "نقلت الصورة أو حذفتها.")
         self.logo_choose_button.clicked.connect(self._choose_logo)
         row.addWidget(self.logo_choose_button)
+        row.addStretch(1)
         layout.addLayout(row)
 
         preview_row = QHBoxLayout()
@@ -2116,6 +2172,11 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                                     allow_audio_only=self.audio_only)
         return float(facts["duration_seconds"])
 
+    def _set_estimate(self, text: str) -> None:
+        """سطر التقدير يظهر فقط حين له نص — فراغه كان يطيل بطاقة المعالجة."""
+        self.estimate_label.setText(text)
+        self.estimate_label.setVisible(bool(text))
+
     def _refresh_estimate(self) -> None:
         """يعرض المدة المتوقعة قبل الضغط على «ابدأ».
 
@@ -2123,12 +2184,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         المستخدم أن البرنامج متجمد ويلغي عملًا سليمًا.
         """
         if self.video_path is None:
-            self.estimate_label.setText("")
+            self._set_estimate("")
             return
         try:
             full_duration = self._source_duration_seconds()
         except Exception:
-            self.estimate_label.setText("")
+            self._set_estimate("")
             return
 
         duration = full_duration
@@ -2136,7 +2197,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         try:
             clip = self._current_clip()
         except ValueError:
-            self.estimate_label.setText(
+            self._set_estimate(
                 "نطاق غير صالح: النهاية يجب أن تكون بعد البداية.")
             return
         if clip is not None:
@@ -2145,7 +2206,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             clip_note = (f" (مقطع {humanize_duration(duration)} "
                          f"من أصل {humanize_duration(full_duration)})")
         if duration <= 0:
-            self.estimate_label.setText("النطاق المحدّد خارج مدة الملف.")
+            self._set_estimate("النطاق المحدّد خارج مدة الملف.")
             return
 
         on_gpu = (GPUManager.is_cuda_available()
@@ -2157,7 +2218,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # يستغرق أضعافها.
         engine = self.engine_combo.currentData() or "faster-whisper"
         if engine != "faster-whisper":
-            self.estimate_label.setText(
+            self._set_estimate(
                 f"سيُعالَج {humanize_duration(duration)}{clip_note} — "
                 f"لا يوجد تقدير مقاس لمحرّك «{engine}»؛ "
                 f"على {device} توقّع مدة أطول بكثير من Whisper.")
@@ -2180,7 +2241,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         if self.transcript_only_check.isChecked():
             # بلا تحليل بصري ولا بناء مستند
             seconds *= 0.9
-        self.estimate_label.setText(
+        self._set_estimate(
             f"سيُعالَج {humanize_duration(duration)}{clip_note} — "
             f"المعالجة على {device} تستغرق ~{humanize_duration(seconds)}{basis}")
 
@@ -2392,6 +2453,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.start_button.setEnabled(not running)
         self.pause_button.setEnabled(running)
         self.cancel_button.setEnabled(running)
+        self.pause_button.setVisible(running)
+        self.cancel_button.setVisible(running)
+        self.progress.setVisible(running or self.progress.value() > 0)
         if running:
             self.open_button.setEnabled(False)
             self.rebuild_button.setEnabled(False)
@@ -2433,6 +2497,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
     def on_completed(self, path: str) -> None:
         self.result_path = Path(path)
+        self.progress.setVisible(True)
         self.progress.setValue(100)
         self.status_label.setText("اكتملت المعالجة بنجاح.")
         self.open_button.setEnabled(True)
