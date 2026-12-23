@@ -16,6 +16,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import ctranslate2
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from audio.transcriber import TranscriptionEngine  # noqa: E402
@@ -24,6 +26,8 @@ from utils import gpu_manager, gpu_runtime  # noqa: E402
 from utils.console import enable_utf8_console  # noqa: E402
 
 MODEL = "tiny"
+#: لغة الملف المرجعي (audio/diarization.REFERENCE_WAV).
+LANGUAGE = "zh"
 
 
 def main() -> int:
@@ -33,7 +37,11 @@ def main() -> int:
 
     def run(label: str):
         engine = TranscriptionEngine(
-            TranscriptionConfig(model_size=MODEL, download_root=models))
+            TranscriptionConfig(model_size=MODEL, download_root=models,
+                                language=LANGUAGE))
+        # حين تضعف ثقة النموذج يجرّب whisper عيّنات عشوائية: بذرة واحدة تجعل
+        # المقارنة بين الحالات مقارنةً للمسار لا للحظّ.
+        ctranslate2.set_random_seed(0)
         engine.allow_download = True
         messages: list[str] = []
         result = engine.transcribe(
@@ -50,6 +58,10 @@ def main() -> int:
     assert baseline.full_text_clean, "التفريغ المرجعي فارغ"
     assert baseline.engine["fallback_used"] is False
     assert not any("كرت" in m for m in messages)
+
+    # حارس على التجربة نفسها: بلا ثبات هنا لا معنى للمقارنات التالية.
+    again, _ = run("1 بلا كرت (إعادة)")
+    assert again.full_text_clean == baseline.full_text_clean, "القياس غير ثابت"
 
     if sys.platform == "win32":
         gpu_runtime.install()
