@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (
 
 from core.stats import UsageStats
 from ui import theme
-from utils.arabic_plural import DOCUMENTS, TASKS_AFTER_PREPOSITION, count_label
+from utils.arabic_plural import DOCUMENTS, count_label
 from utils.arabic_plural import minutes_label as _minutes
 
 ARABIC_MONTHS = ("يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو",
@@ -100,7 +100,7 @@ class StatTile(_Card):
         self.label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         self.note = QLabel("")
         self.note.setWordWrap(True)
-        self.note.setStyleSheet(f"color: {theme.MUTED}; font-size: 11px;")
+        self.note.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         self.body.addWidget(self.value)
         self.body.addWidget(self.label)
         self.body.addWidget(self.note)
@@ -235,9 +235,15 @@ class StatsDashboard(QWidget):
         title = QLabel("إحصاءاتك")
         title.setStyleSheet(f"color: {theme.ACCENT}; font-size: 15px; font-weight: 700;")
         self.subtitle = QLabel("")
-        self.subtitle.setStyleSheet(f"color: {theme.MUTED}; font-size: 11px;")
+        self.subtitle.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         head.addWidget(title)
         head.addWidget(self.subtitle, 1)
+        # مطويّة افتراضيًّا: الرئيسية للمصدر والمعالجة أولًا، والإحصاءات
+        # عند الطلب — لا لوحة كبيرة تدفع الرحلة تحت التمرير.
+        self.toggle = QPushButton("إظهار الإحصاءات")
+        self.toggle.setCheckable(True)
+        self.toggle.toggled.connect(self._on_toggle)
+        head.addWidget(self.toggle)
         refresh = QPushButton("تحديث")
         refresh.clicked.connect(self.refresh)
         head.addWidget(refresh)
@@ -254,9 +260,11 @@ class StatsDashboard(QWidget):
         self.empty.setStyleSheet(
             f"background: {theme.SURFACE}; border: 1px dashed {theme.BORDER};"
             f" border-radius: 12px; padding: 18px; color: {theme.MUTED};")
+        self.empty.setVisible(False)
         root.addWidget(self.empty)
 
         self.content = QWidget()
+        self.content.setVisible(False)
         content = QVBoxLayout(self.content)
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(10)
@@ -268,11 +276,12 @@ class StatsDashboard(QWidget):
         self.tile_documents = StatTile("مستندات مكتملة")
         self.tile_hours = StatTile("ساعات فيديو معالجة")
         self.tile_quality = StatTile("متوسط جودة المستندات")
-        self.tile_success = StatTile("نسبة النجاح")
         self.tile_speed = StatTile("سرعة المعالجة")
         self.tile_month = StatTile("هذا الشهر")
+        # لا بطاقة «نسبة نجاح/فشلت» في وجه العميل: تفاصيل المهام
+        # الفاشلة مكانها «كل المهام» لا واجهة البيع (مراجعة 2026-12-23).
         for i, tile in enumerate((self.tile_documents, self.tile_hours,
-                                  self.tile_quality, self.tile_success,
+                                  self.tile_quality,
                                   self.tile_speed, self.tile_month)):
             tiles.addWidget(tile, i // 3, i % 3)
         content.addLayout(tiles)
@@ -310,6 +319,11 @@ class StatsDashboard(QWidget):
         content.addLayout(lower)
 
         self.show_stats(UsageStats())
+
+    def _on_toggle(self, expanded: bool) -> None:
+        self.toggle.setText("إخفاء الإحصاءات" if expanded else "إظهار الإحصاءات")
+        if self.stats is not None:
+            self.show_stats(self.stats)
 
     # -- الجمع ------------------------------------------------------
     def refresh(self) -> None:
@@ -351,17 +365,15 @@ class StatsDashboard(QWidget):
     # -- العرض ------------------------------------------------------
     def show_stats(self, stats: UsageStats) -> None:
         self.stats = stats
-        self.empty.setVisible(stats.is_empty)
-        self.content.setVisible(not stats.is_empty)
+        expanded = self.toggle.isChecked()
+        self.empty.setVisible(expanded and stats.is_empty)
+        self.content.setVisible(expanded and not stats.is_empty)
         since = _day_label(stats.first_at or "")
         self.subtitle.setText(f"منذ {since} · على هذا الجهاز" if since else "على هذا الجهاز")
 
         # المقام نفسه في البطاقتين: ما انتهى (اكتمل أو فشل) — انظر
         # ``UsageStats.finished``. كانت «5 من 7» بجانب «83٪».
-        documents_note = (f"من {count_label(stats.finished, TASKS_AFTER_PREPOSITION)} منتهية"
-                          if stats.finished else "")
-        if stats.running:
-            documents_note += (" · " if documents_note else "") + "واحدة قيد المعالجة"
+        documents_note = "واحدة قيد المعالجة" if stats.running else ""
         self.tile_documents.set(_num(stats.completed), documents_note)
         self.tile_hours.set(
             _num(stats.video_hours, 1),
@@ -370,18 +382,6 @@ class StatsDashboard(QWidget):
             self.tile_quality.set("—", "تظهر بعد أول مستند مكتمل")
         else:
             self.tile_quality.set(f"{stats.average_quality:.0f}", "من 100 — قابلية القراءة")
-        rate = stats.success_rate
-        if rate is None:
-            self.tile_success.set("—")
-        else:
-            parts = []
-            if stats.failed:
-                parts.append(f"{stats.failed} فشلت")
-            if stats.cancelled:
-                parts.append(f"{stats.cancelled} أُلغيت")
-            if stats.unfinished:
-                parts.append(f"{stats.unfinished} متوقّفة")
-            self.tile_success.set(f"{rate:.0f}٪", " · ".join(parts))
         speed = stats.speed_ratio
         self.tile_speed.set(
             "—" if speed is None else f"{speed:.1f}×",

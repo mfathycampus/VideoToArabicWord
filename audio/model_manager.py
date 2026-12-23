@@ -39,14 +39,14 @@ class ModelSpec:
 # small قِيس في 3 ديسمبر 2026 على جهاز آخر مع turbo على الجهاز نفسه
 # (turbo هناك 91.79%)، فمعامل زمنه منسوبٌ إلى turbo — docs/ASR_COMPARISON.md.
 AVAILABLE_MODELS: tuple[ModelSpec, ...] = (
-    ModelSpec("large-v3-turbo", "large-v3-turbo — الأدق والأسرع (موصى به)", 1.7,
-              "دقة كلمات 92.5% · أسرع 2.6× من large-v3"),
-    ModelSpec("large-v3", "large-v3 — كامل، أبطأ", 3.1,
+    ModelSpec("large-v3-turbo", "الأدق والأسرع (موصى به)", 1.7,
+              "دقة كلمات 92.5% · أسرع 2.6× من الكامل"),
+    ModelSpec("large-v3", "كامل، أبطأ", 3.1,
               "دقة كلمات 90.3% · قد يتفوّق على تسجيلات صعبة جدًا"),
-    ModelSpec("medium", "medium — أخف حجمًا", 1.5,
+    ModelSpec("medium", "أخف حجمًا", 1.5,
               "دقة كلمات 87.3% · للأجهزة محدودة المساحة"),
-    ModelSpec("small", "small — مسودات فقط", 0.5,
-              "دقة كلمات 78.4% · أسرع ~2.3× من turbo · لا يصلح لمستند يُسلَّم"),
+    ModelSpec("small", "مسودات فقط", 0.5,
+              "دقة كلمات 78.4% · أسرع ~2.3× من الموصى به · لا يصلح لمستند يُسلَّم"),
 )
 
 DEFAULT_MODEL = "large-v3-turbo"

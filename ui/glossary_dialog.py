@@ -33,6 +33,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core import glossary_store as gs
+from ui import theme
 
 NONE_LABEL = "— بلا قاموس مادة —"
 
@@ -80,7 +81,7 @@ class GlossaryDialog(QDialog):
         top.addWidget(self.delete_button)
         layout.addLayout(top)
         self.active_hint = QLabel("")
-        self.active_hint.setStyleSheet("color: #555; font-size: 11px;")
+        self.active_hint.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         layout.addWidget(self.active_hint)
 
         self.table = QTableWidget(0, 2)
@@ -119,7 +120,7 @@ class GlossaryDialog(QDialog):
 
         self.status = QLabel("")
         self.status.setWordWrap(True)
-        self.status.setStyleSheet("color: #555; font-size: 11px;")
+        self.status.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         layout.addWidget(self.status)
         close = QPushButton("إغلاق")
         close.clicked.connect(self.accept)

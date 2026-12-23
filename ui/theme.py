@@ -118,7 +118,14 @@ def stylesheet() -> str:
         padding: 8px 22px;
     }}
     QPushButton[primary="true"]:hover {{ background: {ACCENT_DARK}; }}
-    QPushButton[primary="true"]:disabled {{ background: {BORDER}; color: {SURFACE}; }}
+    QPushButton[primary="true"]:disabled {{
+        background: {BORDER_SOFT}; color: {ACCENT_DARK};
+        border: 1px solid {BORDER};
+    }}
+    /* مدخل المصدر الأساسي (فيديو) مميَّز عن بقية المداخل */
+    QPushButton[sourcePrimary="true"] {{
+        border: 2px solid {ACCENT}; color: {ACCENT_DARK}; font-weight: 700;
+    }}
     QProgressBar {{
         background: {BORDER_SOFT};
         border: 0;

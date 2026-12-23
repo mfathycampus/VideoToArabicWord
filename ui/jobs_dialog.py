@@ -30,6 +30,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.job_registry import JobSummary, list_jobs
+from ui import theme
 
 COLUMNS = ("المهمة", "الحالة", "المرحلة", "التقدّم", "آخر تحديث")
 
@@ -69,7 +70,7 @@ class JobsDialog(QDialog):
 
         self.path_label = QLabel(str(self.output_dir))
         self.path_label.setWordWrap(True)
-        self.path_label.setStyleSheet("color: #555; font-size: 11px;")
+        self.path_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         layout.addWidget(self.path_label)
 
         self.table = QTableWidget(0, len(COLUMNS))
@@ -89,7 +90,7 @@ class JobsDialog(QDialog):
 
         self.detail = QLabel("")
         self.detail.setWordWrap(True)
-        self.detail.setStyleSheet("color: #555; font-size: 11px;")
+        self.detail.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         layout.addWidget(self.detail)
 
         buttons = QHBoxLayout()

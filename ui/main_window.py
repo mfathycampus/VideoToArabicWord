@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -147,7 +148,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
     ACCESSIBLE_NAMES = {
         "profile_combo": "نوع التسجيل",
         "model_combo": "نموذج التفريغ",
-        "beam_combo": "فكّ التشفير",
+        "beam_combo": "أسلوب التفريغ",
         "hf_token_input": "رمز HuggingFace",
         "provider_combo": "مزوّد إعادة الصياغة",
         "api_key_input": "مفتاح الوصول",
@@ -282,12 +283,16 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # --- اختيار الملف ---
         file_box = QGroupBox("المصدر ومجلد الحفظ")
         file_box_layout = QVBoxLayout(file_box)
-        file_row = QWidget()
-        file_layout = QHBoxLayout(file_row)
-        file_layout.setContentsMargins(0, 0, 0, 0)
-        self.file_label = QLabel("لم يُختَر ملف بعد")
+        self.file_label = QLabel("لم يُختَر ملف بعد — ابدأ باختيار فيديو")
         self.file_label.setWordWrap(True)
+        file_box_layout.addWidget(self.file_label)
+        # شبكة لا صفٌّ واحد: أربعة أزرار بجانب اسم الملف كانت تُقصّ عند
+        # العروض الضيّقة، والمسار الأساسي (فيديو) مميَّز بصريًّا عن البقية.
+        file_layout = QGridLayout()
+        file_layout.setContentsMargins(0, 0, 0, 0)
         browse = QPushButton("اختيار فيديو…")
+        browse.setProperty("sourcePrimary", "true")
+        browse.setToolTip("المسار الأساسي: فيديو شرح أو اجتماع يصير مستندًا منسّقًا بلقطات.")
         browse.clicked.connect(self.choose_file)
         self.browse_button = browse
         # الصوت مسار كامل لا حالة حدّية: محاضرة مسجَّلة صوتيًا، مقابلة،
@@ -332,12 +337,10 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         elif not screen_guide_supported():
             self.screen_guide_button.setEnabled(False)
             self.screen_guide_button.setToolTip("يحتاج معين على Windows.")
-        file_layout.addWidget(self.file_label, 1)
-        file_layout.addWidget(browse)
-        file_layout.addWidget(browse_audio)
-        file_layout.addWidget(browse_folder)
-        file_layout.addWidget(self.record_button)
-        file_box_layout.addWidget(file_row)
+        for i, btn in enumerate((browse, browse_audio, browse_folder,
+                                 self.record_button)):
+            file_layout.addWidget(btn, i // 2, i % 2)
+        file_box_layout.addLayout(file_layout)
         guide_row = QHBoxLayout()
         guide_row.addWidget(self.screen_guide_button)
         guide_hint = QLabel(
@@ -451,22 +454,24 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.gpu_button.setVisible(False)
         model_row.addWidget(self.gpu_button)
 
-        # فكّ التشفير: الفارق على محاضرة طويلة ساعات لا دقائق
-        model_row.addWidget(QLabel("فكّ التشفير:"))
+        model_layout.addLayout(model_row)
+        # أسلوب التفريغ في صفٍّ مستقل: مشاركته صفَّ النموذج كانت تقصّ
+        # عناصر يسار الإعدادات عند عرض 1200px (مراجعة تصميم 2026-12-23).
+        beam_row = QHBoxLayout()
+        beam_row.addWidget(QLabel("أسلوب التفريغ:"))
         self.beam_combo = QComboBox()
-        self.beam_combo.addItem("دقيق (بحث شعاعي)", 5)
+        self.beam_combo.addItem("دقيق (الافتراضي)", 5)
         self.beam_combo.addItem(
-            f"سريع (جشع) — أسرع ~{GREEDY_SPEEDUP:.2f}×", 1)
+            f"سريع — أسرع ~{GREEDY_SPEEDUP:.2f}×", 1)
         self.beam_combo.setToolTip(
-            "مقيس على شرح عربي بنموذج الإنتاج، لا مُقدَّر:\n"
-            f"الجشع أسرع بـ{GREEDY_SPEEDUP:.2f}× ويغيّر 3.7٪ من الكلمات.\n"
-            "لا يوجد مرجع مصحَّح يقول أيّهما أصحّ، والبحث الشعاعي هو\n"
-            "ما وُجد ليختار تسلسلًا أفضل — فهو الافتراضي.")
+            "الدقيق يراجع بدائل الكلمات قبل اختيارها، والسريع يختار أول\n"
+            f"بديل: أسرع بـ{GREEDY_SPEEDUP:.2f}× ويغيّر نحو 3.7٪ من الكلمات\n"
+            "(مقيس على شرح عربي). اتركه دقيقًا إلا إن ضاق الوقت.")
         index = self.beam_combo.findData(self.config.whisper.beam_size)
         self.beam_combo.setCurrentIndex(index if index >= 0 else 0)
         self.beam_combo.currentIndexChanged.connect(self._on_beam_changed)
-        model_row.addWidget(self.beam_combo)
-        model_layout.addLayout(model_row)
+        beam_row.addWidget(self.beam_combo, 1)
+        model_layout.addLayout(beam_row)
 
         # رمز HuggingFace — النماذج مقيّدة الوصول تحتاجه. الحقل هنا بدل
         # setx: ذاك لا يؤثر على البرامج المفتوحة، فيضبطه المستخدم ويظل
@@ -489,7 +494,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         self.engine_note = QLabel("")
         self.engine_note.setWordWrap(True)
-        self.engine_note.setStyleSheet(f"color: {theme.MUTED}; font-size: 11px;")
+        self.engine_note.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         model_layout.addWidget(self.engine_note)
         settings_layout.addWidget(model_box)
 
@@ -603,7 +608,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         self.rewrite_note = QLabel("")
         self.rewrite_note.setWordWrap(True)
-        self.rewrite_note.setStyleSheet(f"color: {theme.MUTED}; font-size: 11px;")
+        self.rewrite_note.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         rewrite_layout.addWidget(self.rewrite_note)
         settings_layout.addWidget(rewrite_box)
         self._update_rewrite_note()
@@ -630,7 +635,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.clip_end_input.setMaximumWidth(190)
         clip_row.addWidget(self.clip_end_input)
         clip_hint = QLabel("لتجربة الإعدادات بسرعة قبل معالجة الملف كاملًا")
-        clip_hint.setStyleSheet(f"color: {theme.MUTED}; font-size: 11px;")
+        clip_hint.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         clip_row.addWidget(clip_hint, 1)
         for field in (self.clip_start_input, self.clip_end_input):
             field.textChanged.connect(self._refresh_estimate)
@@ -651,7 +656,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         subject_row = QHBoxLayout()
         self.subject_glossary_label = QLabel("")
         self.subject_glossary_label.setStyleSheet(
-            f"color: {theme.MUTED}; font-size: 11px;")
+            f"color: {theme.MUTED}; font-size: 12px;")
         self.subject_glossary_button = QPushButton("قواميس المواد…")
         self.subject_glossary_button.setToolTip(
             "قاموسٌ لكل مادة يُدمج مع المصطلحات أعلاه، ويُبنى من تصحيحاتك "
@@ -672,11 +677,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.scan_terms_button.clicked.connect(self._scan_screen_terms)
         terms_row.addWidget(self.scan_terms_button)
         self.scan_terms_status = QLabel("")
-        self.scan_terms_status.setStyleSheet(f"color: {theme.MUTED}; font-size: 11px;")
+        self.scan_terms_status.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         terms_row.addWidget(self.scan_terms_status, 1)
         advanced_layout.addLayout(terms_row)
 
-        toggles = QHBoxLayout()
+        # شبكة عمودين: صفٌّ واحد بستة عناصر كان يُقصّ أفقيًّا.
+        toggles = QGridLayout()
         self.denoise_check = QCheckBox("تنظيف الصوت قبل التفريغ")
         self.denoise_check.setToolTip(
             "مرشّحات ffmpeg: قطع الهدير، خفض الضوضاء، توحيد المستوى.\n"
@@ -685,14 +691,14 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.denoise_check.stateChanged.connect(
             lambda: setattr(self.config.application, "denoise_audio",
                             self.denoise_check.isChecked()))
-        toggles.addWidget(self.denoise_check)
+        toggles.addWidget(self.denoise_check, 0, 0)
 
         self.transcript_only_check = QCheckBox("تفريغ فقط (بلا مستند Word)")
         self.transcript_only_check.setToolTip(
             "يقف عند التفريغ ويُخرج txt و md و srt و vtt — أسرع بكثير.")
         self.transcript_only_check.toggled.connect(
             self._on_transcript_only_toggled)
-        toggles.addWidget(self.transcript_only_check)
+        toggles.addWidget(self.transcript_only_check, 0, 1)
 
         # 1.28.0: تمييز المتحدّثين — انظر ``audio/diarization``.
         self.speakers_check = QCheckBox("تمييز المتحدّثين")
@@ -702,7 +708,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "يظهر الاسم في المستند والترجمات وملفّات التفريغ. يعمل على جهازك\n"
             "بلا إرسال شيء، ويحتاج نموذجًا 47MB يُنزَّل مرّة بإذنك.")
         self.speakers_check.setChecked(self.config.speakers.enabled)
-        toggles.addWidget(self.speakers_check)
+        toggles.addWidget(self.speakers_check, 1, 0)
 
         # 1.28.2: العدد المعروف أدقّ من التقدير — مناظرة بأربعة قُدّرت 17.
         self.speakers_count_spin = QSpinBox()
@@ -715,7 +721,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "والنقاشات المتداخلة. «تلقائي» يقدّره من الصوت.")
         self.speakers_count_spin.valueChanged.connect(
             lambda value: setattr(self.config.speakers, "count", int(value)))
-        toggles.addWidget(self.speakers_count_spin)
+        toggles.addWidget(self.speakers_count_spin, 1, 1)
 
         def _speakers_toggled() -> None:
             self.config.speakers.enabled = self.speakers_check.isChecked()
@@ -730,7 +736,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 "مكتبة تمييز المتحدّثين (sherpa-onnx) غير مثبّتة في هذه النسخة.")
         _speakers_toggled()
 
-        self.ocr_check = QCheckBox("استخراج نص الشاشة من الصور (OCR)")
+        self.ocr_check = QCheckBox("قراءة نص الشاشة من الصور")
         self.ocr_check.setToolTip(
             "يقرأ النص الظاهر فعليًا على الشاشة (عناوين، جداول، تعريفات)\n"
             "لكل صورة مختارة، ويُدرجه تحتها في المستند. يحتاج تثبيت\n"
@@ -741,7 +747,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.ocr_check.stateChanged.connect(
             lambda: setattr(self.config.frames, "enable_ocr",
                             self.ocr_check.isChecked()))
-        toggles.addWidget(self.ocr_check)
+        toggles.addWidget(self.ocr_check, 2, 0)
 
         self.audit_check = QCheckBox("سجلّ تدقيق")
         self.audit_check.setToolTip(
@@ -755,9 +761,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             lambda: (setattr(self.config.application, "audit_log",
                              self.audit_check.isChecked()),
                      self._save_config()))
-        toggles.addWidget(self.audit_check)
+        toggles.addWidget(self.audit_check, 2, 1)
         self._add_audit_buttons(toggles)
-        toggles.addStretch(1)
         advanced_layout.addLayout(toggles)
 
         self.export_section_label = QLabel("صيغ إضافية بجوار مستند Word:")
@@ -772,23 +777,25 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         audit_open = QPushButton("فتح سجل التدقيق")
         audit_open.setToolTip("يفتح مجلد سجل التدقيق (audit.jsonl).")
         audit_open.clicked.connect(self._open_audit_log)
-        toggles.addWidget(audit_open)
+        toggles.addWidget(audit_open, 3, 0)
         audit_export = QPushButton("تصدير CSV")
         audit_export.setToolTip("ينشئ audit.csv بجوار السجل لمراجعة الامتثال.")
         audit_export.clicked.connect(self._export_audit_csv)
-        toggles.addWidget(audit_export)
+        toggles.addWidget(audit_export, 3, 1)
 
     def _build_run_section(self, layout: QVBoxLayout) -> None:
         """قسم «المعالجة والسجلّ» — جزء من ``_build_ui`` (1.22.7)."""
         # --- التشغيل ---
         run_box = QGroupBox("المعالجة")
         run_layout = QVBoxLayout(run_box)
-        buttons = QHBoxLayout()
+        buttons = QGridLayout()
         self.start_button = QPushButton("ابدأ المعالجة")
         # زرٌّ أساسي واحد في النافذة كلها — انظر ``ui/theme.py``.
         self.start_button.setProperty("primary", "true")
         self.start_button.clicked.connect(self.start)
         self.start_button.setEnabled(False)
+        self.start_button.setToolTip(
+            "اختر فيديو أو ملفًا صوتيًّا أولًا، ثم اضغط هنا لبدء المعالجة.")
         self.pause_button = QPushButton("إيقاف مؤقت")
         self.pause_button.clicked.connect(self.toggle_pause)
         self.pause_button.setEnabled(False)
@@ -807,9 +814,10 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.open_button = QPushButton("فتح المستند")
         self.open_button.clicked.connect(self.open_result)
         self.open_button.setEnabled(False)
-        for b in (self.start_button, self.pause_button, self.cancel_button,
-                  self.rebuild_button, self.open_button):
-            buttons.addWidget(b)
+        for i, b in enumerate((self.start_button, self.pause_button,
+                               self.cancel_button, self.rebuild_button,
+                               self.open_button)):
+            buttons.addWidget(b, i // 3, i % 3)
         run_layout.addLayout(buttons)
 
         tools_row = QHBoxLayout()
@@ -837,7 +845,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         self.estimate_label = QLabel("")
         self.estimate_label.setWordWrap(True)
-        self.estimate_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 11px;")
+        self.estimate_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         run_layout.addWidget(self.estimate_label)
         layout.addWidget(run_box)
 
@@ -899,13 +907,14 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         فلا تتبدّل بصمة مرحلة المستند لمجرّد أن المستخدم أعاد تفعيل
         مربّعين بترتيب مختلف — وإلا أُبطلت المرحلة بلا سبب حقيقي.
         """
-        row = QHBoxLayout()
+        # شبكة: ثماني صيغ في صفٍّ واحد كانت أوسع من الشاشة وتُقصّ.
+        row = QGridLayout()
         self.export_checks = {}
         self._export_base = {}
         active = {str(f).lower()
                   for f in (self.config.document.export_formats or [])}
         locked = self._policy_reason("lock_export_formats")
-        for key, label, tip in self.EXPORT_CHOICES:
+        for i, (key, label, tip) in enumerate(self.EXPORT_CHOICES):
             missing = self._export_unavailable(key)
             if missing:
                 # 1.26.1: يبقى مفعَّلًا (اختيار المعلّم المحفوظ لا يُمسح، وقد
@@ -924,8 +933,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             box.toggled.connect(
                 lambda checked, k=key: self._on_export_toggled(k, checked))
             self.export_checks[key] = box
-            row.addWidget(box)
-        row.addStretch(1)
+            row.addWidget(box, i // 3, i % 3)
         return row
 
     @staticmethod
@@ -1092,7 +1100,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
     def _model_item_text(self, spec) -> str:
         status = ("✓ مثبّت" if self.model_manager.is_available(spec.name)
-                  else f"يحتاج تنزيل ~{spec.approx_size_gb:.1f}GB")
+                  else f"يحتاج تنزيل نحو {spec.approx_size_gb:.1f} غيغابايت")
         return f"{spec.label_ar}  ({status})"
 
     def _refresh_model_items(self) -> None:
@@ -1443,7 +1451,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "ملفات ولا نصوص ولا صور ولا تسجيلات — المعالجة نفسها على جهازك "
             "بالكامل. الإحصاءات في الصفحة الرئيسية تُحسب على جهازك دائمًا.")
         note.setWordWrap(True)
-        note.setStyleSheet(f"color: {theme.MUTED}; font-size: 11px;")
+        note.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         column.addWidget(note)
         return box
 
@@ -1457,7 +1465,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         hint = QLabel("الكود الجديد يحلّ محلّ الحالي فورًا وتبدأ مدّته من لحظة "
                       "تفعيله. «معين المُدار» يظهر فقط إن كان الكود من باقة مُدارة.")
         hint.setWordWrap(True)
-        hint.setStyleSheet(f"color: {theme.MUTED}; font-size: 11px;")
+        hint.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         column.addWidget(hint)
         return box
 
@@ -1557,7 +1565,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         name.setStyleSheet(
             f"color: {theme.ON_INK}; font-size: 15px; font-weight: 600;")
         note = QLabel("")
-        note.setStyleSheet(f"color: {theme.ON_INK_MUTED}; font-size: 11px;")
+        note.setStyleSheet(f"color: {theme.ON_INK_MUTED}; font-size: 12px;")
         self.privacy_header = note
         name.setVisible(not has_wordmark)
         titles.addWidget(name)
@@ -1571,7 +1579,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # — انظر ``_refresh_license_badge``.
         self.license_badge = QLabel("")
         self.license_badge.setStyleSheet(
-            f"color: {theme.ON_INK_MUTED}; font-size: 11px;")
+            f"color: {theme.ON_INK_MUTED}; font-size: 12px;")
         self.license_badge.setVisible(False)
         # 1.22.0: الضغط عليه يفتح «تغيير كود التفعيل».
         self.license_badge.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1580,13 +1588,13 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         row.addWidget(self.license_badge)
 
         version = QLabel(APP_VERSION)
-        version.setStyleSheet(f"color: {theme.ON_INK_FAINT}; font-size: 11px;")
+        version.setStyleSheet(f"color: {theme.ON_INK_FAINT}; font-size: 12px;")
         row.addWidget(version)
 
         # لا زر تحقق يدوي: التحديث تلقائي عند الفتح، وهذه حالته فقط.
         self.update_status = QLabel("")
         self.update_status.setStyleSheet(
-            f"color: {theme.ON_INK_MUTED}; font-size: 11px;")
+            f"color: {theme.ON_INK_MUTED}; font-size: 12px;")
         self.update_status.setToolTip(
             "يتحقق البرنامج عند فتحه من أحدث إصدار على GitHub ويثبّته "
             "تلقائيًا إن وُجد، مع إشعارك قبل التثبيت.")
@@ -1672,7 +1680,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             color = theme.ON_INK
 
         badge.setText(text)
-        badge.setStyleSheet(f"color: {color}; font-size: 11px;")
+        badge.setStyleSheet(f"color: {color}; font-size: 12px;")
         badge.setToolTip(verdict.message)
         badge.setVisible(True)
 
@@ -1822,7 +1830,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         preview_row.addWidget(self.logo_preview)
         self.logo_label = QLabel("")
         self.logo_label.setWordWrap(True)
-        self.logo_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 11px;")
+        self.logo_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         preview_row.addWidget(self.logo_label, 1)
         layout.addLayout(preview_row)
 
@@ -1977,7 +1985,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.model_combo.setEnabled(name == "faster-whisper" or not ready)
         if name == "faster-whisper":
             self.engine_note.setText(
-                "محلي بالكامل بلا PyTorch — الافتراضي الموصى به.")
+                "يعمل على جهازك بالكامل — الافتراضي الموصى به.")
         elif ready:
             self.engine_note.setText(
                 f"جاهز ✓ — يعمل محليًا أيضًا، وأدق على اللهجات، لكنه أثقل.\n"
