@@ -19,8 +19,13 @@ from __future__ import annotations
 
 import base64
 import html
+import io
+import json
+import os
 import re
-from dataclasses import dataclass, field
+import tempfile
+import unicodedata
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple
@@ -72,6 +77,73 @@ class Poster:
     footer: str = ""
     version: str = ""
     made_on: Optional[date] = None
+    #: نُقّي بهذا الإعداد أصلًا فلا تُعاد تنقيته (صور ونصوص) كل مخرج.
+    _scrubbed_for: Optional[bool] = field(default=None, repr=False,
+                                          compare=False)
+
+
+#: رموز تحكّم/اتجاه لا مكان لها في صورة قابلة للمشاركة: تُقلب ترتيب
+#: النص أو تُخفيه. ‏ZWNJ/ZWJ (200C/200D) تبقى — العربية والفارسية تحتاجها.
+_CONTROL = re.compile(
+    "[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
+def _clean_text(text: Optional[str], *, anonymize: bool = True) -> str:
+    """نصٌّ كما يخرج في الإنفوجرافيك: بلا رموز تحكّم، ومنقّى كالمستند.
+
+    الإنفوجرافيك أكثر مخرج يُشارَك (واتساب/طباعة)، فلا يجوز أن يتسرّب
+    فيه بريد أو سرّ أو اسم مُوّه في الدليل نفسه. التنقية هي نفسها
+    (``document.privacy.scrub_value``) وبنفس افتراضي إخفاء الأسماء.
+    """
+    from document.privacy import scrub_value
+
+    plain = _CONTROL.sub(" ", str(text or ""))
+    return scrub_value(plain, detect_names=anonymize)
+
+
+def _clean_picture(picture: Optional[bytes]) -> Optional[bytes]:
+    """لقطة الخطوة معاد ترميزها: بلا EXIF/نصوص PNG وصفية، أو لا صورة.
+
+    التالف أو ما تعذّر التحقق منه يخرج ببطاقة نصية نظيفة (fail-closed)
+    لا بصورة مكسورة ولا ببيانات وصفية لم يرها الدليل.
+    """
+    if not picture:
+        return None
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(picture)) as raw:
+            raw.load()
+            image = raw.convert("RGB")
+        out = io.BytesIO()
+        image.save(out, format="PNG", optimize=True)
+        return out.getvalue()
+    except Exception:
+        return None
+
+
+def _scrubbed_poster(poster: Poster, *, anonymize: bool = True) -> Poster:
+    """نسخة منقّاة كاملة — الأصل لا يُمسّ، ولا حقل يخرج خامًا."""
+    if poster._scrubbed_for is anonymize:
+        return poster
+    clean = lambda text: _clean_text(text, anonymize=anonymize)  # noqa: E731
+    return replace(
+        poster,
+        _scrubbed_for=anonymize,
+        title=clean(poster.title),
+        source=clean(poster.source),
+        system=clean(poster.system),
+        start=[text for text in map(clean, poster.start) if text],
+        results=[text for text in map(clean, poster.results) if text],
+        footer=clean(poster.footer),
+        version=clean(poster.version),
+        steps=[replace(step,
+                       instruction=clean(step.instruction),
+                       result=clean(step.result) if step.result else None,
+                       picture=_clean_picture(step.picture),
+                       group=clean(step.group) if step.group else None)
+               for step in poster.steps],
+    )
 
 
 def columns_for(count: int) -> int:
@@ -125,9 +197,11 @@ def marked(text: Optional[str], color: str = DEEP) -> str:
     if not text:
         return ""
     # الاسم بين «» لا يُكسر على سطرين: «File» آخر سطر و«name» أول التالي
-    # يقرؤه القارئ اسمين. المسافات داخله غير قابلة للكسر.
+    # يقرؤه القارئ اسمين. المسافات داخله غير قابلة للكسر — ما لم يطل
+    # الاسم فيفيض عن البطاقة، فحينها الكسر عند مسافة أهون من الفيض.
     return "".join(
-        f'<b style="color:{color}">{_e(part).replace(" ", "&nbsp;")}</b>'
+        f'<b style="color:{color}">'
+        f'{_e(part).replace(" ", "&nbsp;") if len(part) <= 48 else _e(part)}</b>'
         if _QUOTED.fullmatch(part) else _e(part)
         for part in _QUOTED.split(text))
 
@@ -155,9 +229,36 @@ def _footer(poster: Poster) -> str:
     return " · ".join(bits)
 
 
+def _chip_rows(widths: Sequence[float], max_width: float,
+               gap: float = 12.0) -> List[List[int]]:
+    """شرائح الترويسة صفوفًا لا تفيض: شريحة أطول من الصف تأخذ صفًّا وحدها
+    (ونصّها يُقصّ بعلامة حذف عند الرسم لا يخرج عن الصفحة)."""
+    rows: List[List[int]] = []
+    used = 0.0
+    for index, width in enumerate(widths):
+        width = min(float(width), max_width)
+        if rows and used + gap + width > max_width:
+            rows.append([])
+            used = 0.0
+        if not rows:
+            rows.append([])
+        if rows[-1]:
+            used += gap
+        rows[-1].append(index)
+        used += width
+    return rows
+
+
+def _footer_stacked(footer_width: float, brand_width: float,
+                    max_width: float, gap: float = 24.0) -> bool:
+    """تذييلٌ طويل وسطر العلامة لا يتداخلان: يُكدَّسان سطرين عند الحاجة."""
+    return footer_width + gap + brand_width > max_width
+
+
 # ======================================================================== HTML
-def poster_html(poster: Poster) -> str:
+def poster_html(poster: Poster, *, anonymize: bool = True) -> str:
     """الإنفوجرافيك صفحةً واحدة — للطباعة أو الفتح في أي متصفّح."""
+    poster = _scrubbed_poster(poster, anonymize=anonymize)
     ar = poster.language.startswith("ar")
     groups = groups_of(poster.steps)
     show_groups = len([g for g, _ in groups if g]) > 1
@@ -222,13 +323,16 @@ header {{ position:relative; overflow:hidden; color:#fff; padding:54px 72px 58px
 .kicker {{ font-size:20px; font-weight:600; opacity:.85; }}
 h1 {{ font-size:54px; font-weight:800; line-height:1.3; margin-top:8px; overflow-wrap:anywhere; }}
 .chips {{ display:flex; flex-wrap:wrap; gap:12px; margin-top:20px; }}
-.chip {{ font-size:20px; padding:7px 18px; border-radius:999px;
+.chip {{ font-size:20px; padding:7px 18px; border-radius:999px; max-width:100%;
+        overflow-wrap:anywhere;
         background:rgba(255,255,255,.15); border:1px solid rgba(255,255,255,.35); }}
-.start {{ list-style:none; margin-top:18px; font-size:21px; opacity:.95; }}
+.start {{ list-style:none; margin-top:18px; font-size:21px; opacity:.95;
+         overflow-wrap:anywhere; }}
 .start li::before {{ content:"●"; margin-inline-end:10px; color:{LIGHT}; }}
 main {{ padding:12px 56px 0; }}
 section {{ margin-top:34px; }}
 h2.group {{ display:inline-flex; align-items:center; gap:14px; font-size:30px; font-weight:800;
+           max-width:100%; overflow-wrap:anywhere;
            color:{DEEP}; background:#fff; padding:12px 30px; border-radius:16px;
            border:2px solid #99F6E4; margin-bottom:22px; }}
 h2.group .arrow {{ font-size:18px; color:{ACCENT}; }}
@@ -249,8 +353,10 @@ h2.group .arrow {{ font-size:18px; color:{ACCENT}; }}
 .outcome .tick {{ flex:none; width:46px; height:46px; border-radius:50%; display:grid;
                  place-items:center; background:{OK}; color:#fff; font-size:26px; font-weight:800; }}
 .outcome strong {{ font-size:24px; }}
-.outcome ul {{ list-style:none; margin-top:6px; font-size:21px; line-height:1.6; }}
-footer {{ display:flex; justify-content:space-between; gap:20px; margin:38px 56px 0;
+.outcome ul {{ list-style:none; margin-top:6px; font-size:21px; line-height:1.6;
+              overflow-wrap:anywhere; }}
+footer {{ display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px 20px;
+         margin:38px 56px 0; overflow-wrap:anywhere;
          padding-top:18px; border-top:1px solid #cbd5e1; color:{MUTED}; font-size:17px; }}
 footer .brand {{ font-weight:600; }}
 @media print {{ body {{ max-width:none; }} }}
@@ -258,9 +364,14 @@ footer .brand {{ font-weight:600; }}
 
 
 # ======================================================================== PNG
-def render_png(poster: Poster, path: Path) -> Path:
-    """يرسم الإنفوجرافيك صورة PNG بـ Qt (يحتاج ``QGuiApplication`` قائمًا)."""
-    from PyQt6.QtCore import QPointF, QRectF, Qt
+def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
+    """يرسم الإنفوجرافيك صورة PNG بـ Qt (يحتاج ``QGuiApplication`` قائمًا).
+
+    الكتابة ذرّية: تُرسم الصورة بايتاتٍ في الذاكرة ثم تُستبدل دفعةً
+    واحدة، فلا يبقى PNG نصف مكتوب ولا يُفقد السابق السليم عند الفشل.
+    """
+    poster = _scrubbed_poster(poster, anonymize=anonymize)
+    from PyQt6.QtCore import QBuffer, QIODevice, QPointF, QRectF, Qt
     from PyQt6.QtGui import (
         QBrush,
         QColor,
@@ -329,7 +440,15 @@ def render_png(poster: Poster, path: Path) -> Path:
 
     chip_metrics = QFontMetricsF(chip_font)
     chip_h = 40.0
-    header_h = 54 + kicker.size().height() + 8 + title.size().height() + 20 + chip_h
+    # شريحة أطول من الترويسة تُقصّ بعلامة حذف، والشرائح تلتف صفوفًا —
+    # مصدر/نظام طويل لا يفيض أفقيًا عن الصفحة ولا يخرج منها.
+    chips = [chip_metrics.elidedText(chip, Qt.TextElideMode.ElideRight,
+                                     inner - 36) for chip in chips]
+    chip_widths = [min(inner, chip_metrics.horizontalAdvance(chip) + 36)
+                   for chip in chips]
+    chip_rows = _chip_rows(chip_widths, inner)
+    chips_h = len(chip_rows) * chip_h + max(0, len(chip_rows) - 1) * 10
+    header_h = 54 + kicker.size().height() + 8 + title.size().height() + 20 + chips_h
     if start_docs:
         header_h += 18 + sum(d.size().height() + 4 for d in start_docs)
     header_h += 58
@@ -348,7 +467,8 @@ def render_png(poster: Poster, path: Path) -> Path:
             shot_w = card_w - 40
             h += shot_w * image.height() / max(1, image.width()) + 20
         cards.append((step, head, res, image, h))
-    by_number = {c[0].number: c for c in cards}
+    # بالهوية لا بالرقم: رقمان مكرران لا يطغى أحدهما على بطاقة الآخر.
+    by_step = {id(c[0]): c for c in cards}
 
     layout: List[Tuple[str, Any, float]] = []  # (kind, payload, height)
     y = header_h + 12
@@ -360,7 +480,7 @@ def render_png(poster: Poster, path: Path) -> Path:
             y += 30 * 1.6 + 24 + 22
         rows = [steps[i:i + cols] for i in range(0, len(steps), cols)]
         for row in rows:
-            row_h = max(by_number[s.number][4] for s in row)
+            row_h = max(by_step[id(s)][4] for s in row)
             layout.append(("row", (row, y), row_h))
             y += row_h + gap
         y -= gap
@@ -372,13 +492,25 @@ def render_png(poster: Poster, path: Path) -> Path:
         layout.append(("outcome", y, outcome_h))
         y += outcome_h
     footer_y = y + 38
-    height = int(footer_y + 18 + 30 + 36)
+    footer_text = QFontMetricsF(font(17)).elidedText(
+        _footer(poster), Qt.TextElideMode.ElideRight, W - 2 * pad_x)
+    brand_text = _brand(ar)
+    footer_stacked = _footer_stacked(
+        QFontMetricsF(font(17)).horizontalAdvance(footer_text),
+        QFontMetricsF(font(17, 600)).horizontalAdvance(brand_text),
+        W - 2 * pad_x)
+    height = int(footer_y + 18 + 30 * (2 if footer_stacked else 1) + 36)
 
     # --------------------------------------------------------------- الرسم
-    scale = SCALE
+    scale = float(SCALE)
     if W * height * scale * scale > 120_000_000:
-        scale = max(1, int((120_000_000 / max(1, W * height)) ** 0.5))
-    image = QImage(int(W * scale), int(height * scale), QImage.Format.Format_ARGB32)
+        scale = max(0.25, (120_000_000 / max(1, W * height)) ** 0.5)
+    # سقف أبعاد Qt/المشاركة: ملصق شديد الطول يُصغَّر بدل أن يفشل الرسم.
+    scale = min(scale, 30000 / max(1, W), 30000 / max(1, height))
+    image = QImage(max(1, int(W * scale)), max(1, int(height * scale)),
+                   QImage.Format.Format_ARGB32)
+    if image.isNull():
+        raise OSError("تعذّر تخصيص صورة الإنفوجرافيك في الذاكرة")
     image.fill(QColor(BG))
     p = QPainter(image)
     p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing
@@ -400,18 +532,20 @@ def render_png(poster: Poster, path: Path) -> Path:
     hy += kicker.size().height() + 8
     draw_doc(p, title, header_pad, hy)
     hy += title.size().height() + 20
-    cx = W - header_pad if ar else header_pad
     p.setFont(chip_font)
-    for chip in chips:
-        tw = chip_metrics.horizontalAdvance(chip) + 36
-        rect = QRectF(cx - tw if ar else cx, hy, tw, chip_h)
-        p.setPen(QPen(QColor(255, 255, 255, 90), 1))
-        p.setBrush(QColor(255, 255, 255, 38))
-        p.drawRoundedRect(rect, chip_h / 2, chip_h / 2)
-        p.setPen(QColor("#ffffff"))
-        p.drawText(rect, Qt.AlignmentFlag.AlignCenter, chip)
-        cx = cx - tw - 12 if ar else cx + tw + 12
-    hy += chip_h
+    for row_indexes in chip_rows:
+        cx = W - header_pad if ar else header_pad
+        for index in row_indexes:
+            tw = chip_widths[index]
+            rect = QRectF(cx - tw if ar else cx, hy, tw, chip_h)
+            p.setPen(QPen(QColor(255, 255, 255, 90), 1))
+            p.setBrush(QColor(255, 255, 255, 38))
+            p.drawRoundedRect(rect, chip_h / 2, chip_h / 2)
+            p.setPen(QColor("#ffffff"))
+            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, chips[index])
+            cx = cx - tw - 12 if ar else cx + tw + 12
+        hy += chip_h + 10
+    hy -= 10
     if start_docs:
         hy += 18
         for d in start_docs:
@@ -430,7 +564,10 @@ def render_png(poster: Poster, path: Path) -> Path:
             gfont = font(30, 800)
             metrics = QFontMetricsF(gfont)
             arrow = "◀ " if ar else "▶ "
-            tw = metrics.horizontalAdvance(arrow + text) + 60
+            # عنوان مجموعة طويل يُقصّ داخل الصفحة لا يفيض عنها.
+            text = metrics.elidedText(arrow + text, Qt.TextElideMode.ElideRight,
+                                      W - 2 * pad_x - 60)
+            tw = min(W - 2 * pad_x, metrics.horizontalAdvance(text) + 60)
             gh = 30 * 1.6 + 24
             rect = QRectF(W - pad_x - tw if ar else pad_x, gy, tw, gh)
             p.setPen(QPen(QColor("#99F6E4"), 2))
@@ -438,11 +575,11 @@ def render_png(poster: Poster, path: Path) -> Path:
             p.drawRoundedRect(rect, 16, 16)
             p.setFont(gfont)
             p.setPen(QColor(DEEP))
-            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, arrow + text)
+            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
         elif kind == "row":
             row, ry = payload
             for col, step in enumerate(row):
-                _, head, res, picture, card_h = by_number[step.number]
+                _, head, res, picture, card_h = by_step[id(step)]
                 x = x_for(col, len(row))
                 rect = QRectF(x, ry, card_w, card_h)
                 p.setPen(Qt.PenStyle.NoPen)
@@ -500,7 +637,7 @@ def render_png(poster: Poster, path: Path) -> Path:
             text_w = rect.width() - 30 * 2 - 46 - 18
             p.setFont(font(24, 700))
             p.setPen(QColor("#064e3b"))
-            align = (Qt.AlignmentFlag.AlignRight if ar else Qt.AlignmentFlag.AlignLeft)
+            align = Qt.AlignmentFlag.AlignLeading
             p.drawText(QRectF(text_x, oy + 24, text_w, 34),
                        align | Qt.AlignmentFlag.AlignVCenter, "النتيجة" if ar else "Result")
             ty = oy + 24 + 34 + 6
@@ -513,17 +650,24 @@ def render_png(poster: Poster, path: Path) -> Path:
     p.setFont(font(17))
     p.setPen(QColor(MUTED))
     row = QRectF(pad_x, footer_y + 18, W - 2 * pad_x, 30)
-    start_align = Qt.AlignmentFlag.AlignRight if ar else Qt.AlignmentFlag.AlignLeft
-    end_align = Qt.AlignmentFlag.AlignLeft if ar else Qt.AlignmentFlag.AlignRight
-    p.drawText(row, start_align | Qt.AlignmentFlag.AlignVCenter, _footer(poster))
+    start_align = Qt.AlignmentFlag.AlignLeading
+    end_align = Qt.AlignmentFlag.AlignTrailing
+    p.drawText(row, start_align | Qt.AlignmentFlag.AlignVCenter, footer_text)
     p.setFont(font(17, 600))
-    p.drawText(row, end_align | Qt.AlignmentFlag.AlignVCenter, _brand(ar))
+    brand_row = row.translated(0, 30) if footer_stacked else row
+    p.drawText(brand_row, end_align | Qt.AlignmentFlag.AlignVCenter, brand_text)
     p.end()
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if not image.save(str(path), "PNG"):
-        raise OSError(f"تعذّر حفظ الإنفوجرافيك: {path}")
-    return path
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    saved = image.save(buffer, "PNG")
+    data = bytes(buffer.data())
+    buffer.close()
+    if not saved or not data:
+        raise OSError("تعذّر حفظ الإنفوجرافيك PNG")
+    from document.privacy import atomic_write_bytes
+
+    return atomic_write_bytes(Path(path), data)
 
 
 def _qt_ready() -> bool:
@@ -534,40 +678,190 @@ def _qt_ready() -> bool:
     return QGuiApplication.instance() is not None
 
 
-def write_infographics(guide: "Guide", *, log: Optional[Callable[[str], None]] = None
-                       ) -> List[Path]:
-    """صورةٌ واحدة (ونسخة HTML) لكل رحلة في الدليل، في ``infographics/``."""
+#: سجلّ ما ولّده البرنامج في ``infographics/`` — التنظيف يحذف منه فقط،
+#: فملف وضعه المستخدم بنفسه في المجلد لا يُمسّ.
+_MANIFEST = ".maeen-infographics.json"
+
+
+def _manifest_names(folder: Path) -> Tuple[Optional[set], bool]:
+    """``(أسماء المولَّد سابقًا، هل السجلّ تالف)``.
+
+    الغياب (``None``) يعني مخرجات من إصدار قبل السجلّ (تُعامل كل
+    HTML/PNG قديمة كمولَّدة، كالسلوك السابق)؛ التلف يعني لا حذف أصلًا —
+    ملف مستخدم أهون من مخرج قديم يبقى معلنًا في السجلّ.
+    """
+    path = folder / _MANIFEST
+    if not path.exists() and not path.is_symlink():
+        return None, False
+    if path.is_symlink() or not path.is_file():
+        return set(), True
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        names = raw.get("files") if isinstance(raw, dict) else None
+        if not isinstance(names, list):
+            return set(), True
+    except Exception:
+        return set(), True
+    out = set()
+    for name in names:
+        name = str(name)
+        # اسم ملف فقط داخل المجلد: لا عبور ولا مسار مطلق من سجلّ معدَّل.
+        if (name and Path(name).name == name
+                and Path(name).suffix.lower() in (".html", ".png")):
+            out.add(name)
+    return out, False
+
+
+def _stem_key(stem: str) -> str:
+    """مفتاح تصادم الأسماء كما يراه Windows: بلا حساسية حالة/تركيب."""
+    return unicodedata.normalize("NFKC", stem).casefold()
+
+
+def write_infographics(guide: "Guide", *, log: Optional[Callable[[str], None]] = None,
+                       anonymize: bool = True) -> List[Path]:
+    """صورةٌ واحدة (ونسخة HTML) لكل رحلة في الدليل، في ``infographics/``.
+
+    القديم لا يُحذف قبل نجاح الجديد: تُبنى كل الملصقات أولًا، ويُرسم
+    PNG في ملف مرحلي بجوار هدفه، ولا يُستبدل الزوج (HTML/PNG) إلا بعد
+    جاهزيته، وكل كتابة ذرّية. تنظيف مخرجات إجراءات لم تعد موجودة آخر
+    خطوة وبعد نجاح الكل، ومن سجلّ المولَّد فقط.
+    """
+    from document.privacy import atomic_write_text, sanitized_output_stem
     from screenguide.guide import poster_for, safe_name
 
     say = log or (lambda _m: None)
-    folder = guide.folder / "infographics"
+    folder = Path(guide.folder) / "infographics"
+    # رابط رمزي في موضع المجلد قد يكتب خارج مجلد الدليل: لا نتبعه.
+    if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        say("الإنفوجرافيك: مجلد infographics رابط رمزي أو ليس مجلدًا — "
+            "لم يُكتب شيء خارجه؛ احذفه وأعد المحاولة.")
+        return []
     folder.mkdir(parents=True, exist_ok=True)
-    for old in folder.iterdir():
-        if old.is_file() and old.suffix.lower() in (".html", ".png"):
-            old.unlink(missing_ok=True)
-    written: List[Path] = []
-    used: set = set()
-    can_draw = _qt_ready()
+    if (folder.is_symlink()
+            or folder.resolve().parent != Path(guide.folder).resolve()):
+        say("الإنفوجرافيك: تعذّر التحقق أن infographics داخل مجلد الدليل — "
+            "لم يُكتب شيء.")
+        return []
+
+    # ------------------------------------------------ البناء قبل أي مسّ
+    posters: List[Poster] = []
+    failures = 0
     for journey in guide.journeys():
-        poster = poster_for(guide, journey)
-        if not poster.steps:
+        try:
+            poster = _scrubbed_poster(poster_for(guide, journey),
+                                      anonymize=anonymize)
+        except Exception as exc:  # رحلة واحدة لا تُسقط البقية ولا القديم
+            failures += 1
+            say(f"تعذّر بناء إنفوجرافيك إحدى الرحلات: "
+                f"{_clean_text(str(exc), anonymize=anonymize)}")
             continue
-        name = safe_name(poster.title, "إجراء")
+        if poster.steps:
+            posters.append(poster)
+
+    can_draw = _qt_ready()
+    written: List[Path] = []
+    current: set = set()
+    used: set = set()
+    for poster in posters:
+        # اسم الملف من العنوان المنقّى: لا سرّ ولا اسم في اسم قابل للمشاركة.
+        name = safe_name(sanitized_output_stem(poster.title,
+                                               anonymize=anonymize), "إجراء")
         stem, n = name, 2
-        while stem in used:
+        while _stem_key(stem) in used:
             stem, n = f"{name} ({n})", n + 1
-        used.add(stem)
+        used.add(_stem_key(stem))
         html_path = folder / f"{stem}.html"
-        html_path.write_text(poster_html(poster), encoding="utf-8")
-        written.append(html_path)
+        png_path = folder / f"{stem}.png"
+
+        staged: Optional[Path] = None
+        png_error: Optional[Exception] = None
         if can_draw:
             try:
-                written.append(render_png(poster, folder / f"{stem}.png"))
+                fd, tmp = tempfile.mkstemp(dir=str(folder),
+                                           prefix=".infographic-",
+                                           suffix=".png")
+                os.close(fd)
+                staged = Path(tmp)
+                render_png(poster, staged, anonymize=anonymize)
             except Exception as exc:  # مخرج إضافي لا شرط نجاح
-                say(f"تعذّر رسم إنفوجرافيك «{poster.title}»: {exc}")
+                png_error = exc
+                if staged is not None:
+                    staged.unlink(missing_ok=True)
+                    staged = None
+        try:
+            atomic_write_text(html_path,
+                              poster_html(poster, anonymize=anonymize))
+        except Exception as exc:
+            # الزوج القديم سليم كما هو: لم يُستبدل HTML ولا PNG.
+            failures += 1
+            if staged is not None:
+                staged.unlink(missing_ok=True)
+            say(f"تعذّرت كتابة إنفوجرافيك «{poster.title}»: "
+                f"{_clean_text(str(exc), anonymize=anonymize)} — "
+                "بقي السابق كما هو.")
+            continue
+        written.append(html_path)
+        current.add(html_path.name)
+        if staged is not None:
+            try:
+                os.replace(staged, png_path)
+            except OSError as exc:
+                failures += 1
+                staged.unlink(missing_ok=True)
+                # HTML جديد وPNG قديم زوج مضلّل: يُحذف القديم معلنًا.
+                png_path.unlink(missing_ok=True)
+                say(f"تعذّر نشر PNG إنفوجرافيك «{poster.title}»: "
+                    f"{_clean_text(str(exc), anonymize=anonymize)} — "
+                    "كُتب HTML وحُذف PNG السابق حتى لا يُقدَّم كحالي.")
+            else:
+                written.append(png_path)
+                current.add(png_path.name)
+        else:
+            # بلا PNG جديد (لا بيئة رسم أو فشل الرسم): السابق لا يبقى
+            # بجانب HTML جديد فيُقرأ كحالي.
+            if png_path.is_symlink() or png_path.is_file():
+                png_path.unlink(missing_ok=True)
+            if png_error is not None:
+                say(f"تعذّر رسم إنفوجرافيك «{poster.title}»: "
+                    f"{_clean_text(str(png_error), anonymize=anonymize)} — "
+                    "كُتب HTML فقط.")
+
+    # --------------------------------------- تنظيف القديم بعد النجاح
+    previous, manifest_corrupt = _manifest_names(folder)
+    if failures:
+        say("الإنفوجرافيك: لم تُنظَّف المخرجات القديمة لوقوع فشل — "
+            "قد تبقى ملفات لإجراءات محذوفة حتى إعادة ناجحة.")
+        if previous is None:  # قبل السجلّ: يُسجَّل الموجود ليُنظَّف لاحقًا
+            previous = {old.name for old in folder.iterdir()
+                        if old.suffix.lower() in (".html", ".png")
+                        and (old.is_file() or old.is_symlink())}
+        keep = current | previous
+    else:
+        if previous is None:  # إصدار قبل السجلّ: كل قديم مولَّد
+            previous = {old.name for old in folder.iterdir()
+                        if old.suffix.lower() in (".html", ".png")
+                        and (old.is_file() or old.is_symlink())}
+        elif manifest_corrupt:
+            say("الإنفوجرافيك: سجلّ المخرجات تالف — لم يُحذف شيء قديم "
+                "حتى لا يُمسّ ملف مستخدم.")
+        for stale in sorted(previous - current):
+            target = folder / stale
+            if target.is_symlink() or target.is_file():
+                target.unlink(missing_ok=True)
+        keep = current
+    try:
+        atomic_write_text(folder / _MANIFEST, json.dumps(
+            {"files": sorted(keep)}, ensure_ascii=False, indent=2))
+    except Exception as exc:
+        say(f"الإنفوجرافيك: تعذّر حفظ سجلّ المخرجات: "
+            f"{_clean_text(str(exc), anonymize=anonymize)}")
+
     pngs = [p for p in written if p.suffix == ".png"]
     if pngs:
         say(f"الإنفوجرافيك: {len(pngs)} صورة في مجلد infographics")
     elif written:
         say("الإنفوجرافيك: كُتب HTML فقط — تعذّر رسم PNG في هذه البيئة.")
+    elif not failures:
+        say("الإنفوجرافيك: لا إجراءات بخطوات — لا صورة، وحُذفت "
+            "المخرجات القديمة حتى لا تُقدَّم كحالية.")
     return written

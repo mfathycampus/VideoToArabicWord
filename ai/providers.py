@@ -214,6 +214,16 @@ _CANCEL_TOKEN: _contextvars.ContextVar = _contextvars.ContextVar(
 #: لا تُعدّ خروجًا قبل أن يغادر شيء فعلًا (ADR-020).
 _PENDING_EGRESS: _contextvars.ContextVar = _contextvars.ContextVar(
     "maeen_pending_egress", default=None)
+#: مفتاح منع تكرار النداء المنطقي الواحد: يُولَّد مرة في
+#: ``complete_with_retry`` ويبقى ثابتًا عبر إعاداته، فيتعرف الخادم
+#: المُدار على إعادةٍ بعد انقطاع فلا يخصم مرتين (بند 49). نداءان
+#: منطقيان مختلفان — ولو بنصّ متماثل — لهما مفتاحان مختلفان.
+_IDEMPOTENCY_KEY: _contextvars.ContextVar = _contextvars.ContextVar(
+    "maeen_idempotency_key", default=None)
+#: كود صاحب الطلب الجاري في هذا السياق (لا على كائن المزوّد، فقد
+#: يُشارك بين خيوط) — به تُنسب ترويسة الرصيد لصاحبها.
+_REQUEST_CODE: _contextvars.ContextVar = _contextvars.ContextVar(
+    "maeen_request_code", default="")
 
 
 def set_sensitive_names(names) -> None:
@@ -525,29 +535,37 @@ def complete_with_retry(provider: "LLMProvider", system_prompt: str,
             "content_sha256": hashlib.sha256(
                 blob.encode("utf-8")).hexdigest()})
 
-    last: Optional[BaseException] = None
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        _check_cancel(cancel_token)
-        try:
-            return provider.complete(system_prompt, user_prompt,
-                                     max_tokens=max_tokens, timeout=timeout)
-        except RewriteUnavailableError as exc:
-            last = exc
-            if not getattr(exc, "retryable", False):
-                raise
-            if attempt == MAX_ATTEMPTS:
-                break
-            delay = BACKOFF_SECONDS * (2 ** (attempt - 1))
-            logger.warning(
-                f"خطأ عابر من المزوّد ({exc}) — "
-                f"إعادة المحاولة {attempt}/{MAX_ATTEMPTS - 1} "
-                f"بعد {delay:.0f} ثانية.")
-            # نوم الإعادة يستجيب للإلغاء بدل حبسه حتى انتهائه.
-            deadline = time.monotonic() + delay
-            while time.monotonic() < deadline:
-                _check_cancel(cancel_token)
-                time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
-    raise last  # type: ignore[misc]
+    import uuid
+
+    # مفتاح واحد لكل نداء منطقي: الإعادة بعد انقطاعٍ قد يكون الخادم
+    # خصم فيه فعلًا تحمل المفتاح نفسه فيرفضه الخادم بلا خصم ثانٍ.
+    token = _IDEMPOTENCY_KEY.set(uuid.uuid4().hex)
+    try:
+        last: Optional[BaseException] = None
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            _check_cancel(cancel_token)
+            try:
+                return provider.complete(system_prompt, user_prompt,
+                                         max_tokens=max_tokens, timeout=timeout)
+            except RewriteUnavailableError as exc:
+                last = exc
+                if not getattr(exc, "retryable", False):
+                    raise
+                if attempt == MAX_ATTEMPTS:
+                    break
+                delay = BACKOFF_SECONDS * (2 ** (attempt - 1))
+                logger.warning(
+                    f"خطأ عابر من المزوّد ({exc}) — "
+                    f"إعادة المحاولة {attempt}/{MAX_ATTEMPTS - 1} "
+                    f"بعد {delay:.0f} ثانية.")
+                # نوم الإعادة يستجيب للإلغاء بدل حبسه حتى انتهائه.
+                deadline = time.monotonic() + delay
+                while time.monotonic() < deadline:
+                    _check_cancel(cancel_token)
+                    time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+        raise last  # type: ignore[misc]
+    finally:
+        _IDEMPOTENCY_KEY.reset(token)
 
 
 @dataclass
@@ -1050,7 +1068,7 @@ class AnthropicProvider(LLMProvider):
         }
         if self.workspace_id:
             headers["anthropic-workspace-id"] = self.workspace_id
-        headers.update(self._extra_headers())
+        headers.update(self._extra_headers(headers))
 
         try:
             data = self._post(body, headers, timeout)
@@ -1141,7 +1159,7 @@ class AnthropicProvider(LLMProvider):
                 "في PowerShell:  setx ANTHROPIC_API_KEY \"sk-ant-...\"\n"
                 "ثم أعد فتح البرنامج.")
 
-    def _extra_headers(self) -> dict:
+    def _extra_headers(self, headers: dict | None = None) -> dict:
         return {}
 
     def _on_response_headers(self, headers) -> None:
@@ -1215,13 +1233,22 @@ class AnthropicProvider(LLMProvider):
         return text
 
 
-#: آخر رصيد معلوم (دقائق) وزمن التقاطه — تقرؤه الواجهة دون اتصال إضافي.
+#: آخر رصيد معلوم (دقائق) وزمن التقاطه **وكود صاحبه** — تقرؤه الواجهة
+#: دون اتصال إضافي. بلا هوية الكود كان رصيد كودٍ سابق يُعرض على كود
+#: جديد بعد التبديل حتى تصل قراءته (بند 45).
 _managed_credit: dict = {}
 
 
-def managed_credit_state() -> dict:
-    """``{"minutes": float, "at": epoch}`` أو ``{}`` إن لم يصل رصيدٌ بعد."""
-    return dict(_managed_credit)
+def managed_credit_state(code: str | None = None) -> dict:
+    """``{"minutes": float, "at": epoch, "code": str}`` أو ``{}``.
+
+    بتمرير ``code`` لا تُعاد إلا قراءة ذلك الكود بعينه؛ قراءة كود آخر
+    كأنها غير موجودة، فلا تُطبَّق على الكود الحالي.
+    """
+    state = dict(_managed_credit)
+    if code is not None and state.get("code") != str(code).strip().upper():
+        return {}
+    return state
 
 
 class MaeenManagedProvider(AnthropicProvider):
@@ -1280,19 +1307,35 @@ class MaeenManagedProvider(AnthropicProvider):
         return ("لا يوجد كود فعّال من باقة «مُدار». فعّل الكود من نافذة "
                 "التفعيل، أو اختر «Claude API» واستخدم مفتاحك.")
 
-    def _extra_headers(self) -> dict:
+    def _extra_headers(self, headers: dict | None = None) -> dict:
+        import uuid
+
         from licensing import app_gate
 
-        return {"x-device": app_gate.device_id()}
+        # هوية صاحب هذا الطلب هي الكود المُرسَل فعلًا في الترويسات،
+        # تُثبَّت عند الإرسال لا عند وصول الرد: تبديل الكود أثناء
+        # نداء طويل لا ينسب رصيد القديم للجديد.
+        sent = (headers or {}).get("x-api-key") or self.api_key or ""
+        _REQUEST_CODE.set(str(sent).strip().upper())
+        return {"x-device": app_gate.device_id(),
+                "x-maeen-idempotency-key":
+                    _IDEMPOTENCY_KEY.get() or uuid.uuid4().hex}
 
     def _on_response_headers(self, headers) -> None:
-        """يلتقط الرصيد المتبقي الذي يرسله الخادم مع كل ردّ."""
-        try:
-            minutes = float(headers.get("x-maeen-credit-minutes"))
-        except (TypeError, ValueError):
+        """يلتقط الرصيد المتبقي الذي يرسله الخادم مع كل ردّ.
+
+        قيمة شاذة (سالبة/NaN/فلكية) تُتجاهل ويبقى آخر رصيد معروف
+        كما هو، لا يُستبدل برقم يكذب.
+        """
+        from licensing.client import format_credit_minutes, valid_credit_minutes
+
+        minutes = valid_credit_minutes(
+            headers.get("x-maeen-credit-minutes") if headers else None)
+        code = _REQUEST_CODE.get()
+        if minutes is None or not code:
             return
-        _managed_credit.update(minutes=minutes, at=time.time())
-        logger.info(f"الرصيد المتبقي: {minutes:g} دقيقة")
+        _managed_credit.update(minutes=minutes, at=time.time(), code=code)
+        logger.info(f"الرصيد المتبقي: {format_credit_minutes(minutes)} دقيقة")
 
     def _translate_http_error(self, code: int, detail: str):
         # رسائل الخادم عربية ومفهومة (نفد الرصيد، الجهاز، الإلغاء…).
