@@ -38,6 +38,10 @@ class SceneDetectionConfig(BaseModel):
     pixel_change_threshold: int = 25
 
     max_scenes: int = Field(400, gt=0)  # سقف أمان للفيديوهات الطويلة
+    # تغطية الخطوات: مشهد أطول من هذا يُقسَّم عند أقوى تغيّر محلي داخل
+    # النافذة، فخطوات الشاشة الصغيرة (قائمة/فلتر/تبويب) تحت عتبة القطع
+    # لا تختفي من الدليل. المكرّر الحقيقي يُحذف لاحقًا ببصمة الإطار.
+    max_scene_seconds: float = Field(180.0, gt=0)
 
 
 class KeyframeConfig(BaseModel):
