@@ -6,12 +6,54 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import urllib.error
 import urllib.request
 
 #: يُضبط عند النشر (``licensing/server_url.py`` أو متغيّر بيئة).
 DEFAULT_TIMEOUT = 15
+
+#: سقف سلامة لرقم رصيد وارد: أكبر باقة 1800 دقيقة والشحن الإداري الواحد
+#: ≤100000، فما فوق هذا بمراحل ردٌّ فاسد لا رصيد حقيقي.
+MAX_CREDIT_MINUTES = 10_000_000.0
+
+
+def valid_credit_minutes(value) -> float | None:
+    """دقائق رصيد صالحة للعرض/الحفظ، أو ``None`` لأي قيمة شاذة.
+
+    يرفض السالب وNaN واللانهاية و``bool`` والنص غير الرقمي والقيم
+    الفلكية. كان ``float(info.get(...) or 0)`` يحوّل الرد الفاسد إلى
+    «نفد رصيدك» كذبًا، و``:g`` يعرض ``nan``/صيغة علمية كما هي.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+    try:
+        minutes = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(minutes) or minutes < 0 or minutes > MAX_CREDIT_MINUTES:
+        return None
+    return minutes
+
+
+def format_credit_minutes(value) -> str:
+    """نصّ دقائق صادق: تقريب **للأسفل** لمنزلتين، فلا يضخّم متبقيًا
+    (29.999 لا تصير 30) ولا يخفي بقاء رصيد صغير (0.004 ليست صفرًا).
+    القيمة الشاذة «غير معروف» لا صفر مختلق."""
+    minutes = valid_credit_minutes(value)
+    if minutes is None:
+        return "غير معروف"
+    if minutes == 0:
+        return "0"
+    floored = math.floor(minutes * 100) / 100
+    if floored == 0:
+        return "أقل من 0.01"
+    return f"{floored:.2f}".rstrip("0").rstrip(".")
 
 
 class ActivationError(RuntimeError):
@@ -226,14 +268,32 @@ def _get(path: str, code: str, device: str, timeout: int) -> dict:
 
 def managed_balance(code: str, device: str,
                     timeout: int = DEFAULT_TIMEOUT) -> dict:
-    """رصيد كودٍ من باقة «مُدار» (دقائق) دون استهلاك. للعرض في الواجهة."""
-    return _get("/managed/balance", code, device, timeout)
+    """رصيد كودٍ من باقة «مُدار» (دقائق) دون استهلاك. للعرض في الواجهة.
+
+    ردٌّ بلا ``credit_minutes`` صالح (سالب/NaN/ناقص) فشل قراءة صريح،
+    لا صفر: الصفر يعني «نفد» ويوقف المعالجة، فلا يُختلق من رد فاسد.
+    """
+    info = _get("/managed/balance", code, device, timeout)
+    minutes = valid_credit_minutes(
+        info.get("credit_minutes") if isinstance(info, dict) else None)
+    if minutes is None:
+        raise ActivationError("ردّ الخادم عن الرصيد غير مفهوم — أعد المحاولة.",
+                              offline=True)
+    return {**info, "credit_minutes": minutes}
 
 
 def managed_usage(code: str, device: str,
                   timeout: int = DEFAULT_TIMEOUT) -> dict:
     """سجل استهلاك الكود (آخر العمليات) — للعميل نفسه فقط."""
-    return _get("/managed/usage", code, device, timeout)
+    info = _get("/managed/usage", code, device, timeout)
+    if isinstance(info, dict) and "credit_minutes" in info:
+        minutes = valid_credit_minutes(info.get("credit_minutes"))
+        if minutes is None:
+            raise ActivationError(
+                "ردّ الخادم عن سجل الاستهلاك غير مفهوم — أعد المحاولة.",
+                offline=True)
+        info = {**info, "credit_minutes": minutes}
+    return info
 
 
 def _binding(code: str, device: str, app_version: str, previous: str) -> dict:

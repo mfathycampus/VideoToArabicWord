@@ -1413,6 +1413,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # الباقة تغيّرت: الشريط، و«معين المُدار» (يظهر/يختفي)، والرصيد.
         self._credit_for = None
         self._credit_minutes = None
+        self._credit_stale = False
         self.license_verdict = app_gate.check(APP_VERSION)
         tier = app_gate.current_tier()
         if tier in ("managed", "free", "education"):
@@ -1581,14 +1582,22 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 text = f"الترخيص: حتى {expiry} — {days_label(max(0, days))}"
             else:
                 text = "الترخيص: فعّال"
-            credit = getattr(self, "_credit_minutes", None)
+            from licensing.client import format_credit_minutes, valid_credit_minutes
+
+            credit = valid_credit_minutes(
+                getattr(self, "_credit_minutes", None))
+            from_lease = False
             if credit is None:
-                # قبل أول قراءة من الخادم: رصيد العقد الفعلي كما وقّعه.
+                # قبل أول قراءة من الخادم: رصيد العقد كما وقّعه، موسومًا
+                # كآخر معروف لا كقراءة حالية؛ وقيمة شاذة فيه لا تُعرض.
                 extra = getattr(lease, "extra", None) or {}
-                if isinstance(extra.get("managed_remaining"), (int, float)):
-                    credit = float(extra["managed_remaining"])
+                credit = valid_credit_minutes(extra.get("managed_remaining"))
+                from_lease = credit is not None
             if credit is not None:
-                text += (f"  ·  الدقائق المتبقية: {credit:g} دقيقة"
+                stale = from_lease or getattr(self, "_credit_stale", False)
+                text += (f"  ·  الدقائق المتبقية: "
+                         f"{format_credit_minutes(credit)} دقيقة"
+                         + (" (آخر معروف)" if stale else "")
                          + (" ⚠" if credit < 5 else ""))
             if urgent:
                 text = f"⚠ {text} (على وشك الانتهاء)"
