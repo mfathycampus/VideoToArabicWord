@@ -179,44 +179,145 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         """Source identity shared by all stage reuse decisions."""
         return source_fingerprint(video_path)
 
-    def _stage_fp(self, stage: Stage, video_path: Path, clip: Optional[ClipRange],
-                  *dependencies) -> str:
-        """Fingerprint the exact inputs/configuration relevant to a stage.
+    #: حقول لا تغيّر ناتج المرحلة دلاليًا (مسارات/سرعة/واجهة/تنبيهات):
+    #: تغييرها لا يجوز أن يُبطل كاشًا كلّف ساعات.
+    _NON_SEMANTIC = {
+        "whisper": {"hf_token", "show_optional_engines", "device",
+                    "compute_type", "batch_size", "cpu_threads",
+                    "download_root"},
+        "rewrite": {"api_key", "timeout_seconds", "saved_profiles",
+                    "api_key_env", "workspace_id"},
+        "document": {"logo_path"},
+    }
 
-        This prevents a subtle resume bug: a valid old artifact must not be
-        reused merely because the source video is unchanged when the user
-        changed a model, glossary, OCR, scene, frame, rewrite or document
-        setting.
+    def _stage_config(self, stage: Stage, *, legacy: bool = False):
+        """إعداد مرحلة واحدة فقط — لا خريطة المراحل كلها.
+
+        العطل المشخّص: البصمة كانت تحسب ``config_fingerprint`` على
+        خريطة إعدادات كل المراحل، فتغيير خط المستند أو إخفاء شريط
+        ترقية أبطل التفريغ نفسه وأعاد ساعات عمل. الآن كل مرحلة
+        تُبصم بإعدادها وحدها، وبلا الحقول غير الدلالية.
+        ``legacy`` يعيد الشكل القديم حرفيًا لقبول بصمة محفوظة مرة
+        واحدة ثم ترحيلها (انظر ``_artifact_reusable``).
         """
-        source_fp = self._source_fp(video_path)
-        clip_data = clip.model_dump(mode="json") if clip is not None else None
-        config_map = {
-            Stage.METADATA: self.config.application.model_dump(mode="json"),
-            Stage.AUDIO_EXTRACTION: {"denoise_audio": self.config.application.denoise_audio},
-            Stage.TRANSCRIPTION: self._whisper_fingerprint_config(),
-            Stage.SCENE_DETECTION: self.config.scene_detection.model_dump(mode="json"),
+        app = self.config.application
+        if legacy:
+            return {
+                Stage.METADATA: app.model_dump(mode="json"),
+                Stage.AUDIO_EXTRACTION: {"denoise_audio": app.denoise_audio},
+                Stage.TRANSCRIPTION: self._whisper_fingerprint_config(),
+                Stage.SCENE_DETECTION:
+                    self.config.scene_detection.model_dump(mode="json"),
+                Stage.KEYFRAMES: {
+                    "frames": self.config.frames.model_dump(mode="json"),
+                    "redact": self._images_may_leave(),
+                    "anonymize_names": getattr(
+                        self.config.document, "anonymize_names", False),
+                    "withhold_sensitive": getattr(
+                        self.config.document, "withhold_sensitive_screens",
+                        False),
+                    "algorithm": KEYFRAMES_ALGORITHM},
+                Stage.MATCHING: {
+                    "document": self.config.document.model_dump(mode="json"),
+                    "rewrite": self.config.rewrite.model_dump(
+                        mode="json", exclude={"api_key"}),
+                    "algorithm": MATCHING_ALGORITHM,
+                },
+                Stage.DOCUMENT: self.config.document.model_dump(mode="json"),
+            }
+        whisper = {k: v for k, v in
+                   self._whisper_fingerprint_config().items()
+                   if k not in self._NON_SEMANTIC["whisper"]}
+        rewrite = self.config.rewrite.model_dump(
+            mode="json", exclude=self._NON_SEMANTIC["rewrite"])
+        document = self.config.document.model_dump(
+            mode="json", exclude=self._NON_SEMANTIC["document"])
+        return {
+            # الميتاداتا حقائق فحص للملف وحده؛ إعداد التطبيق لا يغيّرها.
+            Stage.METADATA: {},
+            Stage.AUDIO_EXTRACTION: {
+                "denoise_audio": app.denoise_audio,
+                "normalize_audio": getattr(app, "normalize_audio", True)},
+            Stage.TRANSCRIPTION: whisper,
+            Stage.SCENE_DETECTION:
+                self.config.scene_detection.model_dump(mode="json"),
             Stage.KEYFRAMES: {
                 "frames": self.config.frames.model_dump(mode="json"),
-                # الإخفاء يغيّر الصور نفسها: تبديله يُبطل اللقطات المخزّنة.
-                # تدقيق اليوم 2: البصمة كانت تشمل مغادرة الصور فقط،
-                # فتفعيل الإخفاء بعد تشغيل بلا إخفاء أعاد الأصل.
                 "redact": self._images_may_leave(),
                 "anonymize_names": getattr(
                     self.config.document, "anonymize_names", False),
                 "withhold_sensitive": getattr(
-                    self.config.document, "withhold_sensitive_screens", False),
-                # مراجعة خوارزمية القصّ والتمويه: لقطاتٌ خُزّنت قبل قصّ لوحة
-                # المشاركين وتمويه الأسماء المقصوصة لا يُعاد استعمالها.
+                    self.config.document, "withhold_sensitive_screens",
+                    False),
                 "algorithm": KEYFRAMES_ALGORITHM},
             Stage.MATCHING: {
-                "document": self.config.document.model_dump(mode="json"),
-                "rewrite": self.config.rewrite.model_dump(mode="json", exclude={"api_key"}),
+                "document": document,
+                "rewrite": rewrite,
                 "algorithm": MATCHING_ALGORITHM,
             },
-            Stage.DOCUMENT: self.config.document.model_dump(mode="json"),
-        }
-        return processing_fingerprint(stage.value, source_fp, clip_data,
-                                      config_fingerprint(config_map), *dependencies)
+            Stage.DOCUMENT: document,
+        }[stage]
+
+    def _stage_fp(self, stage: Stage, video_path: Path, clip: Optional[ClipRange],
+                  *dependencies, legacy: bool = False) -> str:
+        """بصمة مدخلات/إعداد مرحلة بعينها واعتمادياتها فقط."""
+        source_fp = self._source_fp(video_path)
+        clip_data = clip.model_dump(mode="json") if clip is not None else None
+        if legacy:
+            # الاعتماديات بصيغتها القديمة أيضًا: مرحلة رُحّلت بصمتها
+            # قبل قليل لا تُبطل ما بُني عليها قبل الترحيل.
+            back = getattr(self, "_fp_legacy_of", {})
+            dependencies = tuple(back.get(d, d) for d in dependencies)
+            return processing_fingerprint(
+                stage.value, source_fp, clip_data,
+                config_fingerprint(self._stage_config(stage, legacy=True)),
+                *dependencies)
+        return processing_fingerprint(
+            stage.value, source_fp, clip_data,
+            config_fingerprint(self._stage_config(stage)), *dependencies)
+
+    _STAGE_LABELS_AR = {
+        Stage.METADATA: "بيانات الفيديو",
+        Stage.AUDIO_EXTRACTION: "استخراج الصوت",
+        Stage.TRANSCRIPTION: "التفريغ",
+        Stage.SCENE_DETECTION: "تحليل المشاهد",
+        Stage.KEYFRAMES: "اللقطات",
+        Stage.MATCHING: "خطة المستند",
+        Stage.DOCUMENT: "المستند",
+    }
+
+    def _artifact_reusable(self, job, key: str, stage: Stage,
+                           video_path: Path, clip, fingerprint: str,
+                           *dependencies, emit=None) -> bool:
+        """ناتج محفوظ صالح للاستعمال؟ مع قبول البصمة القديمة مرة واحدة.
+
+        بصمة ما قبل الإصلاح (خريطة كل المراحل) تُقبل مرة واحدة ثم
+        تُرحَّل في السجل إلى البصمة الجديدة، فلا يُعاد عملٌ سليم عند
+        الترقية ولا يبقى القبول القديم بابًا مفتوحًا. وعند الإبطال
+        الحقيقي تصل المستخدم رسالة سبب بدل إعادة صامتة.
+        """
+        if job.has_artifact(key, fingerprint):
+            return True
+        legacy_fp = self._stage_fp(stage, video_path, clip, *dependencies,
+                                   legacy=True)
+        if legacy_fp != fingerprint and job.has_artifact(key, legacy_fp):
+            job.migrate_artifact_fingerprint(key, fingerprint)
+            if not hasattr(self, "_fp_legacy_of"):
+                self._fp_legacy_of = {}
+            self._fp_legacy_of[fingerprint] = legacy_fp
+            logger.info(
+                f"قُبل ناتج {self._STAGE_LABELS_AR.get(stage, stage.value)} "
+                "المحفوظ ببصمته القديمة مرة واحدة ورُحّلت البصمة.")
+            return True
+        if job.state.artifacts.get(key) is not None:
+            reason = (f"أُعيدت مرحلة "
+                      f"{self._STAGE_LABELS_AR.get(stage, stage.value)} "
+                      "لأن إعداداتها أو مدخلاتها تغيّرت منذ التشغيل "
+                      "السابق — الناتج المحفوظ لم يعد مطابقًا.")
+            logger.info(reason)
+            if emit is not None:
+                emit(stage, 0.01, reason)
+        return False
 
     # ------------------------------------------------------------------
     def _build_transcriber(self):
@@ -710,7 +811,10 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             Stage.METADATA, video_path, clip,
             "audio" if allow_audio_only else "video")
         if (job.is_stage_complete(Stage.METADATA)
-                and job.has_artifact("metadata", metadata_fp)):
+                and self._artifact_reusable(
+                    job, "metadata", Stage.METADATA, video_path, clip,
+                    metadata_fp, "audio" if allow_audio_only else "video",
+                    emit=emit)):
             metadata = VideoMetadata(**job.load_artifact("metadata"))
             logger.info("تخطي الميتاداتا — ناتج صالح موجود.")
         else:
@@ -829,7 +933,16 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             # يُضاف حين يُفعَّل وحده: بصمات المهامّ المحفوظة لا تتغيّر بالترقية.
             *([speakers_fp] if speakers_fp else []))
         reusable = (job.is_stage_complete(Stage.MATCHING)
-                    and job.has_artifact("plan", plan_fp))
+                    and self._artifact_reusable(
+                        job, "plan", Stage.MATCHING, video_path, clip,
+                        plan_fp,
+                        transcript_ref.processing_fingerprint
+                        if transcript_ref else None,
+                        keyframes_ref.processing_fingerprint
+                        if keyframes_ref else None,
+                        expected,
+                        *([speakers_fp] if speakers_fp else []),
+                        emit=emit))
         if reusable:
             stored = DocumentPlan(**job.load_artifact("plan"))
             failed_ai = any(
@@ -975,7 +1088,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                              ) -> TranscriptionResult:
         transcription_fp = self._stage_fp(Stage.TRANSCRIPTION, video_path, clip)
         if (job.is_stage_complete(Stage.TRANSCRIPTION)
-                and job.has_artifact("transcription", transcription_fp)):
+                and self._artifact_reusable(
+                    job, "transcription", Stage.TRANSCRIPTION, video_path,
+                    clip, transcription_fp, emit=emit)):
             logger.info("تخطي التفريغ — ناتج صالح موجود.")
             return TranscriptionResult(**job.load_artifact("transcription"))
 
@@ -999,7 +1114,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         peak_db: Optional[float] = None
         normalize = getattr(self.config.application, "normalize_audio", True)
         if not (job.is_stage_complete(Stage.AUDIO_EXTRACTION)
-                and job.has_artifact("audio", audio_fp)
+                and self._artifact_reusable(
+                    job, "audio", Stage.AUDIO_EXTRACTION, video_path, clip,
+                    audio_fp, emit=emit)
                 and audio_path.exists()):
             job.begin_stage(Stage.AUDIO_EXTRACTION)
             denoise = self.config.application.denoise_audio
@@ -1078,7 +1195,10 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         end = clip.end_seconds if clip.end_seconds is not None else full
         audio_seconds = max(0.0, min(end, full) - clip.start_seconds)
 
-        resume = self._load_checkpoint(job, transcription_fp)
+        resume = self._load_checkpoint(
+            job, transcription_fp,
+            legacy_fingerprint=self._stage_fp(
+                Stage.TRANSCRIPTION, video_path, clip, legacy=True))
         transcribe_from = audio_path
         if resume is not None:
             emit(Stage.TRANSCRIPTION, 0.04,
@@ -1118,7 +1238,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
     def _checkpoint_path(job) -> Path:
         return job.job_dir / "transcription.partial.json"
 
-    def _load_checkpoint(self, job, fingerprint: str
+    def _load_checkpoint(self, job, fingerprint: str,
+                         legacy_fingerprint: Optional[str] = None
                          ) -> Optional[TranscriptionCheckpoint]:
         """نقطة حفظٍ صالحة، أو ``None``.
 
@@ -1145,9 +1266,27 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             return None
 
         if checkpoint.processing_fingerprint != fingerprint:
-            logger.info("نقطة حفظ التفريغ لإعدادٍ مختلف — تُتجاهَل.")
-            path.unlink(missing_ok=True)
-            return None
+            if (legacy_fingerprint
+                    and checkpoint.processing_fingerprint
+                    == legacy_fingerprint):
+                # بصمة ما قبل الإصلاح: تُقبل مرة واحدة وتُرحَّل في
+                # الملف نفسه فلا يتكرر القبول القديم.
+                checkpoint.processing_fingerprint = fingerprint
+                try:
+                    atomic_write_text(
+                        path, checkpoint.model_dump_json())
+                except Exception:  # noqa: BLE001
+                    pass
+                logger.info(
+                    "قُبلت نقطة حفظ التفريغ ببصمتها القديمة مرة واحدة "
+                    "ورُحّلت البصمة.")
+            else:
+                logger.info(
+                    "أُعيد التفريغ من البداية لأن إعدادات التفريغ أو "
+                    "مدخلاته تغيّرت — نقطة الحفظ المحفوظة لم تعد "
+                    "مطابقة وتُتجاهَل.")
+                path.unlink(missing_ok=True)
+                return None
         import math
 
         if (not math.isfinite(checkpoint.resume_at)
