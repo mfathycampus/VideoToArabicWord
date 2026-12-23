@@ -204,7 +204,7 @@ def test_upgrade_banner_after_a_document_from_a_light_model(tmp_path, app):
     assert window.upgrade_banner.isHidden()          # لا شيء قبل أول مستند
     window._refresh_upgrade_banner(after_job=True)
     assert not window.upgrade_banner.isHidden()
-    assert "small" in window.upgrade_label.text()
+    assert "مسودات فقط" in window.upgrade_label.text()  # لغة عميل، لا اسم نموذج داخلي
 
     window._dismiss_upgrade_offer()
     assert window.upgrade_banner.isHidden()
