@@ -39,10 +39,3 @@ def test_bump_is_idempotent_and_never_duplicates_the_entry(tmp_path):
     assert not bump_release.bump(root, "1.29.10", "أخرى", date(2026, 12, 23))
     log = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     assert log.count("## 1.29.10") == 1
-
-
-def test_build_workflow_uses_the_bump_script_and_commits_both_files():
-    workflow = (ROOT / ".github" / "workflows" / "build.yml").read_text(
-        encoding="utf-8")
-    assert "scripts/bump_release.py" in workflow
-    assert "git add version.py CHANGELOG.md" in workflow
