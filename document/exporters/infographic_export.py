@@ -1,0 +1,97 @@
+"""إنفوجرافيك من تسجيل فيديو/اجتماع — قسمٌ لكل بطاقة بلقطته.
+
+كان الإنفوجرافيك حبيس «سجّلني» وحده، فمن يعالج تسجيلًا لا يجده في
+خيارات التصدير ولا يخرج له واحد. هذا المُصيِّر فوق ``DocumentPlan``
+نفسه: كل قسم بطاقة مرقّمة بعنوانه وخلاصته وأول لقطة فيه، ويعيد
+استعمال رسم «سجّلني» (``screenguide.infographic``) فالشكل واحد.
+يخرج HTML دائمًا، وPNG حين يوجد ``QGuiApplication`` قائم (الواجهة).
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import List, Optional
+
+from config.schemas import DocumentPlan
+from document.exporters import ExportContext, register, sanitized_context
+from utils.logger import logger
+
+#: سقف البطاقات: ملصقٌ بأكثر من ذلك لا يُقرأ. الفائض يُقال في السجلّ.
+MAX_CARDS = 24
+MAX_TEXT = 220
+
+
+def _clip(text: str, limit: int = MAX_TEXT) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
+
+
+def _section_text(section) -> str:
+    if (section.summary or "").strip():
+        return _clip(section.summary)
+    for block in section.blocks:
+        if block.kind in ("step", "paragraph", "note") and block.text.strip():
+            return _clip(block.text)
+        if block.bullets:
+            return _clip("؛ ".join(block.bullets[:3]))
+    return ""
+
+
+def _section_picture(section, images_dir: Path) -> Optional[bytes]:
+    for block in section.blocks:
+        if block.kind == "figure" and block.image_filename:
+            # اسم ملف فقط، لا مسار: لقطة خارج مجلد الصور لا تُضمَّن.
+            path = Path(images_dir) / Path(block.image_filename).name
+            try:
+                if path.is_file():
+                    return path.read_bytes()
+            except OSError:
+                return None
+    return None
+
+
+def build_poster(plan: DocumentPlan, images_dir: Path):
+    """يبني ``Poster`` من أقسام الخطة ولقطاتها، أو ``None`` بلا أقسام."""
+    from screenguide.infographic import Poster, PosterStep
+
+    sections = [s for s in plan.sections if (s.title or "").strip()]
+    if not sections:
+        return None
+    if len(sections) > MAX_CARDS:
+        logger.info(
+            f"الإنفوجرافيك: {len(sections)} قسمًا، يُعرض أول {MAX_CARDS} "
+            "في الملصق والمستند يحتفظ بالكل.")
+        sections = sections[:MAX_CARDS]
+    steps: List[PosterStep] = []
+    for index, section in enumerate(sections, start=1):
+        title = _clip(section.title, 90)
+        text = _section_text(section)
+        instruction = f"{title} — {text}" if text else title
+        steps.append(PosterStep(
+            number=index, instruction=instruction,
+            picture=_section_picture(section, images_dir)))
+    return Poster(title=_clip(plan.title, 120) or "إنفوجرافيك",
+                  steps=steps, results=[_clip(p, 160)
+                                        for p in plan.key_points[:3]])
+
+
+def export(ctx: ExportContext) -> Optional[Path]:
+    from document.privacy import atomic_write_text, check_cancel
+    from screenguide.infographic import _qt_ready, poster_html, render_png
+
+    check_cancel(ctx.cancel_token)
+    ctx = sanitized_context(ctx)
+    poster = build_poster(ctx.plan, Path(ctx.images_dir))
+    if poster is None:
+        logger.info("لا أقسام في الخطة — يُتخطّى الإنفوجرافيك.")
+        return None
+    html_path = ctx.sibling(".infographic.html")
+    atomic_write_text(html_path, poster_html(poster))
+    if _qt_ready():
+        try:
+            return render_png(poster, ctx.sibling(".infographic.png"))
+        except Exception as exc:  # HTML كُتب؛ PNG إضافي لا شرط نجاح
+            logger.warning(f"تعذّر رسم PNG للإنفوجرافيك، بقي HTML: {exc}")
+    return html_path
+
+
+register("infographic", export)

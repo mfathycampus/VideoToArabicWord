@@ -171,6 +171,7 @@ def _load_builtins() -> None:
     from document.exporters import (  # noqa: F401
         chapters_export,
         html_export,
+        infographic_export,
         pdf_export,
         pptx_export,
         scorm_export,

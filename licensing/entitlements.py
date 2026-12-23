@@ -24,7 +24,7 @@ class Entitlements(TypedDict):
 
 
 ALL_EXPORTS = ["docx", "pdf", "html", "pptx", "chapters", "srt", "vtt",
-               "txt", "md", "scorm", "study", "flashcards"]
+               "txt", "md", "scorm", "study", "flashcards", "infographic"]
 BASIC_EXPORTS = [e for e in ALL_EXPORTS
                  if e not in ("scorm", "study", "flashcards")]
 

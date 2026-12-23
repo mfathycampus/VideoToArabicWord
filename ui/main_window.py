@@ -883,6 +883,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         ("flashcards", "بطاقات مراجعة",
          "ملف CSV يستورده Anki مباشرةً، ويفتحه Excel سليمًا.\n"
          "يحتاج تفعيل «الحزمة التعليمية» أدناه."),
+        ("infographic", "إنفوجرافيك",
+         "صورة واحدة مرقّمة بأقسام الدليل ولقطاتها، جاهزة للواتساب\n"
+         "والطباعة، ونسخة HTML بجانبها. بلا أي اعتماد خارجي."),
         ("scorm", "حزمة SCORM",
          "ملف ZIP تُرفع كوحدة تعلّم في Moodle أو Blackboard أو\n"
          "Schoology أو Canvas. المنصّة تسجّل من أتمّها وبأي درجة.\n"
