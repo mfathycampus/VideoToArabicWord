@@ -625,9 +625,12 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 path.name for path in job.job_dir.iterdir() if path.is_file())
             metadata_path = job.job_dir / "metadata.json"
             if metadata_path.is_file():
-                audit.duration_seconds = float(json.loads(
-                    metadata_path.read_text(encoding="utf-8")
-                ).get("duration_seconds") or 0.0)
+                facts = json.loads(
+                    metadata_path.read_text(encoding="utf-8"))
+                audit.duration_seconds = float(
+                    facts.get("duration_seconds") or 0.0)
+                audit.source_type = (
+                    "video" if facts.get("has_video") else "audio")
         except Exception as exc:
             logger.warning(f"تعذّر استكمال سطر التدقيق: {exc}")
 
@@ -701,7 +704,11 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         job.complete_stage(Stage.VALIDATION)
 
         # ---------- 2. الميتاداتا ----------
-        metadata_fp = self._stage_fp(Stage.METADATA, video_path, clip)
+        # قرار الصوت/الفيديو جزء من البصمة: إعادة التشغيل بالزر الآخر
+        # لا ترث has_video من تشغيل سابق.
+        metadata_fp = self._stage_fp(
+            Stage.METADATA, video_path, clip,
+            "audio" if allow_audio_only else "video")
         if (job.is_stage_complete(Stage.METADATA)
                 and job.has_artifact("metadata", metadata_fp)):
             metadata = VideoMetadata(**job.load_artifact("metadata"))
@@ -718,6 +725,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                               processing_fingerprint=metadata_fp)
             job.complete_stage(Stage.METADATA)
         cancel_token.raise_if_cancelled()
+        self._audio_stream_index = getattr(
+            metadata, "audio_stream_index", 0)
         if metadata.has_video:
             logger.info(
                 f"الفيديو: {metadata.width}×{metadata.height} @ "
@@ -988,27 +997,32 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         clip = clip or ClipRange()
         audio_fp = self._stage_fp(Stage.AUDIO_EXTRACTION, video_path, clip)
         peak_db: Optional[float] = None
+        normalize = getattr(self.config.application, "normalize_audio", True)
         if not (job.is_stage_complete(Stage.AUDIO_EXTRACTION)
                 and job.has_artifact("audio", audio_fp)
                 and audio_path.exists()):
             job.begin_stage(Stage.AUDIO_EXTRACTION)
             denoise = self.config.application.denoise_audio
-            normalize = getattr(self.config.application,
-                                "normalize_audio", True)
             emit(Stage.AUDIO_EXTRACTION, 0.2,
                  "استخراج المسار الصوتي وتنظيفه…" if denoise
                  else "استخراج المسار الصوتي…")
-            peak_db = self._report_audio_level(video_path, normalize)
             self.ffmpeg.extract_audio(
                 video_path, audio_path,
                 start_seconds=clip.start_seconds,
                 end_seconds=clip.end_seconds,
-                denoise=denoise, normalize=normalize)
+                denoise=denoise, normalize=normalize,
+                audio_index=getattr(metadata, "audio_stream_index", 0))
             audio_fp = self._stage_fp(Stage.AUDIO_EXTRACTION, video_path, clip)
             job.register_artifact("audio", audio_path, audio_fp)
             job.complete_stage(Stage.AUDIO_EXTRACTION)
         cancel_token.raise_if_cancelled()
-
+        # القياس على المقطع المحدد والمسار المختار، وفي كل تشغيل:
+        # كان على الملف كله، وكان يُتجاوز عند الاستئناف بناتج محفوظ
+        # فيُشغَّل Whisper على صمت.
+        peak_db = self._report_audio_level(
+            video_path, normalize,
+            audio_index=getattr(metadata, "audio_stream_index", 0),
+            clip=clip)
         silent_db = getattr(self.ffmpeg, "SILENT_PEAK_DBFS", None)
         if (peak_db is not None and silent_db is not None
                 and peak_db < silent_db):
@@ -1134,7 +1148,16 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             logger.info("نقطة حفظ التفريغ لإعدادٍ مختلف — تُتجاهَل.")
             path.unlink(missing_ok=True)
             return None
-        if checkpoint.resume_at <= 0 or not checkpoint.segments:
+        import math
+
+        if (not math.isfinite(checkpoint.resume_at)
+                or checkpoint.resume_at <= 0
+                or not checkpoint.segments
+                or (checkpoint.audio_seconds > 0
+                    and checkpoint.resume_at > checkpoint.audio_seconds)):
+            # قيم فاسدة (NaN/أبعد من مدة الصوت) تُتجاهل ويبدأ نظيفًا،
+            # لا تُسقط المهمة عند قصّ الاستئناف.
+            logger.info("نقطة حفظ التفريغ بقيم غير صالحة — تُتجاهَل.")
             path.unlink(missing_ok=True)
             return None
         return checkpoint

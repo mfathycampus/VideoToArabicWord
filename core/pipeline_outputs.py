@@ -536,6 +536,7 @@ class OutputsMixin:
         failures: List[str] = []
         failure_reasons: Dict[str, str] = {}
         unavailable: Dict[str, str] = {}
+        skipped: Dict[str, str] = {}
         try:
             from document.exporters import ExportContext, write_exports
 
@@ -558,7 +559,7 @@ class OutputsMixin:
                     cancel_token=cancel_token,
                 ),
                 formats, failures=failures, unavailable=unavailable,
-                failure_reasons=failure_reasons)
+                failure_reasons=failure_reasons, skipped=skipped)
         except Exception as exc:
             if type(exc).__name__ == "PipelineCancelledError":
                 raise
@@ -567,6 +568,9 @@ class OutputsMixin:
                 f"output: تعذّرت الصيغ الإضافية ({'، '.join(formats)}) — المستند "
                 "كُتب كاملًا؛ التفاصيل في السجلّ")
             return []
+        for name, reason in skipped.items():
+            self._note_output_failure(
+                f"output: لم تُخرَج صيغة {name.upper()} — {reason}")
         for name, reason in unavailable.items():
             # اعتمادٌ غائب لا عطل: السبب وأمر التثبيت يصلان كما هما
             self._note_output_failure(
@@ -711,6 +715,14 @@ class OutputsMixin:
         #: الجودة. كان سقوط الوضع المرئي و14 دفعة خامًا يمرّان سطرًا في
         #: السجلّ وحده، والمستند يحمل وسم «ai:».
         self._plan_notes = []
+        if getattr(metadata, "audio_streams", 1) > 1:
+            # الاستخراج يأخذ أول مسار صوتي؛ اختيار صامت قد يضيّع كلام
+            # قناة كاملة دون أن يعرف المستخدم.
+            self._plan_notes.append(
+                f"audio_streams: في المصدر {metadata.audio_streams} "
+                "مسارات صوتية — فُرّغ المسار الافتراضي المعلن في "
+                "الملف وحده؛ إن كان الكلام في مسار آخر، استخرجه "
+                "ملفًا مستقلًا وأعد المعالجة")
         # أسماء مكتشفة من التفريغ والشاشة والعنوان تُحذف عند حدود
         # السحابة ولو لم يعرفها نمط التنقية وحده.
         try:
@@ -886,7 +898,9 @@ class OutputsMixin:
         if not settings.enabled:
             self._plan_notes.append(
                 "local_plan: إعادة الصياغة معطّلة — الدليل محلي من "
-                "التفريغ واللقطات، والخطوات الأمرية مرقّمة كما قيلت")
+                + ("التفريغ واللقطات، والخطوات الأمرية مرقّمة كما قيلت"
+                   if keyframes else
+                   "تفريغ التسجيل الصوتي وحده، والنص كما قيل"))
         return self.planner.build(transcript, keyframes, title, subtitle)
 
 

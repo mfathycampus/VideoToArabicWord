@@ -139,7 +139,9 @@ class MediaStagesMixin:
         except Exception as exc:
             logger.warning(f"تعذّر كشف زينة الشاشة: {exc}")
 
-    def _report_audio_level(self, media_path: Path, normalized: bool
+    def _report_audio_level(self, media_path: Path, normalized: bool,
+                            audio_index: int = 0,
+                            clip=None
                             ) -> Optional[float]:
         """يقيس مستوى الصوت ويقول للمستخدم إن كان هادئًا — تشخيص لا قرار.
 
@@ -150,7 +152,10 @@ class MediaStagesMixin:
         يعيد الذروة المقيسة (أو ``None``) ليعرف التفريغ أن المسار صامت.
         """
         try:
-            levels = self.ffmpeg.audio_levels(media_path)
+            levels = self.ffmpeg.audio_levels(
+                media_path, audio_index=audio_index,
+                start_seconds=(clip.start_seconds if clip else 0.0),
+                end_seconds=(clip.end_seconds if clip else None))
         except Exception as exc:
             logger.debug(f"تعذّر قياس مستوى الصوت: {exc}")
             return None
@@ -164,8 +169,7 @@ class MediaStagesMixin:
         silent = getattr(self.ffmpeg, "SILENT_PEAK_DBFS", None)
         if silent is not None and peak < silent:
             logger.warning(
-                f"المسار الصوتي صامت ({detail}): لا كلام لتفريغه. "
-                "يُبنى المستند من الشاشة وحدها.")
+                f"المسار الصوتي صامت ({detail}): لا كلام لتفريغه.")
         elif peak < self.ffmpeg.QUIET_PEAK_DBFS:
             logger.warning(
                 f"المصدر هادئ ({detail}). "

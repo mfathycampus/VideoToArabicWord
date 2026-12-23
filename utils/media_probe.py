@@ -149,22 +149,29 @@ def probe_with_ffmpeg_fallback(video_path: Path, ffmpeg: str) -> dict:
         duration = int(h) * 3600 + int(mnt) * 60 + float(s)
 
     streams: list[dict] = []
-    v = re.search(
-        r"Stream #\d+:\d+.*?: Video:\s*([\w0-9]+).*?,\s*(\d+)x(\d+).*?,\s*"
-        r"([\d.]+)\s*fps", text, re.S)
-    if v:
-        codec, w, h, fps = v.groups()
-        streams.append({
-            "codec_type": "video", "codec_name": codec,
-            "width": int(w), "height": int(h),
-            "r_frame_rate": fps, "duration": str(duration),
-        })
-    a = re.search(r"Stream #\d+:\d+.*?: Audio:\s*(\w+).*?,\s*(\d+)\s*Hz", text)
-    if a:
-        codec, rate = a.groups()
-        streams.append({
-            "codec_type": "audio", "codec_name": codec, "sample_rate": rate,
-        })
+    for line in text.splitlines():
+        v = re.search(
+            r"Stream #\d+:\d+.*?: Video:\s*([\w0-9]+).*?,\s*(\d+)x(\d+)"
+            r"(?:.*?,\s*([\d.]+)\s*fps)?", line)
+        if v:
+            codec, w, h, fps = v.groups()
+            streams.append({
+                "codec_type": "video", "codec_name": codec,
+                "width": int(w), "height": int(h),
+                "r_frame_rate": fps or "0", "duration": str(duration),
+                # غلاف ألبوم داخل MP3/M4A ليس فيديو اجتماع.
+                "disposition": {
+                    "attached_pic": 1 if "(attached pic)" in line else 0},
+            })
+            continue
+        a = re.search(r"Stream #\d+:\d+.*?: Audio:\s*(\w+).*?,\s*(\d+)\s*Hz",
+                      line)
+        if a:
+            codec, rate = a.groups()
+            streams.append({
+                "codec_type": "audio", "codec_name": codec,
+                "sample_rate": rate,
+            })
 
     return {"format": {"duration": str(duration)}, "streams": streams}
 
@@ -205,7 +212,9 @@ def _rotation_degrees(video_stream: dict) -> int:
     return 0
 
 
-def _audio_only_facts(audio: dict, fmt: dict) -> dict:
+def _audio_only_facts(audio: dict, fmt: dict,
+                      audio_streams: int = 1,
+                      audio_stream_index: int = 0) -> dict:
     """ميتاداتا مصدر صوتي خالص — بلا أبعاد ولا معدّل إطارات."""
     duration = float(fmt.get("duration") or audio.get("duration") or 0.0)
     if duration <= 0:
@@ -218,6 +227,8 @@ def _audio_only_facts(audio: dict, fmt: dict) -> dict:
         "has_video": False,
         "audio_sample_rate": int(audio["sample_rate"])
         if audio.get("sample_rate") else None,
+        "audio_streams": audio_streams,
+        "audio_stream_index": audio_stream_index,
         "rotation": 0, "stored_width": None, "stored_height": None,
         "nb_frames": None,
     }
@@ -232,12 +243,35 @@ def extract_video_facts(data: dict, allow_audio_only: bool = False) -> dict:
     مسار الصوت يُفعّله المتّصل صراحةً (زر «تفريغ ملف صوتي»).
     """
     streams = data.get("streams", [])
-    video = next((s for s in streams if s.get("codec_type") == "video"), None)
-    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    # صورة غلاف مرفقة (attached_pic) داخل ملف صوتي ليست مسار فيديو:
+    # عدّها فيديو كان يشغّل تحليل المشاهد على غلاف ألبوم ويسرّبه
+    # للمستند كأنه لقطة اجتماع.
+    video = next((s for s in streams
+                  if s.get("codec_type") == "video"
+                  and not (s.get("disposition") or {}).get("attached_pic")),
+                 None)
+    audios = [s for s in streams if s.get("codec_type") == "audio"]
+    # المسار الافتراضي المعلن في الحاوية أولى من الأول ترتيبًا: أول
+    # مسار قد يكون تعليقًا صامتًا والكلام في الافتراضي.
+    audio_index = next(
+        (i for i, s in enumerate(audios)
+         if (s.get("disposition") or {}).get("default")), 0)
+    audio = audios[audio_index] if audios else None
 
+    if allow_audio_only:
+        if video is not None:
+            raise MediaValidationError(
+                "هذا الملف فيه مسار فيديو حقيقي لا صوت فقط — اختره من "
+                "زر «اختيار ملف فيديو» حتى لا تضيع لقطاته، أو حوّله "
+                "إلى ملف صوتي إن كنت تريد الصوت وحده.")
+        if audio is None:
+            raise MediaValidationError(
+                "لا يوجد مسار صوتي داخل الملف — اختر ملفًا صوتيًا "
+                "سليمًا أو حوّله إلى MP3 أو M4A ثم حاول مجددًا.")
+        return _audio_only_facts(audio, data.get("format", {}),
+                                 audio_streams=len(audios),
+                                 audio_stream_index=audio_index)
     if video is None:
-        if allow_audio_only and audio is not None:
-            return _audio_only_facts(audio, data.get("format", {}))
         raise MediaValidationError("لا يوجد مسار فيديو صالح داخل الملف.")
 
     # avg_frame_rate أدق من r_frame_rate للفيديو متغير الإطارات (VFR)
@@ -273,6 +307,8 @@ def extract_video_facts(data: dict, allow_audio_only: bool = False) -> dict:
         "has_video": True,
         "audio_sample_rate": int(audio["sample_rate"])
         if audio and audio.get("sample_rate") else None,
+        "audio_streams": len(audios),
+        "audio_stream_index": audio_index,
         "rotation": rotation,
         "stored_width": width,
         "stored_height": height,

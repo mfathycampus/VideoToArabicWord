@@ -182,7 +182,8 @@ def write_exports(ctx: ExportContext,
                   formats: List[str],
                   failures: Optional[List[str]] = None,
                   unavailable: Optional[Dict[str, str]] = None,
-                  failure_reasons: Optional[Dict[str, str]] = None
+                  failure_reasons: Optional[Dict[str, str]] = None,
+                  skipped: Optional[Dict[str, str]] = None
                   ) -> List[Path]:
     """يشغّل المُصيِّرات المطلوبة ويعيد مسارات ما كُتب فعلًا.
 
@@ -251,6 +252,10 @@ def write_exports(ctx: ExportContext,
             if failure_reasons is not None:
                 failure_reasons[name] = str(exc)
             continue
+        if path is None and skipped is not None:
+            # تخطٍّ صامت (فصول أقل من 3، بلا أقسام…) يُعلن للمستخدم
+            # بدل أن يبحث عن ملف لم يُكتب.
+            skipped[name] = "لا محتوى كافٍ لهذه الصيغة في هذا المستند"
         if path is not None:
             from document.trial_mark import mark_file, requires_mark
 

@@ -68,9 +68,14 @@ class SpeakersMixin:
                     SPEAKERS_ARTIFACT, "speakers.json",
                     json.dumps({"turns": json.loads(dz.turns_to_json(turns))}),
                     processing_fingerprint=fp)
-        except InterruptedError:
-            cancel_token.raise_if_cancelled()
-            raise
+        except InterruptedError as exc:
+            # إلغاء المستخدم وحده يوقف؛ InterruptedError من غيره لا
+            # يُسقط مهمة وعدت الوحدة ألا تُفشلها.
+            if cancel_token.is_cancelled():
+                cancel_token.raise_if_cancelled()
+            self._speaker_note(
+                f"تعذّر تمييز المتحدّثين ({exc}) — المستند بلا أسماء.")
+            return transcript, None
         except dz.DiarizationUnavailable as exc:
             self._speaker_note(str(exc))
             return transcript, None
@@ -119,7 +124,8 @@ class SpeakersMixin:
                 video_path, audio_path, start_seconds=clip.start_seconds,
                 end_seconds=clip.end_seconds,
                 denoise=self.config.application.denoise_audio,
-                normalize=getattr(self.config.application, "normalize_audio", True))
+                normalize=getattr(self.config.application, "normalize_audio", True),
+                audio_index=getattr(self, "_audio_stream_index", 0))
         emit(Stage.TRANSCRIPTION, 0.98, "تمييز المتحدّثين…")
         turns = dz.diarize(
             audio_path, settings.count, settings.threshold,

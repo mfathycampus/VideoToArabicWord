@@ -67,20 +67,27 @@ class FFmpegService:
     SILENT_PEAK_DBFS = -70.0
 
     def audio_levels(self, media_path: Path,
-                     timeout: int = 180) -> Optional[dict]:
+                     timeout: int = 180, audio_index: int = 0,
+                     start_seconds: float = 0.0,
+                     end_seconds: Optional[float] = None) -> Optional[dict]:
         """يقيس ذروة الصوت ومتوسّطه بـ``volumedetect`` — بلا فكّ كامل.
 
         يُستعمل للتشخيص لا للقرار: التطبيع يُطبَّق دائمًا، وهذا يقول
         للمستخدم **لماذا** كان تفريغه ضعيفًا قبل الإصلاح.
         """
-        result = self._run([
-            "-i", str(media_path), "-vn", "-map", "0:a:0",
-            "-af", "volumedetect", "-f", "null", "-"],
-            timeout=timeout, loglevel="info")
+        args = []
+        if start_seconds > 0:
+            args += ["-ss", f"{start_seconds:.3f}"]
+        args += ["-i", str(media_path)]
+        if end_seconds is not None:
+            args += ["-to", f"{max(0.0, end_seconds - start_seconds):.3f}"]
+        args += ["-vn", "-map", f"0:a:{audio_index}",
+                 "-af", "volumedetect", "-f", "null", "-"]
+        result = self._run(args, timeout=timeout, loglevel="info")
         levels: dict = {}
         for key, field in (("max_volume", "peak_db"),
                            ("mean_volume", "mean_db")):
-            match = re.search(rf"{key}:\s*(-?\d+(?:\.\d+)?) dB",
+            match = re.search(rf"{key}:\s*(-?(?:\d+(?:\.\d+)?|inf)) dB",
                               result.stderr or "")
             if match:
                 levels[field] = float(match.group(1))
@@ -91,7 +98,8 @@ class FFmpegService:
                       start_seconds: float = 0.0,
                       end_seconds: Optional[float] = None,
                       denoise: bool = False,
-                      normalize: bool = True) -> Path:
+                      normalize: bool = True,
+                      audio_index: int = 0) -> Path:
         """يستخرج صوتًا أحاديًا 16kHz PCM — الصيغة التي يتوقعها Whisper.
 
         ``-ss`` قبل ``-i`` للبحث السريع (يقفز بلا فكّ ترميز)، و ``-to``
@@ -110,7 +118,7 @@ class FFmpegService:
             args += ["-to", f"{max(0.0, end_seconds - start_seconds):.3f}"]
         args += [
             "-vn",                       # تجاهل الفيديو
-            "-map", "0:a:0",             # أول مسار صوتي فقط
+            "-map", f"0:a:{audio_index}",  # المسار المختار في الفحص
         ]
         chain = []
         if denoise:
@@ -189,21 +197,30 @@ class FFmpegService:
         return frames
 
     def validate_readable(self, media_path: Path,
-                          expect_video: bool = True) -> None:
+                          expect_video: bool = True,
+                          audio_index: int = 0) -> None:
         """يتحقق من إمكانية فك ترميز المصدر فعليًا قبل بدء الـ pipeline.
 
         ‏``-frames:v 1`` يفشل حتمًا على ملف صوتي سليم، فلا يصلح فحصًا
         موحّدًا. لمصدر صوتي نفكّ عيّنة من الصوت بدل الإطار.
         """
+        # الصوتي يُفكّ من مساره الصوتي وحده: بلا -map كان فيديو كامل
+        # ينجح في فحص «ملف صوتي» فيمرّ بمسار خاطئ صامتًا، وغلاف ألبوم
+        # قد يفشل الفحص رغم سلامة الصوت.
         args = (["-i", str(media_path), "-frames:v", "1", "-f", "null", "-"]
                 if expect_video else
-                ["-i", str(media_path), "-t", "1", "-f", "null", "-"])
+                ["-i", str(media_path), "-map", f"0:a:{audio_index}",
+                 "-t", "1",
+                 "-f", "null", "-"])
         result = self._run(args, timeout=120)
         if result.returncode != 0:
             kind = "الفيديو" if expect_video else "الملف الصوتي"
+            hint = ("حوّله إلى MP4 (H.264) ثم أعد المحاولة."
+                    if expect_video else
+                    "حوّله إلى MP3 أو M4A ثم أعد المحاولة.")
             logger.warning(
                 f"فشل فك ترميز {media_path.name}: "
                 f"{result.stderr.strip()[:300]}")
             raise MediaValidationError(
                 f"تعذّر فك ترميز {kind} — الصيغة غير مدعومة أو الملف "
-                "تالف. حوّله إلى MP4 (H.264) ثم أعد المحاولة.")
+                f"تالف. {hint}")

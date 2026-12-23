@@ -215,12 +215,17 @@ def section_bullets(section: DocumentSection, max_chars: int = MAX_BULLET_CHARS,
     ``condense=False`` لصفحة قراءة (خريطة المراجعة) لا لشريحة: لا دمج
     للمتشابه ولا رؤوس أفعال، فكل خطوة تبقى بنصها.
     """
+    # ملاحظة/قرار في كتلة note لا يسقط من الشريحة إلى ملاحظات
+    # المتحدث وحده — هو غالبًا أهم ما في القسم.
+    notes = [_shorten("ملاحظة: " + (b.text or "").strip(), max_chars)
+             for b in section.blocks
+             if b.kind in ("note", "quote") and (b.text or "").strip()]
     explicit: List[str] = []
     for block in section.blocks:
         if block.kind == "bullets":
             explicit.extend(b for b in block.bullets if (b or "").strip())
     if explicit:
-        items = [_shorten(b, max_chars) for b in explicit]
+        items = notes + [_shorten(b, max_chars) for b in explicit]
         return (_dedupe(items) if condense else items)[:max_items]
 
     step_texts = [(b.text or "").strip() for b in section.blocks
@@ -265,7 +270,7 @@ def section_bullets(section: DocumentSection, max_chars: int = MAX_BULLET_CHARS,
                 phases.append([start + 1, start + len(chunk), text])
         return [text for _, _, text in phases]
 
-    sentences: List[str] = []
+    sentences: List[str] = list(notes)
     for block in section.blocks:
         if block.kind != "paragraph":
             continue

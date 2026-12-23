@@ -244,10 +244,9 @@ _split_long_segment = _split_segment
 
 
 def _speaker_prefix(segment: AudioSegment) -> str:
-    speaker = _clean_text(segment.speaker)
-    if not speaker or _GENERIC_SPEAKER.match(speaker):
-        return ""
-    return speaker
+    # «متحدث 1/2» نسبة حقيقية في اجتماع: حذفها يضيّع من قال ماذا.
+    # تظهر عند تغيّر الدور فقط (build_cues)، فلا تتكرر كل بطاقة.
+    return _clean_text(segment.speaker)
 
 
 def build_cues(transcript: TranscriptionResult
@@ -262,11 +261,16 @@ def build_cues(transcript: TranscriptionResult
             else float("inf"),
             segment.id,
         ))
+    # متحدث مرقّم وحيد لا يُقدَّم كشخص؛ اثنان فأكثر نسبة اجتماع حقيقية.
+    generic = {_clean_text(s.speaker) for s in segments
+               if _GENERIC_SPEAKER.match(_clean_text(s.speaker))}
     raw: List[Tuple[float, float, str]] = []
     previous_speaker = ""
     for segment in segments:
         pieces = _split_segment(segment)
         speaker = _speaker_prefix(segment)
+        if _GENERIC_SPEAKER.match(speaker) and len(generic) < 2:
+            speaker = ""
         if pieces and speaker and speaker != previous_speaker:
             first_start, first_end, first_text = pieces[0]
             pieces[0] = (first_start, first_end, f"{speaker}: {first_text}")

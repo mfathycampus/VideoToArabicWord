@@ -342,7 +342,7 @@ def _glossary(pack: StudyPack) -> str:
         out.append(
             '<div class="card" style="margin-top:14px">'
             '<strong>مصطلحات وردت في المادة</strong>'
-            '<p class="note-sm">قائمة بما ظهر على الشاشة أو تكرّر في الشرح '
+            '<p class="note-sm">قائمة بما ورد في المادة أو تكرّر في الشرح '
             '— للمراجعة والبحث، دون تعريفات.</p>'
             f'<div class="chips" id="chipsBox">{chips}</div>{more}</div>')
     return "".join(out)
@@ -415,7 +415,7 @@ def _notice(pack: StudyPack) -> str:
                f'({_esc(pack.failures[0])}). أعد المعالجة لإكمالها.')
     elif pack.generated_by in ("screen", "none"):
         why = ('لم يُضبط مزوّد ذكاء اصطناعي للحزمة التعليمية، فهذه مصطلحات '
-               'مستخرجة من الشاشة والكلام وحدها، بلا تعريفات ولا أسئلة.')
+               'مستخرجة من التسجيل وحده، بلا تعريفات ولا أسئلة.')
     elif pack.dropped:
         why = (f'رفض التحقّق {len(pack.dropped)} عنصرًا لم يثبت مصدره في التفريغ، '
                'فبقيت المصطلحات وحدها.')

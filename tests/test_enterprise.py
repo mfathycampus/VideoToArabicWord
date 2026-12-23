@@ -254,7 +254,9 @@ def test_audit_never_stores_the_transcript(tmp_path, monkeypatch):
         # تدقيق اليوم 2 — خروج البيانات: فئات وعدّ وبصمة محتوى، لا نصّ.
         "egress_categories", "egress_requests", "egress_content_sha256",
         # اليوم السابع — سلسلة بصمات تكشف حذف/تعديل سطر.
-        "prev_hash", "line_hash"}
+        "prev_hash", "line_hash",
+        # اليوم التاسع — نوع المصدر (صوت/فيديو) بلا محتوى.
+        "source_type"}
 
 
 def test_audit_failure_never_breaks_a_job(tmp_path, monkeypatch):
@@ -413,7 +415,9 @@ def test_a_broken_policy_file_never_stops_the_program(tmp_path, monkeypatch):
         # اليوم السابع — الملف التالف يقيد أيضًا التنزيلات والإحصاءات
         # ويُلزم سجل التدقيق، لا يفتحها بصمت.
         "allow_model_download", "allow_obs_download", "allow_usage_stats",
-        "require_audit_log"}
+        "require_audit_log",
+        # اليوم التاسع — الملف التالف يقيد تسجيل الاجتماعات أيضًا.
+        "allow_meeting_recording"}
     assert config.rewrite.provider == "ollama"
 
 
