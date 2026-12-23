@@ -95,15 +95,14 @@ jobs:
         shell: pwsh
         run: |
           $version = "${{ steps.rel.outputs.version }}"
-          $text = Get-Content version.py -Raw
-          $new = $text -replace 'APP_VERSION = "[^"]+"', "APP_VERSION = `"$version`""
-          if ($new -eq $text -and $text -notmatch [regex]::Escape("APP_VERSION = `"$version`"")) {
-            throw "لم أجد APP_VERSION في version.py لتحديثه."
+          $summary = git log -1 --pretty=%s
+          python scripts/bump_release.py $version $summary
+          if ($LASTEXITCODE -ne 0) {
+            throw "فشل scripts/bump_release.py في رفع النسخة."
           }
-          Set-Content version.py $new -NoNewline -Encoding utf8
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add version.py
+          git add version.py CHANGELOG.md
           if (git diff --cached --quiet) {
             Write-Host "version.py على $version أصلًا — لا التزام رفع."
           } else {
