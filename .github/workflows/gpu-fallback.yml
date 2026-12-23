@@ -1,0 +1,39 @@
+name: كرت NVIDIA — تجربة جهاز بلا كرت
+
+# مشغّل ويندوز بلا كرت NVIDIA: يفرّغ صوتًا حقيقيًّا قبل تنزيل المكتبات
+# وبعده ومع كرتٍ معطوب، ويطلب النصّ نفسه على المعالج في كل حالة
+# (tools/check_gpu_fallback.py). ينزّل 1.2GB، فلا يعمل إلا حين يتغيّر ما يخصّه.
+on:
+  pull_request:
+    paths:
+      - "utils/gpu_*.py"
+      - "audio/transcriber.py"
+      - "tools/check_gpu_fallback.py"
+      - "requirements.lock.txt"
+      - ".github/workflows/gpu-fallback.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  no-gpu:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: تثبيت الاعتماديات المشحونة نفسها
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r requirements.lock.txt
+      - name: ملف صوتي مرجعي
+        run: python tools/setup_diarization.py --reference
+      - name: التجربة
+        shell: pwsh
+        run: |
+          $wav = python -c "from audio import diarization as d; print(d.model_path(d.REFERENCE_WAV))"
+          python tools/check_gpu_fallback.py $wav

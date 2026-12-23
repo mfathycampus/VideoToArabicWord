@@ -209,6 +209,8 @@ class ApplicationConfig(BaseModel):
     first_run_done: bool = False
     #: «لا تذكّرني» على شريط ترقية النموذج بعد أول مستند.
     upgrade_offer_dismissed: bool = False
+    #: «لا تذكّرني» على شريط تسريع كرت NVIDIA (``utils/gpu_runtime``).
+    gpu_offer_dismissed: bool = False
 
 
 class TranscriptionConfig(BaseModel):

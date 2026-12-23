@@ -47,9 +47,10 @@ from ui.worker import (
     ProviderTestWorker,
     ScreenTermsWorker,
 )
+from utils import gpu_runtime
 from utils.cancellation import CancellationToken
 from utils.error_reporting import format_error_for_user
-from utils.gpu_manager import GPUManager
+from utils.gpu_manager import GPUManager, cuda_device_count
 from utils.media_probe import extract_video_facts, probe_raw
 from utils.timestamps import humanize_duration
 from version import APP_VERSION
@@ -130,6 +131,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # تحديث تلقائي عند الفتح (قرار محمد): فحص GitHub في الخلفية بعد
         # ظهور النافذة، بلا زر يدوي وبلا تعطيل الفتح عند فشل الشبكة.
         QTimer.singleShot(1500, self._auto_update_check)
+        QTimer.singleShot(0, self._refresh_gpu_offer)
         # وبرنامج يبقى مفتوحًا أيامًا لا يفوته إصدار جديد: إعادة فحص
         # كل 6 ساعات ما دام يعمل.
         self._update_timer = QTimer(self)
@@ -223,6 +225,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         settings_layout.setSpacing(12)
 
         layout.addWidget(self._build_upgrade_banner())
+        layout.addWidget(self._build_gpu_banner())
         self._build_source_section(layout)
 
         self._build_model_section(settings_layout)
@@ -441,6 +444,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
         model_row.addWidget(QLabel("النموذج:"))
         model_row.addWidget(self.model_combo, 1)
+        # باقٍ بعد «لا تذكّرني»: من رفض اليوم يجد الزرّ هنا غدًا.
+        self.gpu_button = QPushButton("تسريع كرت الشاشة…")
+        self.gpu_button.setToolTip("تنزيل مكتبات NVIDIA مرّة واحدة لتسريع التفريغ.")
+        self.gpu_button.clicked.connect(self._download_gpu_runtime)
+        self.gpu_button.setVisible(False)
+        model_row.addWidget(self.gpu_button)
 
         # فكّ التشفير: الفارق على محاضرة طويلة ساعات لا دقائق
         model_row.addWidget(QLabel("فكّ التشفير:"))
@@ -1124,6 +1133,58 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         banner.setVisible(False)
         self.upgrade_banner = banner
         return banner
+
+    # ---- تسريع كرت NVIDIA (1.30.0) ---------------------------------------
+    def _build_gpu_banner(self) -> QFrame:
+        """يظهر لصاحب كرت NVIDIA مناسب وحده، وحتى يُنزّل المكتبات أو يرفض."""
+        banner = QFrame()
+        banner.setObjectName("gpuBanner")
+        banner.setStyleSheet(
+            f"#gpuBanner {{ background: {theme.WARNING_BG};"
+            f" border: 1px solid {theme.WARNING_BORDER}; border-radius: 8px; }}")
+        row = QHBoxLayout(banner)
+        self.gpu_label = QLabel("")
+        self.gpu_label.setWordWrap(True)
+        row.addWidget(self.gpu_label, 1)
+        size = gpu_runtime.download_bytes() / gpu_runtime.GIB
+        download = QPushButton(f"فعّل التسريع ({size:.1f}GB)")
+        download.clicked.connect(self._download_gpu_runtime)
+        later = QPushButton("لاحقًا")
+        later.clicked.connect(lambda: banner.setVisible(False))
+        never = QPushButton("لا تذكّرني")
+        never.clicked.connect(self._dismiss_gpu_offer)
+        for button in (download, later, never):
+            row.addWidget(button)
+        banner.setVisible(False)
+        self.gpu_banner = banner
+        return banner
+
+    def _refresh_gpu_offer(self) -> None:
+        offer = (not self._policy_reason("allow_model_download")
+                 and gpu_runtime.should_offer(cuda_device_count()))
+        self.gpu_button.setVisible(offer)
+        info = gpu_runtime.gpu_info() if offer else None
+        if info is not None:
+            self.gpu_label.setText(
+                f"في جهازك كرت {info.name}. تنزيلٌ واحد لمكتبات NVIDIA يسرّع "
+                "التفريغ عليه، وبدونه يعمل البرنامج على المعالج كالمعتاد.")
+        self.gpu_banner.setVisible(
+            offer and not self.config.application.gpu_offer_dismissed)
+
+    def _dismiss_gpu_offer(self) -> None:
+        self.config.application.gpu_offer_dismissed = True
+        self._save_config()
+        self.gpu_banner.setVisible(False)
+
+    def _download_gpu_runtime(self) -> None:
+        from ui.model_download import GpuDownloadDialog
+        dialog = GpuDownloadDialog(self)
+        dialog.exec()
+        self._refresh_gpu_offer()
+        if dialog.succeeded:
+            self._refresh_estimate()
+            self.append_log("ثُبّتت مكتبات كرت الشاشة. يُفحص الكرت عند أول "
+                            "معالجة، وإن لم يصلح يكمل البرنامج على المعالج.")
 
     def _should_offer_upgrade(self) -> bool:
         if self.config.application.upgrade_offer_dismissed:
@@ -2073,7 +2134,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             self.estimate_label.setText("النطاق المحدّد خارج مدة الملف.")
             return
 
-        on_gpu = GPUManager.is_cuda_available()
+        on_gpu = (GPUManager.is_cuda_available()
+                  and gpu_runtime.trusted(self._model_reference()))
         device = "كرت الشاشة" if on_gpu else "المعالج"
 
         # الأرقام المقاسة تخصّ Whisper وحده. عرضها لمحرّك آخر يعطي
@@ -2088,7 +2150,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             return
 
         model = self.model_combo.currentData()
-        measured = self._measured_speed(engine, model)
+        measured = self._measured_speed(engine, model, on_gpu)
         if measured is not None:
             # سرعة هذا الجهاز نفسه في مهامّه السابقة — أصدق من أي معامل
             # قِيس على جهاز آخر (1.19.4).
@@ -2108,13 +2170,19 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             f"سيُعالَج {humanize_duration(duration)}{clip_note} — "
             f"المعالجة على {device} تستغرق ~{humanize_duration(seconds)}{basis}")
 
+    def _model_reference(self) -> str:
+        """مرجع النموذج كما يستعمله التفريغ: مجلده المحلي، وإلا اسمه."""
+        name = str(self.model_combo.currentData() or "")
+        return str(self.model_manager.local_path(name) or name)
+
     @staticmethod
-    def _measured_speed(engine: str, model: str):
+    def _measured_speed(engine: str, model: str, on_gpu: bool = False):
         """سرعة المعالجة المقيسة على هذا الجهاز، أو ``None`` (لا يرمي)."""
         try:
             from core import stats
             return stats.measured_processing_ratio(
-                stats.load_facts(), engine=str(engine or ""), model=str(model or ""))
+                stats.load_facts(), engine=str(engine or ""), model=str(model or ""),
+                on_gpu=on_gpu)
         except Exception:                             # noqa: BLE001
             return None
 

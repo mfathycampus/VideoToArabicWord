@@ -107,7 +107,24 @@ def run_selftest(root: Path) -> list[str]:
         return ["الحزمة لا تُقلع — الفحص الذاتي فشل:",
                 *(f"    {line}" for line in detail.splitlines()[-25:])]
     print(result.stdout.strip())
-    return run_diarize_check(exe)
+    return run_diarize_check(exe) + run_gpu_check(exe)
+
+
+def run_gpu_check(exe: Path) -> list[str]:
+    """فحص الكرت على جهاز بلا كرت: رفضٌ نظيف (1) لا انهيار، من الحزمة نفسها."""
+    try:
+        result = subprocess.run(
+            [str(exe), "--gpu-check", "no-such-model", "float16"],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=SELFTEST_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return [f"فحص كرت الشاشة تعذّر: {exc}"]
+    detail = (result.stdout or result.stderr or "").strip()
+    if result.returncode != 1 or "ModuleNotFoundError" in detail:
+        return [f"فحص كرت الشاشة انتهى بالرمز {result.returncode} بدل 1:",
+                *(f"    {line}" for line in detail.splitlines()[-10:])]
+    print("فحص كرت الشاشة بلا كرت: رفضٌ نظيف.")
+    return []
 
 
 def run_diarize_check(exe: Path) -> list[str]:

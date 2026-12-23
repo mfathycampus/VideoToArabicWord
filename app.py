@@ -140,6 +140,18 @@ def _download_model(argv: list[str]) -> int:
     return 0
 
 
+def _download_gpu() -> int:
+    """ينزّل مكتبات NVIDIA ويخرج — عملية منفصلة ليُلغى التنزيل ويُستأنف."""
+    from utils.gpu_runtime import GpuRuntimeError, install
+
+    try:
+        install()
+    except GpuRuntimeError as exc:
+        print(str(exc))
+        return 1
+    return 0
+
+
 def main() -> int:
     enable_utf8_console()
 
@@ -151,6 +163,13 @@ def main() -> int:
         return _run_selftest()
     if "--download-model" in argv:
         return _download_model(argv)
+    if "--download-gpu" in argv:
+        return _download_gpu()
+    if "--gpu-check" in argv:
+        # فحص كرت الشاشة في عملية منفصلة — انظر ``utils/gpu_runtime``.
+        from utils.gpu_runtime import check
+        index = argv.index("--gpu-check")
+        return check(*argv[index + 1:index + 3]) if len(argv) > index + 2 else 2
     if "--diarize-check" in argv:
         from audio.diarization import engine_check
         return engine_check()
