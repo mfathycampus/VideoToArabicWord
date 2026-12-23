@@ -24,6 +24,7 @@ from typing import Tuple
 
 import ctranslate2
 
+from utils import gpu_runtime
 from utils.logger import logger
 
 
@@ -39,7 +40,12 @@ def cuda_device_count() -> int:
 class GPUManager:
     @staticmethod
     def is_cuda_available() -> bool:
-        return cuda_device_count() > 0
+        """كرتٌ يراه التعريف **ومكتباته متاحة**.
+
+        الأول وحده لا يكفي: ``ctranslate2`` يعدّ الكروت من برنامج التعريف،
+        ثم يفشل أول حساب بلا cuBLAS وcuDNN — انظر ``utils/gpu_runtime``.
+        """
+        return cuda_device_count() > 0 and gpu_runtime.ready()
 
     @staticmethod
     def resolve_device_config(

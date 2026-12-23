@@ -35,6 +35,7 @@ from config.schemas import (
 from config.settings import TranscriptionConfig
 from core.exceptions import ResourceAllocationError
 from utils.cancellation import CancellationToken
+from utils import gpu_runtime
 from utils.gpu_manager import GPUManager
 from utils.logger import logger
 from utils.timestamps import estimate_remaining, humanize_duration
@@ -443,6 +444,8 @@ class TranscriptionEngine:
                 "‏PyTorch محمَّل في هذه العملية مع CTranslate2 — بيئتا "
                 "OpenMP تتنازعان الأنوية وقد يتضاعف زمن التفريغ. "
                 "لا تُفعّل المحرّكات الاختيارية إلا عند استعمالها فعلًا.")
+        if device == "cuda":
+            gpu_runtime.activate()
         model = WhisperModel(
             self._model_reference(),
             device=device,
@@ -475,8 +478,24 @@ class TranscriptionEngine:
         device, compute_type = GPUManager.resolve_device_config(
             self.config.device, self.config.compute_type)
         fallback_used = False
+        if device == "cuda":
+            # الفحص يسبق العمل: كرتٌ معطوب يُكتشف في ثوانٍ وفي عملية منفصلة،
+            # لا بعد دقائق ولا بإسقاط البرنامج.
+            if progress_callback:
+                progress_callback(0.0, "تجهيز كرت الشاشة للتسريع…")
+            reference = self._model_reference()
+            if (gpu_runtime.repeatedly_interrupted(reference)
+                    or not gpu_runtime.verify(reference, compute_type)):
+                logger.info("كرت الشاشة غير صالح للتفريغ الآن — العمل على المعالج.")
+                device, compute_type = GPUManager.resolve_device_config("cpu")
+                fallback_used = True
 
         try:
+            if device == "cuda":
+                with gpu_runtime.running_on_gpu(self._model_reference()):
+                    return self._run(audio_path, device, compute_type,
+                                     cancel_token, progress_callback,
+                                     fallback_used, checkpoint, resume)
             return self._run(audio_path, device, compute_type,
                              cancel_token, progress_callback, fallback_used,
                              checkpoint, resume)
@@ -485,7 +504,9 @@ class TranscriptionEngine:
             from core.exceptions import PipelineCancelledError
             if isinstance(exc, PipelineCancelledError):
                 raise
-            if device != "cuda" or not _is_gpu_error(exc):
+            # على الكرت يُعاد **أي** عطل على المعالج: رسائل برامج التعريف لا
+            # تُحصر، وعطلٌ سببه الملف نفسه يعود من المعالج برسالته الصحيحة.
+            if device != "cuda":
                 if isinstance(exc, MemoryError) or "Unable to allocate" in str(exc):
                     raise ResourceAllocationError(
                         "ذاكرة الجهاز لم تكفِ للتفريغ — أغلق البرامج المفتوحة "
@@ -494,6 +515,9 @@ class TranscriptionEngine:
                 raise ResourceAllocationError(f"فشل التفريغ الصوتي: {exc}") from exc
 
             logger.warning(f"فشل على CUDA أثناء التحميل أو التنفيذ ({exc}); السقوط إلى CPU.")
+            if _is_gpu_error(exc) and "out of memory" not in str(exc).lower():
+                gpu_runtime.record_failure(self._model_reference(), str(exc))
+            self._cached = None            # يحرّر ذاكرة الكرت قبل الإعادة
             GPUManager.release_memory()
             device, compute_type = GPUManager.resolve_device_config("cpu")
             fallback_used = True

@@ -75,6 +75,8 @@ class JobFact:
     engine: str = ""
     model: str = ""
     profile: str = ""
+    #: ‏``cuda`` أو ``cpu``. فارغ = قبل 1.30.0، وكلّها كانت على المعالج.
+    device: str = ""
 
     @property
     def when(self) -> Optional[datetime]:
@@ -107,6 +109,14 @@ def fact_from_job_dir(job_dir: Path, status: Optional[str] = None) -> Optional[J
         quality_score=row.quality_score, sections=row.sections,
         figures=row.figures, questions=row.questions, glossary=row.glossary,
         outputs=list(row.outputs))
+
+
+def _transcription_device(job_dir: Path) -> str:
+    try:
+        data = json.loads((job_dir / "transcription.json").read_text(encoding="utf-8"))
+        return str(data["engine"].get("device") or "")
+    except Exception:                                 # noqa: BLE001
+        return ""
 
 
 def _inferred_elapsed(job_dir: Path) -> float:
@@ -145,6 +155,7 @@ def record_job(config, job_dir: Path, status: str, elapsed_seconds: float,
         whisper = getattr(config, "whisper", None)
         fact.engine = str(getattr(whisper, "engine", ""))
         fact.model = str(getattr(whisper, "model_size", ""))
+        fact.device = _transcription_device(Path(job_dir))
         fact.profile = str(getattr(getattr(config, "application", None),
                                    "content_profile", ""))
         target = Path(directory or default_stats_dir())
@@ -211,7 +222,8 @@ class MeasuredSpeed:
 
 
 def measured_processing_ratio(facts: Iterable[JobFact], *, engine: str,
-                              model: str) -> Optional[MeasuredSpeed]:
+                              model: str, on_gpu: bool = False
+                              ) -> Optional[MeasuredSpeed]:
     """وسيط ``زمن المعالجة ÷ مدّة الفيديو`` لآخر المهامّ المكتملة بنفس المحرّك والنموذج.
 
     1.19.4: التقدير المسبق كان معاملًا ثابتًا قِيس على جهاز آخر (turbo:
@@ -222,7 +234,8 @@ def measured_processing_ratio(facts: Iterable[JobFact], *, engine: str,
     """
     ratios = [f.elapsed_seconds / f.duration_seconds for f in facts
               if f.status == "completed" and f.engine == engine
-              and f.model == model and f.elapsed_seconds > 0
+              and f.model == model and (f.device == "cuda") == on_gpu
+              and f.elapsed_seconds > 0
               and f.duration_seconds >= MIN_MEASURED_DURATION_SECONDS]
     ratios = sorted(ratios[-RECENT_SPEED_JOBS:])
     if not ratios:
