@@ -29,21 +29,36 @@ LOW_CREDIT_MINUTES = 5  # المجانية سقفها 30 فلا تحذير دا�
 
 
 def format_usage_rows(info: dict) -> str:
-    """نصّ سجل الاستهلاك للعرض: الرصيد ثم آخر العمليات (الأحدث أولًا)."""
+    """نصّ سجل الاستهلاك للعرض: الرصيد ثم آخر العمليات (الأحدث أولًا).
+
+    قيمة شاذة (سالبة/NaN/ناقصة) تُعرض «غير معروف» ولا تنهار ولا
+    تصير صفرًا؛ عملية بدقائق شاذة تُستبعد من المجموع وتُوسم.
+    """
     from datetime import datetime
 
-    lines = [f"الرصيد المتبقي: {float(info.get('credit_minutes') or 0):g} دقيقة"]
-    if info.get("reset_date"):
+    from licensing.client import format_credit_minutes, valid_credit_minutes
+
+    info = info if isinstance(info, dict) else {}
+    lines = [f"الرصيد المتبقي: "
+             f"{format_credit_minutes(info.get('credit_minutes'))} دقيقة"]
+    reset = info.get("reset_date")
+    if isinstance(reset, (int, float)) and not isinstance(reset, bool) \
+            and reset > 0:
         lines.append("يتجدد رصيد الخطة المجانية في: " + datetime.fromtimestamp(
-            int(info["reset_date"])).strftime("%Y-%m-%d"))
-    calls = list(info.get("calls") or [])
-    total = sum(float(c.get("minutes") or 0) for c in calls)
+            int(reset)).strftime("%Y-%m-%d"))
+    calls = [c for c in (info.get("calls") or []) if isinstance(c, dict)]
+    valid = [valid_credit_minutes(c.get("minutes")) for c in calls]
+    total = sum(v for v in valid if v is not None)
     lines.append(f"عدد العمليات المسجّلة: {len(calls)} · "
                  f"مجموعها: {total:.2f} دقيقة\n")
-    for call in reversed(calls[-60:]):
-        stamp = datetime.fromtimestamp(int(call.get("at") or 0)).strftime(
+    for call, minutes in reversed(list(zip(calls, valid))[-60:]):
+        at = call.get("at")
+        stamp = datetime.fromtimestamp(
+            int(at) if isinstance(at, (int, float))
+            and not isinstance(at, bool) and at > 0 else 0).strftime(
             "%Y-%m-%d %H:%M")
-        lines.append(f"{stamp}   {float(call.get('minutes') or 0):.2f} دقيقة")
+        shown = f"{minutes:.2f}" if minutes is not None else "غير معروف"
+        lines.append(f"{stamp}   {shown} دقيقة")
     return "\n".join(lines)
 
 
@@ -284,9 +299,11 @@ class RewritePanelMixin:
             return
         self._job_report_pending = False
         self._job_credit_start = None
+        from licensing.client import format_credit_minutes
+
         used = max(0.0, start - minutes)
         self.append_log(f"استهلكت هذه المهمة نحو {used:.1f} دقيقة من رصيدك "
-                        f"(المتبقي {minutes:g}).")
+                        f"(المتبقي {format_credit_minutes(minutes)}).")
 
     def show_usage_dialog(self) -> None:
         thread = QThread(self)
@@ -618,7 +635,7 @@ class RewritePanelMixin:
         if added:                                      # كود مُدار فُعِّل للتوّ
             self._auto_pick_managed()
 
-    def _select_managed(self, _minutes: float) -> None:
+    def _select_managed(self, _minutes: float, _code: str = "") -> None:
         index = self.provider_combo.findData("maeen_managed")
         if index >= 0 and self.provider_combo.currentIndex() != index:
             self.provider_combo.setCurrentIndex(index)   # يحفظ ويحدّث الواجهة
@@ -642,6 +659,7 @@ class RewritePanelMixin:
             self._credit_text = ""
             self._credit_for = None
             self._credit_minutes = None
+            self._credit_stale = False
             self._refresh_header_credit()
             return
         if getattr(self, "_credit_timer", None) is None:
@@ -655,9 +673,16 @@ class RewritePanelMixin:
             self._credit_seen = 0.0
         from licensing import app_gate
 
-        code = app_gate.current_code()
+        code = (app_gate.current_code() or "").strip().upper() or None
         if getattr(self, "_credit_for", None) != code:
+            # كود جديد: رقم الكود السابق يُمحى فورًا لا يبقى معروضًا
+            # حتى تصل قراءة الجديد، وقراءة متأخرة للسابق تُرفض بهويتها.
             self._credit_for = code
+            self._credit_minutes = None
+            self._credit_text = ""
+            self._credit_stale = False
+            self._credit_seen = 0.0
+            self._refresh_header_credit()
             self._fetch_credit()
 
     def _credit_tick(self) -> None:
@@ -666,7 +691,8 @@ class RewritePanelMixin:
 
         if not self._managed_allowed():
             return
-        state = managed_credit_state()
+        # هوية الكود شرط: حالة التقطها نداء كودٍ سابق لا تُطبَّق هنا.
+        state = managed_credit_state(getattr(self, "_credit_for", None) or "")
         if state and state.get("at") != self._credit_seen:
             self._credit_seen = state["at"]
             self._set_credit(state["minutes"])
@@ -688,10 +714,12 @@ class RewritePanelMixin:
         self._credit_seq = getattr(self, "_credit_seq", 0) + 1
         seq = self._credit_seq
         worker.succeeded.connect(
-            lambda minutes, seq=seq: self._set_credit_latest(minutes, seq),
+            lambda minutes, code, seq=seq:
+                self._set_credit_latest(minutes, code, seq),
             Qt.ConnectionType.QueuedConnection)
         worker.failed.connect(
-            lambda error, seq=seq: self._credit_failed_latest(error, seq),
+            lambda error, code, seq=seq:
+                self._credit_failed_latest(error, code, seq),
             Qt.ConnectionType.QueuedConnection)
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
@@ -709,30 +737,57 @@ class RewritePanelMixin:
         if refresh:
             refresh()
 
-    def _set_credit_latest(self, minutes: float, seq: int) -> None:
-        """قراءة رصيد قديمة لا تطغى على قراءة أحدث بدأت بعدها."""
-        if seq == getattr(self, "_credit_seq", None):
+    def _credit_is_current(self, code: str, seq: int) -> bool:
+        """أحدث قراءة **وللكود الحالي بعينه**: متأخرة أو لكود سابق تُرفض."""
+        return (seq == getattr(self, "_credit_seq", None)
+                and (code or "").strip().upper()
+                == (getattr(self, "_credit_for", None) or ""))
+
+    def _set_credit_latest(self, minutes: float, code: str, seq: int) -> None:
+        if self._credit_is_current(code, seq):
             self._set_credit(minutes)
 
-    def _credit_failed_latest(self, error: str, seq: int) -> None:
-        if seq == getattr(self, "_credit_seq", None):
+    def _credit_failed_latest(self, error: str, code: str, seq: int) -> None:
+        if self._credit_is_current(code, seq):
             self._credit_failed(error)
 
     def _set_credit(self, minutes: float) -> None:
+        from licensing.client import format_credit_minutes, valid_credit_minutes
+
+        valid = valid_credit_minutes(minutes)
+        if valid is None:
+            # قيمة شاذة لا تمحو آخر معروف ولا تُعرض؛ تُعامل كفشل قراءة.
+            self._credit_failed("ردّ غير مفهوم عن الرصيد.")
+            return
+        minutes = valid
         self._credit_minutes = minutes
+        self._credit_stale = False
         self._emit_job_usage(minutes)
         self._refresh_header_credit()
         if minutes <= 0:
             text = ("الدقائق المتبقية: نفدت ✗ — اشحن الرصيد (يظهر زرّ «شحن الرصيد» "
                     "عند بدء معالجة بلا رصيد).")
         elif minutes < LOW_CREDIT_MINUTES:
-            text = f"الدقائق المتبقية: {minutes:g} دقيقة ⚠ توشك على النفاد."
+            text = (f"الدقائق المتبقية: {format_credit_minutes(minutes)} "
+                    "دقيقة ⚠ توشك على النفاد.")
         else:
-            text = f"الدقائق المتبقية: {minutes:g} دقيقة"
+            text = f"الدقائق المتبقية: {format_credit_minutes(minutes)} دقيقة"
         self._apply_credit_text(text)
 
     def _credit_failed(self, error: str) -> None:
-        self._apply_credit_text(f"تعذّرت قراءة الرصيد: {error[:90]}")
+        """فشل القراءة لا يمحو آخر رقم معروف: يبقى موسومًا كآخر معروف
+        مع سبب الفشل، بدل أن يختفي أو يصير صفرًا (بنود 41، 44، 78)."""
+        from licensing.client import format_credit_minutes
+
+        self._credit_stale = True
+        self._refresh_header_credit()
+        known = getattr(self, "_credit_minutes", None)
+        if known is not None:
+            text = (f"الدقائق المتبقية: {format_credit_minutes(known)} دقيقة "
+                    f"(آخر معروف — تعذّرت قراءة حديثة: {error[:70]})")
+        else:
+            text = f"تعذّرت قراءة الرصيد: {error[:90]}"
+        self._apply_credit_text(text)
 
     def _apply_credit_text(self, text: str) -> None:
         if getattr(self, "_credit_text", "") == text:

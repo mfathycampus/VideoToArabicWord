@@ -109,25 +109,34 @@ class ProviderTestWorker(QObject):
 
 
 class BalanceWorker(QObject):
-    """يقرأ الرصيد المتبقي (باقة «مُدار») خارج خيط الواجهة. لا يستهلك شيئًا."""
+    """يقرأ الرصيد المتبقي (باقة «مُدار») خارج خيط الواجهة. لا يستهلك شيئًا.
 
-    succeeded = pyqtSignal(float)
-    failed = pyqtSignal(str)
+    النتيجة تحمل هوية الكود الذي قُرئ رصيده: قراءة بدأت قبل تبديل
+    الكود ووصلت بعده لا تُعرض على الكود الجديد (بند 45).
+    """
+
+    succeeded = pyqtSignal(float, str)   # (الدقائق, الكود صاحبها)
+    failed = pyqtSignal(str, str)        # (الخطأ, الكود)
     finished = pyqtSignal()
 
     @pyqtSlot()
     def run(self) -> None:
+        code = ""
         try:
             from licensing import app_gate, client
 
-            code = app_gate.current_code()
+            code = app_gate.current_code() or ""
             if not code:
                 raise client.ActivationError(
                     "لا كود مُدار مفعّل — فعّل الكود من نافذة التفعيل.")
             info = client.managed_balance(code, app_gate.device_id())
-            self.succeeded.emit(float(info.get("credit_minutes") or 0))
+            minutes = client.valid_credit_minutes(info.get("credit_minutes"))
+            if minutes is None:
+                raise client.ActivationError(
+                    "ردّ الخادم عن الرصيد غير مفهوم — أعد المحاولة.")
+            self.succeeded.emit(minutes, code.strip().upper())
         except Exception as exc:                       # noqa: BLE001
-            self.failed.emit(str(exc))
+            self.failed.emit(str(exc), code.strip().upper())
         finally:
             self.finished.emit()
 
@@ -229,7 +238,7 @@ class ManagedCheckWorker(QObject):
                 return
             info = res[0]
             self._emit(lines, f"✓ الخادم يردّ والجهاز مرتبط — الرصيد "
-                              f"{float(info.get('credit_minutes') or 0):g} دقيقة "
+                              f"{client.format_credit_minutes(info.get('credit_minutes'))} دقيقة "
                               f"({res[1]:.1f} ث)")
 
             res, ok = timed(

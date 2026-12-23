@@ -464,12 +464,19 @@ def write_guide(guide: Guide, config, *, formats: Optional[List[str]] = None,
         for ext in (".docx", ".pdf", ".html"):
             (guide.folder / f"{stem}{ext}").unlink(missing_ok=True)
         (guide.folder / "plan.json").unlink(missing_ok=True)
-        for sub in ("infographics", "keyframes"):
-            folder = guide.folder / sub
-            if folder.is_dir():
-                for old in folder.iterdir():
-                    if old.is_file() and old.suffix.lower() in (".html", ".png"):
-                        old.unlink(missing_ok=True)
+        # لا حذف أعمى: ملفات المستخدم في المجلدين ليست مخرجاتنا.
+        # مخرجات الإنفوجرافيك المسجلة في سجلّها تُزال وحدها.
+        import json as _json
+        _folder = guide.folder / "infographics"
+        _manifest = _folder / ".maeen-infographics.json"
+        if _manifest.is_file() and not _folder.is_symlink():
+            try:
+                for _name in _json.loads(_manifest.read_text(encoding="utf-8")).get("files", []):
+                    if isinstance(_name, str) and "/" not in _name and "\\" not in _name:
+                        (_folder / _name).unlink(missing_ok=True)
+                _manifest.unlink(missing_ok=True)
+            except Exception:
+                say("تعذّر تنظيف مخرجات الإنفوجرافيك القديمة — تُركت كما هي.")
         say("لا خطوات في الدليل بعد — حُذفت المخرجات القديمة حتى لا تُقدَّم كحالية.")
         return outputs
 
@@ -522,7 +529,9 @@ def write_guide(guide: Guide, config, *, formats: Optional[List[str]] = None,
             return outputs
         from screenguide.infographic import write_infographics
 
-        outputs.infographics = write_infographics(guide, log=say)
+        outputs.infographics = write_infographics(
+            guide, log=say,
+            anonymize=bool(getattr(document_config, "anonymize_names", True)))
     return outputs
 
 

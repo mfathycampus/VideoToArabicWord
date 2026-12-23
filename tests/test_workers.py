@@ -122,7 +122,8 @@ def test_balance_reads_minutes(gate):
     worker = w.BalanceWorker()
     got = _record(worker, "succeeded", "failed", "finished")
     worker.run()
-    assert got == [("succeeded", (42.5,)), ("finished", ())]
+    # النتيجة تحمل هوية الكود صاحب الرصيد (بند 45 من اليوم العاشر)
+    assert got == [("succeeded", (42.5, "MAEEN-ABCD-1234")), ("finished", ())]
     assert gate.calls == [("balance", "MAEEN-ABCD-1234", "dev-0123456789")]
 
 

@@ -211,6 +211,8 @@ def requires_mark(path: Optional[Path]) -> bool:
     بوابة التسليم (fail-closed): باقة موسومة + امتداد قابل للوسم يعني
     أن فشل الوسم يمنع التسليم، لا أن يمرّ الملف نظيفًا بصمت.
     """
+    if path is not None and Path(path).name.lower().endswith(".chapters.txt"):
+        return False            # قائمة فصول تُلصق كما هي في يوتيوب
     return bool(path is not None and is_trial()
                 and Path(path).suffix.lower() in MARKABLE_SUFFIXES)
 
@@ -228,6 +230,8 @@ def mark_file(path: Optional[Path]) -> bool:
     if path is None or not is_trial():
         return False
     path = Path(path)
+    if path.name.lower().endswith(".chapters.txt"):
+        return False            # سطر علامة قبل 0:00 يكسر قبول يوتيوب
     suffix = path.suffix.lower()
     try:
         if suffix in (".html", ".htm"):
