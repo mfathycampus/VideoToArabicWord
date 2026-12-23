@@ -348,6 +348,13 @@ class SceneDetector:
                 cuts.append((sample.timestamp, sample.score, is_major))
                 last_cut_time = sample.timestamp
 
+        # تغطية الخطوات داخل المشهد الطويل: تغيّرات الواجهة الصغيرة
+        # (فتح قائمة، فلتر، تبويب) تقع تحت عتبة القطع، فمشهد شرح نظام
+        # من 17 دقيقة كان يعطي لقطة واحدة وتضيع خطواته. نقسّم عند
+        # أقوى تغيّر محلي في كل نافذة تغطية لا عند زمن عشوائي؛ وإن
+        # كانت الشاشة ثابتة فعلًا حذف التكرارُ اللقطةَ الزائدة لاحقًا.
+        cuts = self._coverage_cuts(samples, cuts, start_seconds, duration)
+
         # سقف أمان: أبقِ أقوى القطعات فقط عند التجاوز
         if len(cuts) > self.config.max_scenes:
             strongest = sorted(cuts, key=lambda c: c[1], reverse=True)[: self.config.max_scenes]
@@ -371,3 +378,21 @@ class SceneDetector:
                 is_major=is_major,
             ))
         return scenes
+
+    def _coverage_cuts(self, samples, cuts, start_seconds, duration):
+        window = float(getattr(self.config, "max_scene_seconds", 0) or 0)
+        if window <= 0 or duration - start_seconds <= window:
+            return cuts
+        boundaries = [start_seconds] + [c[0] for c in cuts] + [duration]
+        extra = []
+        for seg_start, seg_end in zip(boundaries, boundaries[1:]):
+            cursor = seg_start
+            while seg_end - cursor > window:
+                lo, hi = cursor + window * 0.66, cursor + window
+                pool = [s for s in samples if lo <= s.timestamp <= hi]
+                if not pool:
+                    break
+                best = max(pool, key=lambda s: s.score)
+                extra.append((best.timestamp, best.score, False))
+                cursor = best.timestamp
+        return sorted(cuts + extra, key=lambda c: c[0])

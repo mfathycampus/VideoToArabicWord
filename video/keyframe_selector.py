@@ -434,10 +434,17 @@ class KeyframeSelector:
                     continue
                 unique.append(candidate)
 
-            if len(unique) > self.config.max_keyframes:
+            # سقف الصور يتّسع مع المدة بمعيار تغطية: لقطة محتملة كل
+            # 3 دقائق على الأقل. سقف ثابت (12 لملف الاجتماع) كان
+            # يخنق شرح نظام من 85 دقيقة مهما كثرت خطواته.
+            duration = max((sc.end for sc in scenes), default=0.0)
+            coverage_limit = int(duration // 180) + 1
+            effective_max = max(self.config.max_keyframes,
+                                min(coverage_limit, 60))
+            if len(unique) > effective_max:
                 # سقف موزّع زمنيًا: الأقوى داخل كل نافذة، فلا يملأ
                 # النصف الغني السقف ويبقى الثاني بلا لقطات.
-                limit = self.config.max_keyframes
+                limit = effective_max
                 buckets: list[list[dict]] = [[] for _ in range(limit)]
                 for position, candidate in enumerate(unique):
                     buckets[min(limit - 1,
