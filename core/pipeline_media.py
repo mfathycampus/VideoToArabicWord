@@ -49,6 +49,7 @@ def safe_output_stem(stem: str, max_bytes: int = 180) -> str:
 class MediaStagesMixin:
     # يملكها الصنف المضيف؛ تُعلَن هنا لفحص الأنواع (تعليقات أنواع بلا قيم، لا أثر لها وقت التشغيل).
     _stage_fp: Any
+    _artifact_reusable: Any
     config: Any
     ffmpeg: Any
     keyframe_selector: Any
@@ -254,7 +255,9 @@ class MediaStagesMixin:
                       ) -> List[Scene]:
         scenes_fp = self._stage_fp(Stage.SCENE_DETECTION, video_path, clip)
         if (job.is_stage_complete(Stage.SCENE_DETECTION)
-                and job.has_artifact("scenes", scenes_fp)):
+                and self._artifact_reusable(
+                    job, "scenes", Stage.SCENE_DETECTION, video_path, clip,
+                    scenes_fp, emit=emit)):
             raw = job.load_artifact("scenes")
             return [Scene(**s) for s in raw["scenes"]]
 
@@ -286,7 +289,9 @@ class MediaStagesMixin:
         scenes_artifact_fp = scenes_ref.processing_fingerprint if scenes_ref else None
         keyframes_fp = self._stage_fp(Stage.KEYFRAMES, video_path, clip, scenes_artifact_fp)
         if (job.is_stage_complete(Stage.KEYFRAMES)
-                and job.has_artifact("keyframes", keyframes_fp)):
+                and self._artifact_reusable(
+                    job, "keyframes", Stage.KEYFRAMES, video_path, clip,
+                    keyframes_fp, scenes_artifact_fp, emit=emit)):
             raw = job.load_artifact("keyframes")
             keyframes = [KeyframeMetadata(**k) for k in raw["keyframes"]]
             # البايتات لا الأعلام: لقطة بُدّلت بالأصل بعد الفحص بنفس

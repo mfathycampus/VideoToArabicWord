@@ -381,6 +381,19 @@ class JobManager:
             inside = False
         return path if inside else None
 
+    def migrate_artifact_fingerprint(self, key: str,
+                                     fingerprint: str) -> None:
+        """يرحّل بصمة ناتج مقبول بصيغة قديمة إلى الصيغة الحالية.
+
+        القبول القديم مرة واحدة: بعد الترحيل لا يعود السجل يحمل
+        البصمة القديمة، فأي تغيير دلالي لاحق يُبطل كالمعتاد.
+        """
+        ref = self.state.artifacts.get(key)
+        if ref is None:
+            return
+        ref.processing_fingerprint = fingerprint
+        self.persist()
+
     def has_artifact(self, key: str, expected_processing_fingerprint: Optional[str] = None) -> bool:
         ref = self.state.artifacts.get(key)
         if not ref:
