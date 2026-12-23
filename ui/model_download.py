@@ -22,16 +22,21 @@ from PyQt6.QtWidgets import (
 )
 
 from audio.model_manager import ModelManager
+from utils import gpu_runtime
 from utils.bundle import is_frozen
 
 APP_SCRIPT = Path(__file__).resolve().parents[1] / "app.py"
 
 
-def download_command(name: str) -> List[str]:
-    """البرنامج نفسه بوضع التنزيل: الحزمة المجمّدة أو ``app.py`` من المصدر."""
+def app_command(*args: str) -> List[str]:
+    """البرنامج نفسه بوضعٍ آخر: الحزمة المجمّدة أو ``app.py`` من المصدر."""
     if is_frozen():
-        return [sys.executable, "--download-model", name]
-    return [sys.executable, str(APP_SCRIPT), "--download-model", name]
+        return [sys.executable, *args]
+    return [sys.executable, str(APP_SCRIPT), *args]
+
+
+def download_command(name: str) -> List[str]:
+    return app_command("--download-model", name)
 
 
 def progress_percent(have: int, expected_gb: float) -> int:
@@ -44,6 +49,24 @@ class ModelDownloadPanel(QWidget):
     """شريط تقدّم + حالة + زرّ إلغاء. يُطلق ``done(ok, message)`` مرّة واحدة."""
 
     done = pyqtSignal(bool, str)
+
+    SUBJECT = "نموذج التفريغ"
+    FIRST_STATUS = ("يبدأ التنزيل… هذه المرّة الوحيدة التي يتصل فيها "
+                    "البرنامج بالإنترنت.")
+    DONE_MESSAGE = "اكتمل التنزيل. التفريغ يعمل الآن على جهازك."
+
+    # ما يختلف بين تنزيل النموذج وتنزيل غيره
+    def _command(self, name: str) -> List[str]:
+        return download_command(name)
+
+    def _expected_gb(self, name: str) -> float:
+        return self.manager.spec(name).approx_size_gb
+
+    def _have_bytes(self, name: str) -> int:
+        return self.manager.model_bytes(name)
+
+    def _is_complete(self, name: str) -> bool:
+        return self.manager.is_available(name)
 
     def __init__(self, manager: ModelManager, parent: Optional[QWidget] = None,
                  poll_ms: int = 1000) -> None:
@@ -80,20 +103,17 @@ class ModelDownloadPanel(QWidget):
 
     # ------------------------------------------------------------------
     def start(self, name: str) -> None:
-        spec = self.manager.spec(name)
         self.model_name = name
         self._cancelled = False
         self._output = ""
         # عنوانٌ عربيّ خالص: اسم النموذج اللاتيني وسط الجملة يقلب ترتيبها.
         self.title.setText(
-            f"تنزيل نموذج التفريغ — نحو {spec.approx_size_gb:.1f} جيجابايت")
-        self.title.setToolTip(spec.label_ar)
-        self.status.setText("يبدأ التنزيل… هذه المرّة الوحيدة التي يتصل فيها "
-                            "البرنامج بالإنترنت.")
+            f"تنزيل {self.SUBJECT} — نحو {self._expected_gb(name):.1f} جيجابايت")
+        self.status.setText(self.FIRST_STATUS)
         self.cancel_button.setEnabled(True)
         self._poll()
 
-        command = download_command(name)
+        command = self._command(name)
         process = QProcess(self)
         process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         # رسالة الفشل تُعرض للمعلّم: بلا هذا تخرج على ويندوز بترميز النظام
@@ -125,12 +145,12 @@ class ModelDownloadPanel(QWidget):
     def _poll(self) -> None:
         if not self.model_name:
             return
-        have = self.manager.model_bytes(self.model_name)
-        spec = self.manager.spec(self.model_name)
-        self.bar.setValue(progress_percent(have, spec.approx_size_gb))
+        have = self._have_bytes(self.model_name)
+        expected = self._expected_gb(self.model_name)
+        self.bar.setValue(progress_percent(have, expected))
         if self.is_running():
             self.status.setText(
-                f"نزل {have / (1024 ** 3):.2f} من نحو {spec.approx_size_gb:.1f} "
+                f"نزل {have / (1024 ** 3):.2f} من نحو {expected:.1f} "
                 "جيجابايت. يمكنك الإلغاء والإكمال لاحقًا من حيث توقّف.")
 
     def _read_output(self) -> None:
@@ -147,9 +167,9 @@ class ModelDownloadPanel(QWidget):
         if self._cancelled:
             self._finish(False, "أُلغي التنزيل. ما نزل محفوظ، ويُستأنف منه "
                                 "في المرّة القادمة.")
-        elif code == 0 and self.manager.is_available(self.model_name):
+        elif code == 0 and self._is_complete(self.model_name):
             self.bar.setValue(100)
-            self._finish(True, "اكتمل التنزيل. التفريغ يعمل الآن على جهازك.")
+            self._finish(True, self.DONE_MESSAGE)
         else:
             detail = self._output.strip().splitlines()[-1:] or ["سبب غير معروف"]
             self._finish(False, f"لم يكتمل التنزيل: {detail[0]}\n"
@@ -165,17 +185,45 @@ class ModelDownloadPanel(QWidget):
         self.done.emit(ok, message)
 
 
+class GpuDownloadPanel(ModelDownloadPanel):
+    """اللوحة نفسها لمكتبات NVIDIA (``utils/gpu_runtime``)."""
+
+    SUBJECT = "مكتبات كرت الشاشة من NVIDIA"
+    FIRST_STATUS = "يبدأ التنزيل من PyPI…"
+    DONE_MESSAGE = "اكتمل التنزيل."
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(ModelManager(), parent)
+
+    def _command(self, name: str) -> List[str]:
+        return app_command("--download-gpu")
+
+    def _expected_gb(self, name: str) -> float:
+        return gpu_runtime.download_bytes() / gpu_runtime.GIB
+
+    def _have_bytes(self, name: str) -> int:
+        return gpu_runtime.downloaded_bytes()
+
+    def _is_complete(self, name: str) -> bool:
+        return gpu_runtime.is_installed()
+
+
 class ModelDownloadDialog(QDialog):
     """نافذة تنزيل مستقلّة — لشريط الترقية. تُغلق بنجاح عند اكتماله."""
+
+    TITLE = "تنزيل النموذج"
+
+    def _make_panel(self, manager: ModelManager) -> ModelDownloadPanel:
+        return ModelDownloadPanel(manager, self)
 
     def __init__(self, manager: ModelManager, name: str,
                  parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("تنزيل النموذج")
+        self.setWindowTitle(self.TITLE)
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.setMinimumWidth(460)
         self.succeeded = False
-        self.panel = ModelDownloadPanel(manager, self)
+        self.panel = self._make_panel(manager)
         self.panel.done.connect(self._on_done)
         self.close_button = QPushButton("إغلاق")
         self.close_button.clicked.connect(self.reject)
@@ -199,3 +247,13 @@ class ModelDownloadDialog(QDialog):
     def reject(self) -> None:          # الإغلاق أثناء التنزيل يوقفه لا يتركه يتيمًا
         self.panel.cancel()
         super().reject()
+
+
+class GpuDownloadDialog(ModelDownloadDialog):
+    TITLE = "تسريع كرت الشاشة"
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(ModelManager(), "gpu", parent)
+
+    def _make_panel(self, manager: ModelManager) -> ModelDownloadPanel:
+        return GpuDownloadPanel(self)
