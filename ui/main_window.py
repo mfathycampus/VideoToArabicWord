@@ -178,6 +178,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
     )
 
     def _apply_accessibility(self) -> None:
+        from ui.a11y import apply_accessible_names
+
+        apply_accessible_names(self)
         for attr, name in self.ACCESSIBLE_NAMES.items():
             widget = getattr(self, attr, None)
             if widget is not None and not widget.accessibleName():
@@ -754,7 +757,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "سطرٌ لكل مهمّة: من ومتى وأي ملف وكم استغرق وما المخرجات —\n"
             "وأهمّ حقل فيه: هل غادر نصّ التفريغ هذا الجهاز وإلى أي مزوّد.\n"
             "لا يحوي السجلّ نصّ المحاضرة إطلاقًا."
-            + (f"\n\n🔒 {self._audit_locked}" if self._audit_locked else ""))
+            + (f"\n\nمقفل بسياسة الجهاز: {self._audit_locked}" if self._audit_locked else ""))
         self.audit_check.setChecked(self.config.application.audit_log)
         self.audit_check.setEnabled(not self._audit_locked)
         self.audit_check.stateChanged.connect(
@@ -924,7 +927,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 tip = f"{tip}\n\n⚠ غير متاح على هذا الجهاز الآن:\n{missing}"
             box = QCheckBox(label)
             self._export_base[key] = (label, tip)
-            box.setToolTip(tip if not locked else f"{tip}\n\n🔒 {locked}")
+            box.setToolTip(tip if not locked else f"{tip}\n\nمقفل بسياسة الجهاز: {locked}")
             box.setChecked(key in active)
             # المقفل يظهر **معطَّلًا مع سببه** لا مخفيًّا: المستخدم الذي
             # لا يجد الخيار يفتح بلاغًا، والذي يراه معطَّلًا يعرف أن
@@ -1021,15 +1024,15 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                         box.setText(label)
                         locked = self._policy_reason("lock_export_formats")
                         box.setToolTip(
-                            tip if not locked else f"{tip}\n\n🔒 {locked}")
+                            tip if not locked else f"{tip}\n\nمقفل بسياسة الجهاز: {locked}")
                         box.setEnabled(not locked)
                     else:
                         if box.isChecked():
                             box.setChecked(False)
                             changed = True
-                        box.setText(f"🔒 {label}")
+                        box.setText(f"{label} — {theme.PLAN_BADGE}")
                         box.setToolTip(
-                            f"{tip}\n\n🔒 {app_gate.upgrade_message(key)}")
+                            f"{tip}\n\n{theme.PLAN_BADGE}: {app_gate.upgrade_message(key)}")
                         box.setEnabled(True)  # المحاولة تعرض رسالة الترقية
                 if changed:
                     self._on_exports_changed()
@@ -1043,7 +1046,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                     study.setText(
                         "الحزمة التعليمية (أهداف · مسرد · أسئلة · بطاقات)"
                         if allowed else
-                        "🔒 الحزمة التعليمية (أهداف · مسرد · أسئلة · بطاقات)")
+                        f"الحزمة التعليمية (أهداف · مسرد · أسئلة · بطاقات) — {theme.PLAN_BADGE}")
                     if hasattr(self, "_refresh_study_row"):
                         self._refresh_study_row()
                 transcript_only = getattr(self, "transcript_only_check", None)
@@ -1053,12 +1056,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                         transcript_only.setChecked(False)
                     transcript_only.setText(
                         "تفريغ فقط (بلا مستند Word)" if allowed
-                        else "🔒 تفريغ فقط (بلا مستند Word)")
+                        else f"تفريغ فقط (بلا مستند Word) — {theme.PLAN_BADGE}")
                 batch = getattr(self, "batch_button", None)
                 if batch is not None:
                     allowed = app_gate.feature_allowed("batch")
                     batch.setText("مجلد كامل…" if allowed
-                                  else "🔒 مجلد كامل…")
+                                  else f"مجلد كامل… — {theme.PLAN_BADGE}")
                     if not allowed:
                         batch.setToolTip(app_gate.upgrade_message("batch"))
                 guide = getattr(self, "screen_guide_button", None)
@@ -1069,7 +1072,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                     elif allowed:
                         guide.setText("سجّلني — دليل خطوة بخطوة…")
                     else:
-                        guide.setText("🔒 سجّلني — دليل خطوة بخطوة…")
+                        guide.setText(f"سجّلني — دليل خطوة بخطوة… ({theme.PLAN_BADGE})")
                         if guide.isEnabled():
                             guide.setToolTip(
                                 app_gate.upgrade_message("screen_guide"))
@@ -1825,7 +1828,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.logo_preview.setFixedSize(150, 56)
         self.logo_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.logo_preview.setStyleSheet(
-            f"background: #ffffff; border: 1px solid {theme.BORDER_SOFT};"
+            f"background: {theme.SURFACE}; border: 1px solid {theme.BORDER_SOFT};"
             " border-radius: 8px;")
         preview_row.addWidget(self.logo_preview)
         self.logo_label = QLabel("")

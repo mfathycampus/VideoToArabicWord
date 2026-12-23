@@ -394,7 +394,7 @@ class RewritePanelMixin:
             for position in range(self.study_provider.count() - 1, -1, -1):
                 if self.study_provider.itemData(position) != "ollama":
                     self.study_provider.removeItem(position)
-            note = QLabel("🔒")
+            note = QLabel("مقفل بسياسة الجهاز")
             note.setToolTip(cloud_locked)
             row.addWidget(note)
 

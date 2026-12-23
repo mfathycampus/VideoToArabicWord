@@ -56,6 +56,21 @@ WARNING_BORDER = "#F5D9B0"
 DANGER = "#9F1239"
 SUCCESS = "#15803D"
 
+#: نظام التصميم — رموز واحدة مرجعها ui/DESIGN_SYSTEM.md (خطة 2026-12-23).
+#: مقياس خطوط بوحدة px وحدها؛ الشرح لا ينزل عن 12.
+FONT_CAPTION = 12
+FONT_BODY = 13
+FONT_SECTION = 15
+FONT_TITLE = 22
+FONT_DISPLAY = 24
+#: شبكة مسافات مضاعفات 4.
+SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG, SPACE_XL = 4, 8, 12, 16, 24
+#: حركة انتقال قصيرة ثابتة، وهدف نقر أدنى للأزرار.
+MOTION_MS = 200
+MIN_TARGET_HEIGHT = 32
+#: شارة ما خارج الباقة — نصّ يشرح، لا قفل وحده.
+PLAN_BADGE = "باقة مدفوعة"
+
 
 def stylesheet() -> str:
     """ورقة أنماط التطبيق كاملة.
@@ -105,6 +120,7 @@ def stylesheet() -> str:
         border: 1px solid {BORDER};
         border-radius: 7px;
         padding: 6px 14px;
+        min-height: 20px;
     }}
     QPushButton:hover {{ border-color: {ACCENT}; }}
     QPushButton:pressed {{ background: {BORDER_SOFT}; }}
