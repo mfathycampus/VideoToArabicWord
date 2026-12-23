@@ -7,7 +7,9 @@ from document.exporters.infographic_export import MAX_CARDS, build_poster
 
 
 def _plan(tmp_path: Path, sections: int = 3) -> DocumentPlan:
-    (tmp_path / "shot1.png").write_bytes(b"\x89PNG-fake")
+    from PIL import Image
+
+    Image.new("RGB", (64, 36), (10, 80, 70)).save(tmp_path / "shot1.png")
     return DocumentPlan(
         title="شرح نظام PowerSchool",
         key_points=["نقطة أساسية"],
@@ -29,7 +31,7 @@ def test_poster_cards_come_from_sections_with_screenshots(tmp_path):
     assert [s.number for s in poster.steps] == [1, 2, 3]
     assert "القسم 1" in poster.steps[0].instruction
     assert "خلاصة القسم 1" in poster.steps[0].instruction
-    assert poster.steps[0].picture == b"\x89PNG-fake"
+    assert poster.steps[0].picture[:2] == b"\xff\xd8"  # JPEG بلا EXIF
     assert poster.results == ["نقطة أساسية"]
 
 
@@ -52,7 +54,7 @@ def test_write_exports_produces_infographic_html(tmp_path):
     html = (tmp_path / "دليل.infographic.html").read_text(encoding="utf-8")
     assert "شرح نظام PowerSchool" in html
     assert "القسم 2" in html
-    assert "data:image/png;base64" in html
+    assert "data:image/png;base64" in html  # وسم البطاقة ثابت
 
 
 def test_export_choice_is_visible_in_main_window():

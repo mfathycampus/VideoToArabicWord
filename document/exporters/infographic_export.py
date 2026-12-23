@@ -41,11 +41,11 @@ def _section_picture(section, images_dir: Path) -> Optional[bytes]:
         if block.kind == "figure" and block.image_filename:
             # اسم ملف فقط، لا مسار: لقطة خارج مجلد الصور لا تُضمَّن.
             path = Path(images_dir) / Path(block.image_filename).name
-            try:
-                if path.is_file():
-                    return path.read_bytes()
-            except OSError:
-                return None
+            if path.is_file():
+                # إعادة ترميز بلا EXIF كما بقية المصدّرات، لا بايتات خام.
+                from document.privacy import stripped_image_bytes
+
+                return stripped_image_bytes(path)
     return None
 
 
