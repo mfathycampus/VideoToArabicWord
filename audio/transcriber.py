@@ -34,8 +34,8 @@ from config.schemas import (
 )
 from config.settings import TranscriptionConfig
 from core.exceptions import ResourceAllocationError
-from utils.cancellation import CancellationToken
 from utils import gpu_runtime
+from utils.cancellation import CancellationToken
 from utils.gpu_manager import GPUManager
 from utils.logger import logger
 from utils.timestamps import estimate_remaining, humanize_duration

@@ -47,9 +47,9 @@ from ui.worker import (
     ProviderTestWorker,
     ScreenTermsWorker,
 )
+from utils import gpu_runtime
 from utils.cancellation import CancellationToken
 from utils.error_reporting import format_error_for_user
-from utils import gpu_runtime
 from utils.gpu_manager import GPUManager, cuda_device_count
 from utils.media_probe import extract_video_facts, probe_raw
 from utils.timestamps import humanize_duration
