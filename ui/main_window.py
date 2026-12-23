@@ -1582,8 +1582,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 text = f"الترخيص: حتى {expiry} — {days_label(max(0, days))}"
             else:
                 text = "الترخيص: فعّال"
-            from licensing.client import (
-                format_credit_minutes, valid_credit_minutes)
+            from licensing.client import format_credit_minutes, valid_credit_minutes
 
             credit = valid_credit_minutes(
                 getattr(self, "_credit_minutes", None))
