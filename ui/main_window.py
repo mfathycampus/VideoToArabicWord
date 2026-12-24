@@ -221,11 +221,11 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # الإعدادات، وأسماء العناصر لم تتغيّر.
         root = QWidget()
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(26, 4, 26, 28)
+        layout.setContentsMargins(20, 4, 20, 28)
         layout.setSpacing(20)
         settings_root = QWidget()
         settings_layout = QVBoxLayout(settings_root)
-        settings_layout.setContentsMargins(26, 4, 26, 28)
+        settings_layout.setContentsMargins(20, 4, 20, 28)
         settings_layout.setSpacing(20)
 
         layout.addWidget(self._build_upgrade_banner())
@@ -1661,7 +1661,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         """ترويسة المحتوى: عنوان الصفحة ووصفها — الهوية في الشريط الجانبي."""
         bar = QWidget()
         row = QHBoxLayout(bar)
-        row.setContentsMargins(26, 28, 26, 8)
+        row.setContentsMargins(20, 28, 20, 8)
         row.setSpacing(12)
         titles = QVBoxLayout()
         titles.setSpacing(2)
