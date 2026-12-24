@@ -247,6 +247,63 @@ class ModelManager:
             root = root.parent
         return shutil.disk_usage(root).free / (1024 ** 3)
 
+    def repair_broken_links(self, name: str) -> int:
+        """يصلح روابط لقطة المخبأ المكسورة لهذا النموذج، ويعيد عددها.
+
+        العطل كما وقع عند المالك (24 ديسمبر 2026، v1.30.4): النموذج
+        منزَّل أصلًا وبياناته في ``blobs``، لكن روابط
+        ``snapshots/<sha>/model.bin`` وإخوتها مكسورة فلا تُفتح. عندها
+        يقول ``is_available`` «غير مثبّت» فيُطلب تنزيل 1.7 جيجابايت،
+        ثم لا يصلح التنزيل شيئًا: ``snapshot_download`` يرى الرابط
+        موجودًا (lexists) فيتخطّاه، ويسقط التحميل بـ
+        ``Unable to open file 'model.bin'``.
+
+        الإصلاح: رابط مكسور هدفه موجود في ``blobs`` باسم الهدف نفسه
+        يُعاد ربطه محليًا بلا شبكة؛ ورابط هدفه غائب فعلًا يُحذف وحده
+        ليعيد التنزيل التالي إنشاءه من الـblob أو من الشبكة. لا يُمسّ
+        ملف حقيقي ولا رابط سليم، ولا شيء خارج مجلدات لقطات هذا
+        النموذج داخل ``cache_root``.
+        """
+        root = self.cache_root
+        if not root.exists():
+            return 0
+        repaired = 0
+        try:
+            repos = [p for p in root.iterdir()
+                     if p.is_dir() and _matches_model_dir(Path(p.name), name)]
+        except OSError:
+            return 0
+        for repo in repos:
+            snapshots = repo / "snapshots"
+            if not snapshots.is_dir():
+                continue
+            for snapshot in snapshots.iterdir():
+                if not snapshot.is_dir():
+                    continue
+                for entry in snapshot.iterdir():
+                    try:
+                        if not entry.is_symlink() or entry.exists():
+                            continue
+                        target_name = Path(os.readlink(entry)).name
+                        blob = repo / "blobs" / target_name
+                        entry.unlink()
+                        repaired += 1
+                        if target_name and blob.is_file():
+                            try:
+                                os.symlink(os.path.relpath(blob, snapshot),
+                                           entry)
+                            except OSError:
+                                # ويندوز بلا صلاحية روابط: نسخة حقيقية
+                                # تعمل، وإن كلّفت مساحة الـblob مرة أخرى.
+                                shutil.copy2(blob, entry)
+                    except OSError as exc:
+                        logger.warning(
+                            f"تعذّر إصلاح رابط النموذج {entry}: {exc}")
+        if repaired:
+            logger.info(
+                f"أُصلح {repaired} رابط لقطة مكسور للنموذج {name}.")
+        return repaired
+
     def ensure_available(
         self,
         name: str,
@@ -258,6 +315,16 @@ class ModelManager:
         if self.is_available(name):
             logger.info(f"النموذج {name} متوفر محليًا.")
             return self.cache_root
+
+        if allow_download and self.repair_broken_links(name):
+            # روابط مكسورة وبياناتها في blobs: الإصلاح المحلي قد يكفي
+            # وحده، فلا تنزيل ولا مساحة إضافية ولا شبكة.
+            if self.is_available(name):
+                logger.info(
+                    f"النموذج {name} اكتمل بإصلاح روابط المخبأ محليًا.")
+                if progress_callback:
+                    progress_callback("اكتمل إصلاح ملفّات النموذج محليًا.")
+                return self.cache_root
 
         damaged = self.incomplete_path(name)
         if not allow_download:
@@ -293,6 +360,19 @@ class ModelManager:
         self.cache_root.mkdir(parents=True, exist_ok=True)
 
         self._download_with_progress(name, spec, progress_callback)
+
+        if not self.is_available(name):
+            # تنزيل «نجح» وملفّات اللقطة ما زالت لا تُفتح (روابط
+            # مكسورة لم تُصلح) ليس نجاحًا: بلا هذا يمضي خط الأنابيب
+            # ويسقط التفريغ برسالة إنجليزية من ctranslate2.
+            still = self.incomplete_path(name)
+            detail = (f"الناقص: {'، '.join(self.missing_files(still))} "
+                      f"في {still}" if still is not None
+                      else f"لا لقطة كاملة في {self.cache_root}")
+            raise ModelUnavailableError(
+                f"انتهى تنزيل النموذج «{spec.label_ar}» ({name}) "
+                f"وملفّاته ما زالت غير قابلة للفتح. {detail}. "
+                "احذف مجلد النموذج أعلاه وأعد المحاولة ليُنزَّل من جديد.")
 
         if progress_callback:
             progress_callback("اكتمل تنزيل النموذج.")
