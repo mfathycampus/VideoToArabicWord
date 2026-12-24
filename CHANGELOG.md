@@ -1,3 +1,7 @@
+## 1.30.5 — إصدار تلقائي (2026-12-24)
+
+- Merge pull request #97 from mfathycampus/fix/model-broken-snapshot-links
+
 ## 1.30.4 — إصدار تلقائي (2026-12-24)
 
 - Merge pull request #96 from mfathycampus/fix/ux-design-review
