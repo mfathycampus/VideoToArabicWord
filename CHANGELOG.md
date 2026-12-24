@@ -1,3 +1,7 @@
+## 1.30.7 — إصدار تلقائي (2026-12-24)
+
+- Merge pull request #99 from mfathycampus/fix/transcription-cache-drift
+
 ## 1.30.5 — إصدار تلقائي (2026-12-24)
 
 - Merge pull request #97 from mfathycampus/fix/model-broken-snapshot-links
