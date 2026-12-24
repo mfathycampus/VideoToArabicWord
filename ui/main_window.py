@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QStackedWidget,
     QTextEdit,
@@ -96,6 +97,16 @@ AUDIO_FILTER = (
     "ملفات الصوت (*.mp3 *.m4a *.wav *.aac *.flac *.ogg *.opus *.wma *.aiff "
     "*.aif *.amr *.mka *.oga *.3ga *.caf *.ac3 *.dts *.m4b *.mp2 "
     "*.au *.ra);;كل الملفات (*)")
+
+
+def _shrinkable(label: QLabel) -> QLabel:
+    """نص طويل ملتف لا يفرض عرضه على الصفحة (مسار مجلد على Windows
+    كلمة واحدة طويلة كانت تقصّ الرئيسية عند 900)."""
+    label.setWordWrap(True)
+    label.setMinimumWidth(0)
+    label.setSizePolicy(QSizePolicy.Policy.Ignored,
+                        QSizePolicy.Policy.Preferred)
+    return label
 
 
 class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
@@ -305,7 +316,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "فيديو شرح أو اجتماع أو محاضرة صوتية — يخرج مستندًا منسّقًا "
             "بلقطات وخطوات مرقّمة، والمعالجة على جهازك.")
         subtitle.setObjectName("heroSubtitle")
-        subtitle.setWordWrap(True)
+        _shrinkable(subtitle)
         box.addWidget(subtitle)
 
         # منطقة الاختيار: إطار متقطّع كبير، اسم الملف وزر الاختيار.
@@ -318,7 +329,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.file_label = QLabel("لم يُختَر ملف بعد")
         self.file_label.setObjectName("fileName")
         self.file_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.file_label.setWordWrap(True)
+        _shrinkable(self.file_label)
         drop_layout.addWidget(self.file_label)
         hint = QLabel("ابدأ باختيار فيديو شرح أو اجتماع")
         hint.setObjectName("fileHint")
@@ -395,7 +406,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         output_caption.setObjectName("sectionHint")
         output_row.addWidget(output_caption)
         self.output_label = QLabel(str(self.config.application.output_dir))
-        self.output_label.setWordWrap(True)
+        _shrinkable(self.output_label)
         self.output_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         change_output = QPushButton("تغيير…")
         change_output.setProperty("ghost", "true")
@@ -878,7 +889,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         run_layout.addWidget(self.progress)
 
         self.estimate_label = QLabel("")
-        self.estimate_label.setWordWrap(True)
+        _shrinkable(self.estimate_label)
         self.estimate_label.setVisible(False)
         self.estimate_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         run_layout.addWidget(self.estimate_label)
@@ -1212,7 +1223,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             f" border: 1px solid {theme.WARNING_BORDER}; border-radius: 8px; }}")
         row = QHBoxLayout(banner)
         self.upgrade_label = QLabel("")
-        self.upgrade_label.setWordWrap(True)
+        _shrinkable(self.upgrade_label)
         row.addWidget(self.upgrade_label, 1)
         spec = self.model_manager.spec(DEFAULT_MODEL)
         self.upgrade_download_button = QPushButton(
@@ -1239,7 +1250,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             f" border: 1px solid {theme.WARNING_BORDER}; border-radius: 8px; }}")
         row = QHBoxLayout(banner)
         self.gpu_label = QLabel("")
-        self.gpu_label.setWordWrap(True)
+        _shrinkable(self.gpu_label)
         row.addWidget(self.gpu_label, 1)
         size = gpu_runtime.download_bytes() / gpu_runtime.GIB
         download = QPushButton(f"فعّل التسريع ({size:.1f}GB)")
