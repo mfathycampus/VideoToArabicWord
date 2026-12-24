@@ -265,3 +265,81 @@ def test_without_a_local_folder_the_name_is_used(tmp_path, monkeypatch):
     config = TranscriptionConfig(model_size="large-v3-turbo", download_root=tmp_path)
     module.TranscriptionEngine(config)._load_model("cpu", "int8")
     assert seen["reference"] == "large-v3-turbo"
+
+
+# ---------------------------------------------------------------------
+# 24 ديسمبر 2026: روابط لقطة مكسورة وبياناتها في blobs
+# ---------------------------------------------------------------------
+# العطل عند المالك على v1.30.4: التصميم الجديد وصل، وعند إعادة نفس
+# المحاضرة طلب البرنامج تنزيل النموذج رغم أنه منزَّل، ثم فشل التنزيل
+# بـ Unable to open file 'model.bin' في مجلد اللقطة. snapshot_download
+# يرى الرابط المكسور موجودًا فيتخطّاه، فلا يُصلح التنزيل شيئًا.
+
+def _break_links(snapshot: Path, root: Path) -> None:
+    """روابط تشير إلى أسماء blobs حقيقية لكن بمسار لا يُفتح."""
+    for entry in snapshot.iterdir():
+        if entry.is_symlink():
+            blob_name = Path(os.readlink(entry)).name
+            entry.unlink()
+            os.symlink(str(root / "gone" / blob_name), entry)
+
+
+def test_broken_snapshot_links_are_repaired_from_blobs_without_download(
+        tmp_path, monkeypatch):
+    snapshot = _hf_cache(tmp_path, links=True)
+    _break_links(snapshot, tmp_path)
+    manager = ModelManager(tmp_path)
+    assert manager.is_available("large-v3-turbo") is False
+
+    def no_download(name):  # الإصلاح محلي: أي تنزيل هنا فشل اختبار
+        raise AssertionError("نُزّل رغم وجود البيانات في blobs")
+
+    monkeypatch.setattr(manager, "_download", no_download)
+    manager.ensure_available("large-v3-turbo", allow_download=True)
+    assert manager.is_available("large-v3-turbo") is True
+    assert manager.local_path("large-v3-turbo") == snapshot
+    assert (snapshot / "model.bin").read_bytes() == b"x" * 8
+
+
+def test_broken_links_with_missing_blobs_are_cleared_for_redownload(
+        tmp_path, monkeypatch):
+    snapshot = _hf_cache(tmp_path, links=True)
+    for blob in (tmp_path / REPO / "blobs").iterdir():
+        blob.unlink()
+    manager = ModelManager(tmp_path)
+    monkeypatch.setattr(manager, "free_space_gb", lambda: 100.0)
+
+    def fake_download(name):
+        # ما يفعله snapshot_download بعد زوال الروابط المكسورة:
+        # يعيد إنشاء ملفّات اللقطة (من blobs جديدة أو الشبكة).
+        for file_name in FILES:
+            target = snapshot / file_name
+            if target.is_symlink() or not target.exists():
+                if target.is_symlink():
+                    target.unlink()
+                target.write_bytes(b"x" * 8)
+
+    monkeypatch.setattr(manager, "_download", fake_download)
+    manager.ensure_available("large-v3-turbo", allow_download=True)
+    assert manager.is_available("large-v3-turbo") is True
+
+
+def test_repair_never_touches_healthy_files_or_other_models(tmp_path):
+    snapshot = _hf_cache(tmp_path, links=False)
+    manager = ModelManager(tmp_path)
+    assert manager.repair_broken_links("large-v3-turbo") == 0
+    assert (snapshot / "model.bin").read_bytes() == b"x" * 8
+    # نموذج آخر لا يمسّ لقطات هذا النموذج ولو كُسرت روابطها.
+    _hf_cache(tmp_path, commit="other", links=True)
+    assert manager.repair_broken_links("large-v3") == 0
+
+
+def test_a_download_that_leaves_the_model_unopenable_is_not_success(
+        tmp_path, monkeypatch):
+    manager = ModelManager(tmp_path)
+    monkeypatch.setattr(manager, "free_space_gb", lambda: 100.0)
+    monkeypatch.setattr(manager, "_download", lambda name: None)
+    from core.exceptions import ModelUnavailableError
+
+    with pytest.raises(ModelUnavailableError, match="غير قابلة للفتح"):
+        manager.ensure_available("large-v3-turbo", allow_download=True)

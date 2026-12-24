@@ -2369,6 +2369,13 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         model_name = self.model_combo.currentData()
         allow_download = False
 
+        # روابط لقطة مخبأ مكسورة وبياناتها في blobs تُصلح محليًا قبل
+        # سؤال التنزيل: بلا هذا يُطلب تنزيل نموذج منزَّل أصلًا ثم يفشل
+        # بـ Unable to open file 'model.bin' (المالك، 24 ديسمبر 2026).
+        repair = getattr(self.model_manager, "repair_broken_links", None)
+        if repair is not None:
+            repair(model_name)
+
         if not self.model_manager.is_available(model_name):
             spec = self.model_manager.spec(model_name)
             answer = QMessageBox.question(
