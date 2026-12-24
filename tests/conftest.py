@@ -3,6 +3,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import json
+import re
 import pytest
 
 CORPUS = Path(__file__).resolve().parents[1] / "testdata" / "corpus"
@@ -89,10 +90,10 @@ def pytest_runtest_logreport(report):
     # يُحلَّل إن سبقه حرف تقدم pytest (‏E::error) على السطر نفسه.
     import sys
 
-    lines = str(report.longrepr).splitlines()
-    picked = [ln.strip() for ln in lines
-              if "widest:" in ln or "AssertionError" in ln]
-    detail = " ".join(picked)[:900].replace("%", "%25")
+    text = str(report.longrepr)
+    nums = re.findall(r"(\d+) > (\d+)", text)
+    widest = re.findall(r"(Q\w+|StatsDashboard):(\d+):", text)
+    detail = f"overflow={nums} widest={widest[:8]}"
     sys.__stdout__.write(
         f"\n::error title=FAILED TEST::{report.nodeid} :: {detail}\n")
     sys.__stdout__.flush()
