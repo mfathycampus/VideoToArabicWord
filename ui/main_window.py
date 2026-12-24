@@ -339,12 +339,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         box.addWidget(drop)
 
         # مصادر بديلة كبطاقات هادئة.
-        browse_audio = QPushButton("ملف صوتي\nمحاضرة أو مقابلة أو بودكاست")
+        browse_audio = QPushButton("ملف صوتي\nمحاضرة أو مقابلة")
         browse_audio.setToolTip(
             "يقبل أي امتداد صوتي يفكّه ffmpeg — mp3، m4a، wav، flac، opus…\n"
             "المخرج مستند Word منسّق بالكامل بلا لقطات شاشة.")
         browse_audio.clicked.connect(self.choose_audio_file)
-        browse_folder = QPushButton("مجلد كامل\nكل ملفات الوسائط واحدًا تلو الآخر")
+        browse_folder = QPushButton("مجلد كامل\nملفات الوسائط تباعًا")
         browse_folder.setToolTip(
             "يعالج كل ملفات الوسائط في مجلد، واحدًا تلو الآخر.\n"
             "فشل ملف لا يوقف البقية.")
@@ -1125,9 +1125,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 if batch is not None:
                     allowed = app_gate.feature_allowed("batch")
                     batch.setText(
-                        "مجلد كامل\nكل ملفات الوسائط واحدًا تلو الآخر" if allowed
+                        "مجلد كامل\nملفات الوسائط تباعًا" if allowed
                         else f"مجلد كامل — {theme.PLAN_BADGE}\n"
-                             "كل ملفات الوسائط واحدًا تلو الآخر")
+                             "ملفات الوسائط تباعًا")
                     if not allowed:
                         batch.setToolTip(app_gate.upgrade_message("batch"))
                 guide = getattr(self, "screen_guide_button", None)
