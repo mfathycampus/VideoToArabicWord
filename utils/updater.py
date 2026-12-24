@@ -319,11 +319,11 @@ def download_installer(check: UpdateCheck, dest_dir: Path,
             f"تعذّر تنزيل التحديث {check.latest}: اكتمل {written} من "
             f"{check.installer_size} بايت — سيُستأنف عند الفتح التالي.")
     digest = hashlib.sha256()
-    with partial.open("rb") as handle:
-        magic = handle.read(2)
+    with partial.open("rb") as reader:
+        magic = reader.read(2)
         digest.update(magic)
         while True:
-            chunk = handle.read(1024 * 256)
+            chunk = reader.read(1024 * 256)
             if not chunk:
                 break
             digest.update(chunk)
