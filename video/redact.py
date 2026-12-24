@@ -10,9 +10,13 @@
 * يلتقط أسماء بالحروف اللاتينية كما تعرضها أنظمة المدارس: سطرٌ من
   كلمتين إلى أربع، كلٌّ منها تبدأ بحرف كبير، وليس فيها كلمة واجهة معروفة
   (``_UI_WORDS``) — و«Abdullah Omran» يُموَّه و«Math Education» يبقى.
-* والأسماء العربية: اسم أول معروف + كلمة عربية، أو بعد وسم «الاسم:».
-* وعناوين البريد الإلكتروني، والأفاتار الملاصق للاسم.
-* حدود معلنة: اسم عربي خارج قائمة الأسماء الأولى وبلا وسم قد ينجو،
+* والأسماء العربية: اسم أول معروف + كلمة عربية، أو بعد وسم «الاسم:»،
+  والثلاثي عبر اسم الأب حتى اللقب، والمجهول الأول المنتهي بلقب
+  معرّف في صفّ جدول، وعمود اسمٍ دلّت عليه ترويسة جدول يُغطّى كله
+  في كل صف تحته ولو لم يُقرأ الاسم (T-03).
+* وعناوين البريد الإلكتروني، والأفاتار الملاصق للاسم في القوائم.
+* حدود معلنة: اسم عربي خارج القائمة وبلا وسم وبلا سياق جدول/عمود
+  قد ينجو،
   والأسماء المنطوقة في الكلام تعالجها تعليمة الصياغة (``ai/rewriter.py``)
   وتنقية النص قبل الإرسال السحابي.
 
@@ -133,7 +137,7 @@ _NOT_SURNAME = {w.lower() for w in """
 #: أسماء أولى عربية شائعة — تدقيق اليوم 2: الأسماء العربية على الشاشة
 #: لم تكن تُكتشف أصلًا. الغامض منها (نور/أمل/حياة) لا يكفي منفردًا.
 _AR_FIRST_NAMES = {w for w in """
-    محمد أحمد محمود مصطفى إبراهيم خالد عبدالله عبد الله علي عمر يوسف حسن
+    محمد أحمد محمود مصطفى إبراهيم خالد عبدالله عبد الله عبد علي عمر يوسف حسن
     حسين سعيد سعد فهد فيصل ناصر سلطان تركي بدر ماجد وليد طارق سامي رامي
     كريم هشام أيمن عمرو زياد بلال حمزة أنس أسامة مروان حاتم نادر وائل
     إيهاب عادل أشرف حسام جمال رضا محسن فادي رائد سامر عزيز نواف مشعل
@@ -146,7 +150,7 @@ _AR_FIRST_NAMES = {w for w in """
     سديم وتين هدى ريتاج لمار جوري ديمه ديمة سيلين لارا ميرا تيا إيلين
     آدم يزن ليث غيث سيف فارس زياد كنان ريان إياد لؤي قصي تميم
 """.split()}
-_AR_AMBIGUOUS = {"نور", "أمل", "حياة", "بيان", "جود", "وعد", "فرح", "ملك",
+_AR_AMBIGUOUS = {"عبد", "نور", "أمل", "حياة", "بيان", "جود", "وعد", "فرح", "ملك",
                  "شهد", "سحر", "هبة", "رنا", "ليان", "جنى"}
 #: كلمات واجهة عربية لا تُعدّ جزءًا من اسم.
 _AR_UI_WORDS = {w for w in """
@@ -167,6 +171,7 @@ _AR_UI_WORDS = {w for w in """
     جوال هاتف بريد إلكتروني مفتاح واجهة مسار ملف باقة كمية مبلغ إجمالي
     إصدار خطوة فاتورة قصير آخر رمز تحقق كود مرور مستخدم حساب إعدادات
     التوقيع توقيع الاسم اسم المعلم الطالب الموظف المشرف المراجع العميل
+    الهوية الدرجة النسبة الشعبة الملاحظات المستوى رقم
 """.split()}
 _AR_WORD = re.compile(r"^[\u0600-\u06FF]{2,}$")
 _AR_LABELS = {"الاسم", "اسم", "المعلم", "المعلمة", "الطالب", "الطالبة",
@@ -251,18 +256,57 @@ def _arabic_name_run(tokens: List[str], start: int) -> int:
 
     الواو الملتصقة («وخالد المنصور ونورة الحربي») لا تُخرج الاسم من
     القائمة — كانت تسربًا مؤكدًا حتى بمدخلات OCR مثالية.
+
+    الاسم الثلاثي في جداول الطلاب («سارة محمد الحربي»): اسم الأب اسمٌ
+    أول معروف أيضًا، وكان كسرُ السلسلة عنده يترك اللقب ظاهرًا بجانب
+    الجزء المموَّه (T-03، 2026-12-24: أسماء جزئية في 7 من 11 لقطة).
+    السلسلة تمتد عبر أسماء أولى متتالية و«بن/ابن/آل» حتى اللقب
+    المعرّف، وتقف عند واو العطف الملتصقة باسمٍ تالٍ (شخصٌ آخر في
+    قائمة) وعند كلمات الواجهة.
     """
     if start >= len(tokens) or not _ar_first_name(tokens[start]):
         return 0
     length = 1
-    for token in tokens[start + 1:start + 4]:
-        if not _AR_WORD.match(token) or _ar_is_ui(token) \
-                or _ar_first_name(token):
+    for token in tokens[start + 1:start + 6]:
+        if not _AR_WORD.match(token) or _ar_is_ui(token):
+            break
+        if len(token) > 2 and token.startswith("و") \
+                and _ar_norm(token[1:]) in _AR_FIRST_NORM \
+                and _ar_norm(token) not in _AR_FIRST_NORM:
             break
         length += 1
-        if token.startswith("ال") and len(token) > 3:
+        if token.startswith("ال") and len(token) > 3 \
+                and tokens[start] != "عبد":
             break
     return length
+
+
+def _ar_surname_token(token: str) -> bool:
+    """لقب عربي معرّف («الحربي») ليس كلمة واجهة."""
+    return bool(_AR_WORD.match(token) and token.startswith("ال")
+                and len(token) > 3 and not _ar_is_ui(token))
+
+
+def _unknown_arabic_name_run(tokens: List[str], start: int) -> int:
+    """اسم عربي أوله خارج القائمة وينتهي بلقب معرّف، في سياق جدول.
+
+    «تولين الحربي» و«جوانا محمد القحطاني» في صف فيه رقم/حالة: اللقب
+    المعرّف مع سياق الصف دليلٌ كافٍ، واشتراط اسم أول مدرج كان يترك
+    أسماء الطلاب الجدد كاملةً ظاهرة (T-03). بلا سياق جدول لا يُستخدم:
+    «كتاب المدرسة» عنوانٌ مشروع خارج الجدول.
+    """
+    token = tokens[start]
+    if not _AR_WORD.match(token) or _ar_is_ui(token) \
+            or _ar_surname_token(token):
+        return 0
+    length = 1
+    for nxt in tokens[start + 1:start + 4]:
+        if not _AR_WORD.match(nxt) or _ar_is_ui(nxt):
+            return 0
+        length += 1
+        if _ar_surname_token(nxt):
+            return length
+    return 0
 
 
 def looks_like_person_name(text: str) -> bool:
@@ -370,10 +414,16 @@ def find_name_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
             else:
                 index += 1
         # أسماء عربية: اسم أول معروف + ما يليه، أو بعد وسم عربي، أو منفرد.
+        # سياق صفّ جدول: رقم أو كلمة حالة/واجهة في السطر نفسه — به
+        # يُكشف الاسم الذي أوله خارج القائمة وآخره لقب معرّف.
+        table_row = any(any(ch.isdigit() for ch in t) for t in tokens) \
+            or any(_ar_is_ui(t) or t.lower() in _UI_WORDS for t in tokens)
         index = 0
         while index < len(tokens):
             token = tokens[index].strip(":：")
             run = _arabic_name_run(tokens, index)
+            if run < 2 and table_row:
+                run = max(run, _unknown_arabic_name_run(tokens, index))
             if run >= 2 or (run == 1 and not _ar_ambiguous(token)):
                 hide.extend(items[index:index + run])
                 names.append(" ".join(tokens[index:index + run]))
@@ -390,7 +440,7 @@ def find_name_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
                     begin += 1
                     skipped += 1
                 stop = begin
-                while stop < len(tokens) and stop <= begin + 2 \
+                while stop < len(tokens) and stop <= begin + 4 \
                         and _AR_WORD.match(tokens[stop]) \
                         and not _ar_is_ui(tokens[stop]) \
                         and not tokens[stop].startswith("وال"):
@@ -408,6 +458,7 @@ def find_name_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
     # ثم تُضاف الأدلّة الأضعف: اسمٌ مقصوص، ووسمٌ يليه اسم، واسمٌ منفرد.
     hide.extend(_name_column_rows(lines, hide, names))
     hide.extend(_same_column_rows(lines, hide))
+    hide.extend(_table_name_column_boxes(lines, hide, names))
     hide.extend(_soft_name_words(lines, hide, names))
     hide.extend(_labelled_next_lines(lines, hide, names))
     unique: dict[int, dict] = {}
@@ -619,6 +670,24 @@ def _same_column_rows(lines, hidden: list[dict]) -> list[dict]:
             hidden_spans.append(max(w["left"] + w["width"] for w in here)
                                 - min(w["left"] for w in here))
     hidden_spans.sort()
+    # فترات عمود الأسماء المكشوفة أفقيًا: صفّ الجدول سطر OCR واحد فيه
+    # الاسم ورقمه ودرجته وحالته، وحرّاس «لا أرقام/أربع كلمات» على
+    # السطر كله كانت تُسقط الصفّ كله فينجو الاسم المشوَّه/المجهول
+    # (T-03). المقطع الواقع في فترة العمود وحده هو ما يُقيَّم ويُخفى،
+    # وبقية الأعمدة لا تُمسّ.
+    hidden_intervals = []
+    for items in lines.values():
+        here = [w for w in items if id(w) in hidden_ids]
+        if here:
+            hidden_intervals.append(
+                (min(w["left"] for w in here),
+                 max(w["left"] + w["width"] for w in here),
+                 max(w["height"] for w in here)))
+    listed_intervals = [
+        iv for iv in hidden_intervals
+        if sum(1 for other in hidden_intervals
+               if other[0] <= iv[1] + COLUMN_TOLERANCE_PX
+               and iv[0] - COLUMN_TOLERANCE_PX <= other[1]) >= 2]
     extra: list[dict] = []
     for items in lines.values():
         if any(id(w) in hidden_ids for w in items):
@@ -629,6 +698,24 @@ def _same_column_rows(lines, hidden: list[dict]) -> list[dict]:
         first = texts[0]
         cleaned = [_token(w["text"]) for w in texts]
         person = _is_person(cleaned)
+        segment = []
+        intervals = hidden_intervals if person else listed_intervals
+        for w in texts:
+            centre = w["left"] + w["width"] / 2
+            if any(iv[0] - 0.4 * (iv[1] - iv[0]) - COLUMN_TOLERANCE_PX
+                   <= centre
+                   <= iv[1] + 0.4 * (iv[1] - iv[0]) + COLUMN_TOLERANCE_PX
+                   and 0.6 <= w["height"] / max(1.0, iv[2]) <= 1.6
+                   for iv in intervals):
+                segment.append(w)
+        table_segment = bool(segment) and (
+            any(any(ch.isdigit() for ch in t) for t in cleaned)
+            or len(cleaned) > 4)
+        if table_segment:
+            texts = segment
+            cleaned = [_token(w["text"]) for w in texts]
+            first = texts[0]
+            person = _is_person(cleaned)
         anchors = every if person else listed
         in_column = any(abs(first["left"] - left) <= COLUMN_TOLERANCE_PX
                         and 0.6 <= first["height"] / max(1.0, height) <= 1.6
@@ -639,7 +726,7 @@ def _same_column_rows(lines, hidden: list[dict]) -> list[dict]:
             in_column = any(abs(edge - right) <= COLUMN_TOLERANCE_PX
                             and 0.6 <= texts[-1]["height"] / max(1.0, height) <= 1.6
                             for right, height in right_anchors)
-        if not in_column:
+        if not in_column and not table_segment:
             continue
         # حرّاس التمويه الزائد (إعادة فحص اليوم 2): الاستنتاج بالعمود
         # وحده ابتلع عنوان الجدول وسطرًا تعليميًا ووسوم حقول وسطر خطة
@@ -654,7 +741,10 @@ def _same_column_rows(lines, hidden: list[dict]) -> list[dict]:
         ui_like = sum(1 for t in letter_tokens
                       if t.lower() in _UI_WORDS or _ar_is_ui(t)
                       or t.lower() in _EN_STOPWORDS)
-        if ui_like * 2 >= len(letter_tokens):
+        # مقطع عمودٍ مؤكد في صف جدول: كلمة قرأها OCR كلمةَ واجهة لا
+        # تُسقط الاسم كله؛ المقطع الواجهةُ كلُّه (ترويسة) يُترك.
+        if ui_like * 2 >= len(letter_tokens) and not (
+                table_segment and ui_like < len(letter_tokens)):
             continue
         span = (max(w["left"] + w["width"] for w in texts)
                 - min(w["left"] for w in texts))
@@ -676,6 +766,119 @@ def _same_column_rows(lines, hidden: list[dict]) -> list[dict]:
         for w, t in zip(texts, cleaned):
             if t.lower() not in _UI_WORDS and not _ar_is_ui(t):
                 extra.append(w)
+    return extra
+
+
+#: ترويسات عمود اسم في جدول طلاب/معلمين، وكلمات أعمدة ترافقها.
+_TABLE_NAME_HEADERS = (
+    ("اسم", "الطالب"), ("اسم", "الطالبة"), ("اسم", "الطلاب"),
+    ("اسم", "الطالبات"), ("اسم", "المعلم"), ("اسم", "المعلمة"),
+    ("اسم", "المستخدم"), ("اسم", "الموظف"), ("الاسم", "الكامل"),
+    ("student", "name"), ("teacher", "name"), ("full", "name"),
+    ("الاسم",), ("name",), ("الطالب",), ("student",),
+)
+_TABLE_COMPANION_WORDS = {w.lower() for w in """
+    الحالة الدرجة الدرجات الحضور الغياب رقم الهوية المجموع النسبة الفصل
+    الصف الشعبة التقييم المستوى المادة التاريخ الوقت الملاحظات
+    grade grades status attendance id score total class section
+    subject date time remarks level points
+""".split()}
+
+
+def _table_name_column_boxes(lines, hidden: list[dict],
+                             names: list[str]) -> list[dict]:
+    """عمود اسمٍ دلّت عليه ترويسة جدول: يُغطّى في كل صفٍّ تحتها.
+
+    أقوى أدلّة الجدول وأقلّها اعتمادًا على قراءة الاسم نفسه: اسمٌ
+    مشوَّه أو مجهول أو لم يقرأه OCR أصلًا يبقى تحت صندوق العمود
+    (fail-closed)، بدل اشتراط تصنيف كل اسم على حدة — وهو ما فشل في
+    T-03. حدود العمود من منتصفات المسافة لترويسات الأعمدة المجاورة،
+    والجهة الطرفية تمتد بعرض خلية اسمٍ معتاد. لا تُقبل ترويسة
+    «الاسم/name» وحدها بلا كلمة عمود مرافقة أو عبارة صريحة، كي لا
+    يصير كل وسم نموذجٍ جدولًا.
+    """
+    all_words = [w for items in lines.values() for w in items]
+    hidden_ids = {id(w) for w in hidden}
+    extra: list[dict] = []
+    for items in lines.values():
+        tokens = [_token(w["text"]).strip(":：").lower() for w in items]
+        header_at = None
+        for phrase in _TABLE_NAME_HEADERS:
+            size = len(phrase)
+            for start in range(len(tokens) - size + 1):
+                if tuple(tokens[start:start + size]) == phrase:
+                    header_at = (start, size)
+                    break
+            if header_at:
+                break
+        if header_at is None:
+            continue
+        start, size = header_at
+        explicit = size == 2
+        others = [w for i, w in enumerate(items)
+                  if not start <= i < start + size]
+        companion = any(_token(w["text"]).strip(":：").lower()
+                        in _TABLE_COMPANION_WORDS for w in others)
+        if not explicit and not companion:
+            continue
+        if explicit and not others and not companion:
+            continue
+        header = items[start:start + size]
+        head_left = min(w["left"] for w in header)
+        head_right = max(w["left"] + w["width"] for w in header)
+        head_centre = (head_left + head_right) / 2
+        head_bottom = max(w["top"] + w["height"] for w in header)
+        head_height = max(w["height"] for w in header)
+        centres = sorted(w["left"] + w["width"] / 2 for w in others)
+        left_neighbours = [c for c in centres if c < head_centre - 4]
+        right_neighbours = [c for c in centres if c > head_centre + 4]
+        min_half = max(70.0, (head_right - head_left) * 0.9)
+        col_left = ((left_neighbours[-1] + head_centre) / 2
+                    if left_neighbours else head_centre - min_half)
+        col_right = ((right_neighbours[0] + head_centre) / 2
+                     if right_neighbours else head_centre + min_half)
+        # صفوف تحت الترويسة مجمّعة بمركزها الرأسي، حتى فجوة كبيرة
+        # تنهي الجدول. صفٌّ بلا كلمة في العمود ولا رقم ليس صفّ جدول.
+        rows: list[list[dict]] = []
+        for word in sorted(all_words,
+                           key=lambda w: w["top"] + w["height"] / 2):
+            centre_y = word["top"] + word["height"] / 2
+            if centre_y <= head_bottom + 2:
+                continue
+            if rows and abs(centre_y - (rows[-1][0]["top"]
+                                        + rows[-1][0]["height"] / 2)) \
+                    <= max(8.0, 0.7 * max(word["height"],
+                                          rows[-1][0]["height"])):
+                rows[-1].append(word)
+            else:
+                rows.append([word])
+        previous_bottom = head_bottom
+        for row in rows:
+            row_top = min(w["top"] for w in row)
+            if row_top - previous_bottom > 4.5 * max(1.0, head_height):
+                break
+            previous_bottom = max(w["top"] + w["height"] for w in row)
+            in_column = [w for w in row
+                         if col_left - 6 <= w["left"] + w["width"] / 2
+                         <= col_right + 6]
+            has_digit = any(any(ch.isdigit() for ch in w["text"])
+                            for w in row)
+            if not in_column and not has_digit:
+                continue
+            row_height = max(w["height"] for w in row)
+            extra.append({
+                "text": "", "line": ("table-name-column", round(row_top)),
+                "left": max(0.0, col_left), "top": row_top - 2,
+                "width": col_right - max(0.0, col_left),
+                "height": row_height + 4})
+            for word in in_column:
+                if id(word) not in hidden_ids:
+                    extra.append(word)
+                    hidden_ids.add(id(word))
+                    token = _token(word["text"])
+                    if token and not _ar_is_ui(token) \
+                            and token.lower() not in _UI_WORDS:
+                        names.append(token)
     return extra
 
 
@@ -824,6 +1027,17 @@ def redact_keyframe(image_path: Path, words: list[dict], text: str, *,
             lines.setdefault(box.get("line"), []).append(box)
         avatars = []
         for group in lines.values():
+            # صندوق عمود جدول اصطناعي ليس اسمًا له أفاتار، وصفّ جدول
+            # (رقم/حالة في سطره) لا أفاتار ملاصقًا له: المربع الأعمى
+            # على جانبي كل اسم كان يغطي خلايا وعناصر واجهة مجاورة في
+            # لقطات الجداول (T-03). الأفاتار لقوائم المشاركين/المحادثة.
+            if not any(b.get("text") for b in group):
+                continue
+            line_words = [w for w in words
+                          if w.get("line") == group[0].get("line")]
+            if any(any(ch.isdigit() for ch in w["text"])
+                   for w in line_words) or len(line_words) > 5:
+                continue
             height = max(b["height"] for b in group)
             side = height * 2.4
             centre = (min(b["top"] for b in group)
