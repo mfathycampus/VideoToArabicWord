@@ -171,7 +171,8 @@ _AR_UI_WORDS = {w for w in """
     جوال هاتف بريد إلكتروني مفتاح واجهة مسار ملف باقة كمية مبلغ إجمالي
     إصدار خطوة فاتورة قصير آخر رمز تحقق كود مرور مستخدم حساب إعدادات
     التوقيع توقيع الاسم اسم المعلم الطالب الموظف المشرف المراجع العميل
-    الهوية الدرجة النسبة الشعبة الملاحظات المستوى رقم
+    الدرجة العلامة التقدير الشعبة المادة الحصة الفترة النسبة المئوية
+    الهوية الملاحظات المستوى رقم
 """.split()}
 _AR_WORD = re.compile(r"^[\u0600-\u06FF]{2,}$")
 _AR_LABELS = {"الاسم", "اسم", "المعلم", "المعلمة", "الطالب", "الطالبة",
@@ -458,6 +459,10 @@ def find_name_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
     # ثم تُضاف الأدلّة الأضعف: اسمٌ مقصوص، ووسمٌ يليه اسم، واسمٌ منفرد.
     hide.extend(_name_column_rows(lines, hide, names))
     hide.extend(_same_column_rows(lines, hide))
+    # دليلان متكاملان لعمود اسم الجدول (PR #101 وPR #102): اتحاد
+    # الإخفاء — الخصوصية تُغلق على الأمان، وحرّاس التمويه الزائد في
+    # كلٍّ منهما مختبَرة في حزمتيهما.
+    hide.extend(_table_name_column_rows(lines, hide, names))
     hide.extend(_table_name_column_boxes(lines, hide, names))
     hide.extend(_soft_name_words(lines, hide, names))
     hide.extend(_labelled_next_lines(lines, hide, names))
@@ -556,6 +561,190 @@ def _name_column_rows(lines, hidden: list[dict],
                     extra.extend(taken)
                     hidden_ids.update(id(w) for w in taken)
                     names.append(" ".join(t for _w, t in row["content"]))
+    return extra
+
+
+#: ترويسات عمود الاسم في جداول الطلاب/الموظفين.
+_TABLE_NAME_HEADER_WORDS = {"الاسم", "اسم", "الطالب", "الطالبة", "name", "student"}
+
+
+def _table_candidate(token: str) -> bool:
+    """كلمة يمكن أن تكون جزءًا من اسم في عمود جدول مؤكد السياق.
+
+    أوسع من قواعد السطر المنفرد عمدًا: اسم خارج القوائم بحروف صغيرة،
+    أو شوّهه OCR برقم ملتصق («برا5») — السياق (عمود + صفوف + عمود
+    حالة/درجة) هو الدليل هنا لا شكل الكلمة وحده. كلمات الواجهة
+    والأرقام الصرفة ليست مرشّحة فلا يُؤكل عمود الحالة/الدرجة.
+    """
+    if len(token) < 2 or not re.search(r"[A-Za-z؀-ۿ]", token):
+        return False
+    if token.lower() in _UI_WORDS or token.lower() in _EN_STOPWORDS \
+            or _ar_is_ui(token) or _INITIALS.match(token):
+        return False
+    return bool(_AR_WORD.match(token)
+                or _NAME_WORD.match(token)
+                or _LOWER_NAME_WORD.match(token)
+                or re.search(r"[؀-ۿ]{2,}", token)
+                or re.search(r"[A-Za-z]{3,}", token))
+
+
+def _table_name_column_rows(lines, hidden: list[dict],
+                            names: list[str]) -> list[dict]:
+    """صفوف جدول طلاب/موظفين نجت من كل قاعدة سطرٍ وعمودٍ سابقة.
+
+    رُصد على v1.30.8 (2026-12-24): أسماء ظاهرة كاملة/جزئية في 7 من 11
+    لقطة رغم صناديق التمويه. إعادة الإنتاج بعينات اصطناعية أظهرت
+    أربعة أسباب: (1) عمود اسم متمركز تتذبذب حوافّه بأكثر من سماحية
+    12–16px فتتفتت مجموعات ``_name_column_rows``؛ (2) سطر OCR المدموج
+    (اسم + مادة + حالة + درجة) يرفضه ``_shape_content`` وحرّاس
+    ``_same_column_rows`` (رقم في السطر، أكثر من 4 كلمات)؛ (3) اسم
+    مؤكد واحد فقط في الجدول والباقي خارج القوائم — الشرط كان اسمين؛
+    (4) لا اسم مؤكد أصلًا وترويسة «الاسم» لا تُستخدم مرساة عمود.
+
+    هنا الدليل مركّب: مرساة (اسم مؤكد واحد أو ترويسة عمود) + ثلاثة
+    صفوف مرشّحة فأكثر في نطاق العمود + دليل جدول (عمود حالة/درجة/
+    واجهة متكرر خارج النطاق في صفين فأكثر، أو ترويسة بأعمدة أخرى).
+    تُخفى كلمات العمود وحدها لا السطر، فلا يُؤكل عمود مجاور؛ وكلمة
+    تتكرر في أغلب الصفوف خارج قلب العمود (مادة/قيمة عمود) تُستبعد
+    وتقصّ النطاق عند منتصف الطريق إليها.
+    """
+    hidden_ids = {id(w) for w in hidden}
+    ordered = [sorted(items, key=lambda w: w["left"])
+               for items in lines.values() if items]
+    if len(ordered) < 3:
+        return []
+
+    # مراسي مؤكدة: أسطر فيها كلمات مخفية أصلًا بقواعد الاسم.
+    anchors = []
+    for items in ordered:
+        here = [w for w in items if id(w) in hidden_ids
+                and _table_candidate(_token(w["text"]))]
+        if here:
+            anchors.append((items, min(w["left"] for w in here),
+                            max(w["left"] + w["width"] for w in here)))
+    # ترويسة عمود اسم: كلمة الترويسة في سطر فيه كلمة عمود أخرى.
+    headers = []
+    for items in ordered:
+        for word in items:
+            token = _token(word["text"]).strip(":：")
+            if token.lower() in _TABLE_NAME_HEADER_WORDS \
+                    or _ar_norm(token) in {_ar_norm(h)
+                                           for h in _TABLE_NAME_HEADER_WORDS}:
+                others = [w for w in items if w is not word
+                          and _token(w["text"])]
+                if others:
+                    headers.append((items, word))
+                break
+    if not anchors and not headers:
+        return []
+
+    def median(values):
+        values = sorted(values)
+        return values[len(values) // 2]
+
+    if anchors:
+        core_left = median([a[1] for a in anchors])
+        core_right = median([a[2] for a in anchors])
+        expand = max(60.0, 0.55 * (core_right - core_left))
+        header_top = (headers[0][1]["top"] + headers[0][1]["height"]
+                      if headers else None)
+    else:
+        _items, word = headers[0]
+        core_left, core_right = word["left"], word["left"] + word["width"]
+        # عمود الاسم أعرض من ترويسته بكثير، والاسم العربي يمتدّ يسارها.
+        expand = 240.0
+        header_top = word["top"] + word["height"]
+    left_bound, right_bound = core_left - expand, core_right + expand
+
+    # صفوف مرشّحة: كلمات مرشّحة مركزها داخل النطاق، في أسطر متميزة.
+    rows = []
+    for items in ordered:
+        top = min(w["top"] for w in items)
+        if header_top is not None and top < header_top:
+            continue
+        if anchors and any(items is a[0] for a in anchors):
+            continue
+        if headers and any(items is h[0] for h in headers):
+            continue
+        inside = [w for w in items
+                  if left_bound <= w["left"] + w["width"] / 2 <= right_bound
+                  and _table_candidate(_token(w["text"]))]
+        if not 1 <= len(inside) <= 4:
+            continue
+        if not any(_AR_WORD.match(_token(w["text"]))
+                   or _NAME_WORD.match(_token(w["text"]))
+                   or _LOWER_NAME_WORD.match(_token(w["text"]))
+                   for w in inside):
+            continue
+        outside = [w for w in items if w not in inside]
+        rows.append({"items": items, "inside": inside, "top": top,
+                     "outside": outside})
+    # صفوف متميزة رأسيًا (سطرا OCR لصف واحد لا يُحسبان صفين).
+    rows.sort(key=lambda r: r["top"])
+    distinct: list[dict] = []
+    for row in rows:
+        height = max(w["height"] for w in row["inside"])
+        if distinct and row["top"] - distinct[-1]["top"] < 0.6 * height:
+            continue
+        distinct.append(row)
+    rows = distinct
+    if len(rows) + len(anchors) < 3 or (len(rows) < 2 and len(anchors) < 2):
+        return []
+
+    # دليل جدول: عمود آخر متكرر (حالة/درجة/واجهة) خارج النطاق،
+    # أو ترويسة متعددة الأعمدة فوق الصفوف مباشرة.
+    def other_column_evidence() -> bool:
+        centres = []
+        evidence_rows = rows + [{"outside": items}
+                                for items, _l, _r in anchors]
+        for row in evidence_rows:
+            for word in row["outside"]:
+                token = _token(word["text"])
+                centre = word["left"] + word["width"] / 2
+                if left_bound <= centre <= right_bound:
+                    continue
+                if any(ch.isdigit() for ch in token) \
+                        or token.lower() in _UI_WORDS or _ar_is_ui(token):
+                    centres.append(centre)
+        return any(sum(1 for c in centres if abs(c - centre) <= 60) >= 2
+                   for centre in centres)
+
+    header_evidence = False
+    if headers and rows:
+        _items, word = headers[0]
+        first_top = min(r["top"] for r in rows)
+        header_evidence = (word["top"] + word["height"] <= first_top
+                           <= word["top"] + 5 * max(1.0, word["height"]))
+    if not other_column_evidence() and not header_evidence:
+        return []
+
+    # كلمة تتكرر في أغلب الصفوف ومركزها خارج قلب العمود قيمةُ عمود
+    # مجاور (مادة مثلًا) لا اسم: تُستبعد، ولا يُقصّ النطاق عن اسم
+    # لمجرد تشابه اللقب داخل القلب.
+    from collections import Counter
+    counts = Counter(_token(w["text"]) for r in rows for w in r["inside"])
+    repeated_outside = {
+        token for token, count in counts.items()
+        if count >= 3 and count >= 0.6 * len(rows)
+        and any(_token(w["text"]) == token
+                and not core_left <= w["left"] + w["width"] / 2 <= core_right
+                for r in rows for w in r["inside"])}
+
+    extra: list[dict] = []
+    # صف المرساة نفسه قد يكون نصف مخفي: لقبه كُشف واسمُه المشوَّه
+    # («برا5 النجار») بقي ظاهرًا بجانب الصندوق — جزئيًا كما رُصد حيًا.
+    anchor_rows = [{"inside": [w for w in items
+                               if left_bound <= w["left"] + w["width"] / 2
+                               <= right_bound
+                               and _table_candidate(_token(w["text"]))]}
+                   for items, _l, _r in anchors]
+    for row in rows + anchor_rows:
+        taken = [w for w in row["inside"]
+                 if _token(w["text"]) not in repeated_outside
+                 and id(w) not in hidden_ids]
+        if taken:
+            extra.extend(taken)
+            names.append(" ".join(_token(w["text"]) for w in taken))
     return extra
 
 
