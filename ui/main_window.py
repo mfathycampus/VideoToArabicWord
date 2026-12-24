@@ -162,6 +162,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         "beam_combo": "أسلوب التفريغ",
         "hf_token_input": "رمز HuggingFace",
         "provider_combo": "مزوّد إعادة الصياغة",
+        "anthropic_model_combo": "نموذج المعالجة",
         "api_key_input": "مفتاح الوصول",
         "preset_combo": "المزوّد المتوافق",
         "base_url_input": "عنوان الخادم",
