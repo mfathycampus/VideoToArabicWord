@@ -29,11 +29,14 @@ BASIC_EXPORTS = [e for e in ALL_EXPORTS
                  if e not in ("scorm", "study", "flashcards")]
 
 # solo=الأساسية، managed=الذكاء الاصطناعي، education=التعليمية والفرق.
-# trial/team طبقتان قديمتان: تبقيان كما كانتا (مفتوحتان، والتجربة بعلامة).
+# قرار محمد 2026-12-24: المجانية تجربة كاملة بلا علامة مائية وكل
+# الخصائص والتصديرات مفتوحة، وسقفها 30 دقيقة معالجة AI شهريًا وجهاز
+# واحد — عمليًا دليل 30 دقيقة أو دليلان أو ثلاثة أقصر. التصدير محلي
+# ففتحه لا يرفع كلفة المعالجة، والسقف بالدقائق هو الحاجز وحده.
 TIER_ENTITLEMENTS: dict[str, Entitlements] = {
-    "free": {"exports": ["pdf"], "scorm": False, "education": False,
-             "batch": False, "translation": False, "screen_guide": False,
-             "screen_guide_trial_uses": 0, "watermark": True,
+    "free": {"exports": ALL_EXPORTS, "scorm": True, "education": True,
+             "batch": True, "translation": True, "screen_guide": True,
+             "screen_guide_trial_uses": 0, "watermark": False,
              "devices": 1, "managed_minutes": 30},
     "solo": {"exports": BASIC_EXPORTS, "scorm": False, "education": False,
              "batch": True, "translation": True, "screen_guide": False,
@@ -46,7 +49,7 @@ TIER_ENTITLEMENTS: dict[str, Entitlements] = {
                   "screen_guide_trial_uses": 0, "watermark": False, "devices": 5, "managed_minutes": 1800},
     "trial": {"exports": ALL_EXPORTS, "scorm": True, "education": True,
               "batch": True, "translation": True, "screen_guide": True,
-              "screen_guide_trial_uses": 0, "watermark": True,
+              "screen_guide_trial_uses": 0, "watermark": False,
               "devices": 1, "managed_minutes": 0},
     "team": {"exports": ALL_EXPORTS, "scorm": True, "education": True,
              "batch": True, "translation": True, "screen_guide": True,
@@ -62,7 +65,7 @@ _LEGACY: Entitlements = {"exports": ALL_EXPORTS, "scorm": True,
 _CLOSED: Entitlements = {"exports": ["pdf"], "scorm": False,
                          "education": False, "batch": False,
                          "translation": False, "screen_guide": False,
-                         "screen_guide_trial_uses": 0, "watermark": True,
+                         "screen_guide_trial_uses": 0, "watermark": False,
                          "devices": 1, "managed_minutes": 0}
 
 _FEATURE_AR = {"scorm": "حزم SCORM", "study": "دليل المذاكرة", "flashcards": "بطاقات Anki", "education": "الحزمة التعليمية",
@@ -94,9 +97,10 @@ def resolve(tier: str, extra: dict | None = None) -> Entitlements:
             value = signed.get(key)
             if isinstance(value, int) and not isinstance(value, bool):
                 target[key] = value
-    if (extra or {}).get("watermark") is not None:
-        base["watermark"] = bool((extra or {})["watermark"]) or base["watermark"]
-    if tier in ("free", "solo", "managed"):
+    # العلامة المائية أُلغيت بقرار محمد 2026-12-24 لكل الطبقات، حتى لو
+    # حمل عقد قديم watermark=True موقّعًا.
+    base["watermark"] = False
+    if tier in ("solo", "managed"):
         # «سجّلني» والتعليم للتعليمية والفرق فقط، حتى لو وقّع عقد أوسع.
         base["screen_guide"] = False
         base["screen_guide_trial_uses"] = 0
@@ -105,10 +109,11 @@ def resolve(tier: str, extra: dict | None = None) -> Entitlements:
         base["exports"] = [e for e in base["exports"]
                            if e not in ("scorm", "study", "flashcards")]
     if tier == "free":
-        # سقفٌ صارم للمجانية: عقدٌ قديم/موقّع بصلاحيات أوسع لا يفتح ما
-        # خارج الاتفاق (PDF فقط بعلامة، جهاز واحد، بلا «سجّلني» إطلاقًا).
+        # المجانية كاملة الخصائص بلا علامة؛ سقفها الصارم الوحيد 30 دقيقة
+        # شهريًا وجهاز واحد، ولا يضيّقها عقد قديم وقّع PDF فقط بعلامة
+        # ولا يوسّعها عقد وقّع دقائق/أجهزة أكثر.
         free = TIER_ENTITLEMENTS["free"]
-        base = {**free, "exports": ["pdf"]}
+        base = {**free, "exports": list(ALL_EXPORTS)}
     return base
 
 
@@ -130,10 +135,7 @@ def upgrade_message(feature: str) -> str:
                 else "التعليمية والفرق")
         return (f"{_FEATURE_AR[feature]} متاحة في باقة «{plan}». "
                 "رقِّ باقتك من https://getmaeen.com لتفعيلها.")
-    if feature in ("docx", "word"):
-        return ("مستند Word القابل للتحرير غير متاح في الباقة المجانية؛ "
-                "مخرجها PDF فقط بعلامة مائية. رقِّ إلى «الأساسية» من "
-                "https://getmaeen.com لفتح Word وكل التصديرات بلا علامة.")
     return (f"تصدير «{feature}» غير متاح في باقتك الحالية؛ يفتحه "
-            "الاشتراك في «الأساسية» فأعلى من https://getmaeen.com "
-            "(المجانية PDF فقط بعلامة مائية).")
+            "الاشتراك في «الأساسية» فأعلى من https://getmaeen.com. "
+            "المجانية كاملة الخصائص بلا علامة مائية بسقف 30 دقيقة "
+            "معالجة شهريًا وجهاز واحد، والترقية ترفع الدقائق والأجهزة.")

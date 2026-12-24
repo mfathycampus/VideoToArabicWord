@@ -136,11 +136,9 @@ def test_file_is_pure_chapter_list_pasteable_whole(tmp_path):
 
 
 # ── بوابة الباقة المجانية ────────────────────────────────────────────
-def test_free_plan_cannot_export_chapters_paid_can():
-    assert not can_export(resolve("free"), "chapters")
-    # عقد مجاني موقّع بصلاحيات أوسع لا يفتح الفصول أيضًا
-    widened = resolve("free", {"entitlements": {"exports": ["pdf", "chapters"]}})
-    assert not can_export(widened, "chapters")
+def test_free_plan_can_export_chapters_like_paid():
+    # المجانية كاملة الخصائص بقرار محمد 2026-12-24.
+    assert can_export(resolve("free"), "chapters")
     for tier in ("solo", "managed", "education"):
         assert can_export(resolve(tier), "chapters"), tier
 

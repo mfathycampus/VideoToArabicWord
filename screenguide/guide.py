@@ -441,7 +441,7 @@ def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None):
 
 def write_guide(guide: Guide, config, *, formats: Optional[List[str]] = None,
                 infographics: bool = True, log: Optional[Log] = None) -> GuideOutputs:
-    """يكتب الدليل كاملًا بحسب الباقة: Word وصيغه، أو PDF موسوم فقط للمجانية."""
+    """يكتب الدليل كاملًا بحسب الباقة: Word وصيغه بلا علامة."""
     from config.schemas import VideoMetadata
     from document.exporters import ExportContext, write_exports
     from document.word_generator import DocumentGenerator
@@ -453,7 +453,7 @@ def write_guide(guide: Guide, config, *, formats: Optional[List[str]] = None,
     if not getattr(getattr(config, "screen_guide", None), "enabled", True):
         raise ValueError("«سجّلني» معطّل بسياسة الجهاز أو إعداداته.")
     if not allowed:
-        # «سجّلني» للتعليمية والفرق فقط — المجانية مقفلة تمامًا بلا تجربة.
+        # «سجّلني» للمجانية والتعليمية والفرق؛ الأساسية/الذكاء مقفلتان.
         raise ValueError(app_gate.upgrade_message("screen_guide"))
     guide.folder.mkdir(parents=True, exist_ok=True)
     images_dir = guide.folder / "keyframes"

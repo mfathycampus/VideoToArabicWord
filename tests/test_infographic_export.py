@@ -63,11 +63,11 @@ def test_export_choice_is_visible_in_main_window():
     assert '("infographic", "إنفوجرافيك"' in source
 
 
-def test_infographic_allowed_on_paid_plans_not_free():
+def test_infographic_allowed_on_all_plans_including_free():
     from licensing.entitlements import resolve
 
     assert "infographic" in resolve("solo")["exports"]
-    assert "infographic" not in resolve("free")["exports"]
+    assert "infographic" in resolve("free")["exports"]
 
 
 def test_card_without_screenshot_borrows_neighbour(tmp_path):

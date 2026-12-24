@@ -587,9 +587,10 @@ def test_deleted_first_last_and_stale_outputs(tmp_path):
     assert not list(guide.folder.glob("*.docx"))
 
 
-def test_entitlements_screen_guide_education_only():
+def test_entitlements_screen_guide_free_and_education():
     from licensing.entitlements import resolve
-    for tier in ("free", "solo", "managed"):
+    assert resolve("free")["screen_guide"] is True
+    for tier in ("solo", "managed"):
         ent = resolve(tier, {"entitlements": {"screen_guide": True,
                                               "screen_guide_trial_uses": 3}})
         assert ent["screen_guide"] is False
