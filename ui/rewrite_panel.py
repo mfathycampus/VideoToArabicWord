@@ -376,6 +376,10 @@ class RewritePanelMixin:
 
         row.addWidget(QLabel("المزوّد:"))
         self.study_provider = QComboBox()
+        # لا يفرض أطول اسم مزوّد عرض الصف كله (قصّ أفقي عند 900 بخطوط أوسع).
+        self.study_provider.setMinimumContentsLength(14)
+        self.study_provider.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         for key, label in provider_choices(self._managed_allowed()):
             self.study_provider.addItem(label, key)
         index = self.study_provider.findData(self.config.study.provider)
