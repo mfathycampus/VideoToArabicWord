@@ -99,6 +99,9 @@ class RewritePanelMixin:
         form.setContentsMargins(0, 0, 0, 0)
 
         self.preset_combo = QComboBox()
+        self.preset_combo.setMinimumContentsLength(16)
+        self.preset_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         for preset in COMPAT_PRESETS:
             self.preset_combo.addItem(preset.label, preset.key)
         index = self.preset_combo.findData(rewrite.preset or "openai")

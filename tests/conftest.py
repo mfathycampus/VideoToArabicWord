@@ -89,7 +89,9 @@ def pytest_runtest_logreport(report):
     # يُحلَّل إن سبقه حرف تقدم pytest (‏E::error) على السطر نفسه.
     import sys
 
-    sys.__stdout__.write(f"\n::error title=FAILED TEST::{report.nodeid}\n")
+    detail = str(report.longrepr).replace("\n", " ")[-400:]
+    sys.__stdout__.write(
+        f"\n::error title=FAILED TEST::{report.nodeid} :: {detail}\n")
     sys.__stdout__.flush()
 
 

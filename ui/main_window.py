@@ -295,7 +295,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         card.setObjectName("card")
         theme.shadow(card)
         box = QVBoxLayout(card)
-        box.setContentsMargins(28, 24, 28, 24)
+        box.setContentsMargins(24, 24, 24, 24)
         box.setSpacing(16)
 
         title = QLabel("حوّل تسجيلك إلى مستند جاهز")
@@ -424,6 +424,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         self.engine_combo = QComboBox()
         self.engine_combo.setMaximumWidth(520)
+        self.engine_combo.setMinimumContentsLength(16)
+        self.engine_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         for name in names:
             info = infos.get(name)
             if info is None:
@@ -453,6 +456,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         profile_row = QHBoxLayout()
         self.profile_combo = QComboBox()
         self.profile_combo.setMaximumWidth(520)
+        self.profile_combo.setMinimumContentsLength(16)
+        self.profile_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         for key, label in profile_choices():
             profile = PROFILES[key]
             suffix = "" if profile.measured else "  (قيم مبدئية)"
@@ -482,6 +488,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         model_row = QHBoxLayout()
         self.model_combo = QComboBox()
         self.model_combo.setMaximumWidth(520)
+        self.model_combo.setMinimumContentsLength(16)
+        self.model_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         for spec in AVAILABLE_MODELS:
             self.model_combo.addItem(self._model_item_text(spec), spec.name)
         # يُستعاد المحفوظ قبل ربط الإشارة: كانت القائمة تبدأ دائمًا بأوّل
@@ -508,6 +517,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         beam_row.addWidget(QLabel("أسلوب التفريغ:"))
         self.beam_combo = QComboBox()
         self.beam_combo.setMaximumWidth(520)
+        self.beam_combo.setMinimumContentsLength(16)
+        self.beam_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.beam_combo.addItem("دقيق (الافتراضي)", 5)
         self.beam_combo.addItem(
             f"سريع — أسرع ~{GREEDY_SPEEDUP:.2f}×", 1)
@@ -563,6 +575,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         provider_row.addWidget(QLabel("المزوّد:"))
         self.provider_combo = QComboBox()
         self.provider_combo.setMaximumWidth(520)
+        self.provider_combo.setMinimumContentsLength(16)
+        self.provider_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         from ai.providers import provider_choices
         for value, label in provider_choices(self._managed_allowed()):
             self.provider_combo.addItem(label, value)
@@ -843,7 +858,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         card.setObjectName("card")
         theme.shadow(card)
         run_layout = QVBoxLayout(card)
-        run_layout.setContentsMargins(28, 22, 28, 22)
+        run_layout.setContentsMargins(24, 22, 24, 22)
         run_layout.setSpacing(14)
 
         head = QHBoxLayout()
@@ -1458,9 +1473,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         bar = QWidget()
         bar.setObjectName("sidebar")
-        bar.setFixedWidth(208)
+        bar.setFixedWidth(184)
         column = QVBoxLayout(bar)
-        column.setContentsMargins(20, 28, 20, 22)
+        column.setContentsMargins(16, 28, 16, 22)
         column.setSpacing(6)
 
         assets = Path(__file__).resolve().parents[1] / "assets"
@@ -1870,6 +1885,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         row = QHBoxLayout()
         self.logo_combo = QComboBox()
         self.logo_combo.setMaximumWidth(520)
+        self.logo_combo.setMinimumContentsLength(16)
+        self.logo_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         for key, (label, _light, _dark) in CHOICES.items():
             self.logo_combo.addItem(label, key)
         row.addWidget(self.logo_combo, 1)
