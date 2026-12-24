@@ -1363,18 +1363,18 @@ def student_table_guard(words: Iterable[dict]) -> dict:
             token = _guard_token(first)
             if not token.isdigit() or not 1 <= int(token) <= 99:
                 continue
-            cluster: list[dict] = []
+            name_cluster: list[dict] = []
             for word in row[1:]:
                 if not _alpha_like(_token(word["text"])):
                     break
-                if cluster and word["left"] - (
-                        cluster[-1]["left"]
-                        + cluster[-1]["width"]) > 80:
+                if name_cluster and word["left"] - (
+                        name_cluster[-1]["left"]
+                        + name_cluster[-1]["width"]) > 80:
                     break
-                cluster.append(word)
-            if cluster and cluster[0]["left"] - (
+                name_cluster.append(word)
+            if name_cluster and name_cluster[0]["left"] - (
                     first["left"] + first["width"]) <= 80:
-                numbered_rows.append((int(token), row, cluster))
+                numbered_rows.append((int(token), row, name_cluster))
         # أطول تتابع متصل
         best: list = []
         run: list = []
@@ -1477,9 +1477,9 @@ def student_table_guard(words: Iterable[dict]) -> dict:
                     continue
                 if row_top - label_bottom > 3.5 * height:
                     break
-                alpha = [w for w in row
-                         if _alpha_like(_token(w["text"]))]
-                if not alpha:
+                alpha_words = [w for w in row
+                               if _alpha_like(_token(w["text"]))]
+                if not alpha_words:
                     continue
                 label_value_found = True
                 row_height = max(w["height"] for w in row)
