@@ -1473,7 +1473,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         bar = QWidget()
         bar.setObjectName("sidebar")
-        bar.setFixedWidth(184)
+        bar.setFixedWidth(172)
         column = QVBoxLayout(bar)
         column.setContentsMargins(16, 28, 16, 22)
         column.setSpacing(6)

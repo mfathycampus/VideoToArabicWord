@@ -7,7 +7,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6.QtWidgets")
 
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from config.settings import AppConfig  # noqa: E402
 
@@ -40,9 +40,18 @@ def test_no_horizontal_clipping_at_narrow_width(app, window):
             app.processEvents()
             page = window.pages.widget(index)
             inner = page.widget()
+            widest = sorted(
+                inner.findChildren(QWidget),
+                key=lambda w: w.minimumSizeHint().width(),
+                reverse=True)[:8]
+            detail = "; ".join(
+                f"{type(w).__name__}:{w.minimumSizeHint().width()}:"
+                f"{getattr(w, 'text', lambda: '')()[:40]!r}"
+                for w in widest)
             assert inner.minimumSizeHint().width() <= page.viewport().width() + 2, (
                 f"قصّ أفقي عند {width} صفحة {index}: "
-                f"{inner.minimumSizeHint().width()} > {page.viewport().width()}")
+                f"{inner.minimumSizeHint().width()} > {page.viewport().width()} "
+                f"| widest: {detail}")
 
 
 def test_export_and_toggles_use_grids(app, window):
