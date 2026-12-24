@@ -1,3 +1,7 @@
+## 1.30.9 — إصدار تلقائي (2026-12-24)
+
+- Merge pull request #101 from mfathycampus/fix/redact-student-names
+
 ## 1.30.8 — إصدار تلقائي (2026-12-24)
 
 - Merge pull request #100 from mfathycampus/fix/diarize-turns-output
