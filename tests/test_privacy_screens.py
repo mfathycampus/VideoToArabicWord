@@ -293,3 +293,19 @@ def test_unscanned_frames_are_reported_not_assumed_safe():
     assert host._withhold_sensitive(frames) == []
     assert "لم تُفحص 1 من 1 لقطة" in host._plan_notes[0]
     assert "حُجبت عن المستند" in host._plan_notes[0]
+
+
+def test_name_column_covered_on_every_id_row_even_partial_name():
+    """اسم جزئي بحرف صغير بقي ظاهرًا في PowerSchool (2026-12-24):
+    عمود الاسم المعروف من صفين يُغطّى في الصف الثالث أيضًا."""
+    words = []
+    for i, top in enumerate([380, 444]):
+        words += [_w("13111819712", 300, line=(1, 1, i), top=top),
+                  _w("Khalid", 900, line=(1, 1, i), top=top),
+                  _w("Alqahtani", 960, line=(1, 1, i), top=top)]
+    words += [_w("13111819713", 300, line=(1, 1, 2), top=508),
+              _w("alqaht", 900, line=(1, 1, 2), top=508)]
+    boxes, _counts, _scrub = find_sensitive_boxes(words)
+    assert any(b["left"] <= 900 and b["left"] + b["width"] >= 960
+               and b["top"] <= 515 <= b["top"] + b["height"]
+               for b in boxes)

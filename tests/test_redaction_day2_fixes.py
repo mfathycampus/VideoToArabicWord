@@ -133,14 +133,17 @@ def test_instruction_line_merged_with_a_name_keeps_the_instruction():
 
 def test_avatar_box_shrinks_before_a_signature_label(tmp_path):
     image = tmp_path / "shot.png"
-    Image.new("RGB", (1280, 720), "white").save(image)
+    from PIL import ImageDraw
+    canvas = Image.new("RGB", (1280, 720), "white")
+    ImageDraw.Draw(canvas).rectangle([990, 490, 1010, 510], fill=(0, 0, 0))
+    canvas.save(image)
     words = [_w("محمد", 1040, line=1, top=479, width=80, height=39),
              _w("فتحي", 968, line=1, top=479, width=64, height=39),
              _w("التوقيع:", 1197, line=1, top=484, width=59, height=22)]
     redact_keyframe(image, words, "محمد فتحي التوقيع:")
     with Image.open(image) as out:
         assert out.getpixel((1210, 495)) == (255, 255, 255)   # الوسم يبقى
-        assert out.getpixel((1000, 498)) == (38, 42, 52)      # الاسم يُطمس
+        assert out.getpixel((1000, 498)) == (255, 255, 255)  # الاسم يُطمس بلون الخلفية
 
 
 def test_scrub_removes_names_despite_commas_and_labels():

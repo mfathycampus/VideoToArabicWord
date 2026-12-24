@@ -13,8 +13,9 @@
     * الناتج يُحفظ في ملف منفصل ``rewritten.json``.
     * كل قسم يحمل ``segment_ids`` المصدر — التتبّع ممكن دائمًا.
     * لا صورة تُفقد: الصور تُحقن بالزمن بعد إعادة الصياغة.
-    * عند فشل النموذج في أي دفعة، تُستخدم الدفعة الخام بدلًا منها
-      بدل إسقاطها.
+    * عند فشل النموذج في أي دفعة لا يخرج نصّها الخام في المستند
+      العربي (Q-2، 2026-12-24): يخرج تنبيه عربي صريح بتوقيت المقطع،
+      والخام محفوظ في ``transcription.json`` لمن يحتاجه.
 """
 from __future__ import annotations
 
@@ -210,6 +211,28 @@ def _looks_like_person(text: str) -> bool:
     from video.redact import looks_like_person_name
 
     return looks_like_person_name(text)
+
+
+def _arabic_paragraphs(parsed: Optional[dict]) -> List[str]:
+    """فقرات النموذج بعد إسقاط الخام اللاتيني غير المُعاد صياغته (Q-2).
+
+    نموذج يعيد شظية التفريغ الإنجليزية كما هي لم يُعد الصياغة؛
+    إبقاؤها يخرج قسمًا إنجليزيًا خامًا في مستند عربي (رُصد 2026-12-23).
+    إسقاطها يجعل الدفعة «بلا فقرات» فتُعاد المحاولة بطلب العربية،
+    وإن فشلت خرج تنبيه عربي لا الخام.
+    """
+    from document.titles import looks_like_raw_latin
+
+    if not parsed:
+        return []
+    paragraphs = [p.strip() for p in parsed.get("paragraphs", [])
+                  if isinstance(p, str) and p.strip()]
+    kept = [p for p in paragraphs if not looks_like_raw_latin(p)]
+    if len(kept) < len(paragraphs):
+        logger.warning(
+            f"أُسقطت {len(paragraphs) - len(kept)} فقرة لاتينية خام "
+            "غير مُعاد صياغتها بالعربية.")
+    return kept
 
 
 def raw_paragraphs(segments: List[AudioSegment],
@@ -454,10 +477,7 @@ class TranscriptRewriter:
             # سبب لا يُمكّنه من فعل شيء — مفتاح؟ شبكة؟ نموذج؟
             self._last_failure = f"{type(exc).__name__}: {exc}"
 
-        paragraphs = []
-        if parsed:
-            paragraphs = [p.strip() for p in parsed.get("paragraphs", [])
-                          if isinstance(p, str) and p.strip()]
+        paragraphs = _arabic_paragraphs(parsed)
 
         if not paragraphs and not failed:
             # ردٌّ سليم بلا فقرات: رُصد على أوّل دفعة من تسجيلٍ عامّيّ مشوَّه
@@ -469,20 +489,24 @@ class TranscriptRewriter:
                 retry = self._ask(
                     f"{context}التفريغ الخام (يبدأ عند {start}):\n\n{source}{note}"
                     "\n\nتنبيه: أعِد JSON صالحًا فقط بالشكل المطلوب، وفيه فقرةٌ "
-                    "واحدة على الأقل تلخّص ما يُفهم من هذا المقطع بمساعدة السياق، "
-                    "ولو جملة قصيرة، وضع [غير واضح] مكان ما لا يُفهم. لا تُعِد "
-                    "paragraphs فارغة.", f"{start}_retry")
+                    "واحدة على الأقل **بالعربية** تلخّص ما يُفهم من هذا المقطع "
+                    "بمساعدة السياق، ولو جملة قصيرة، وضع [غير واضح] مكان ما لا "
+                    "يُفهم. لا تُعِد paragraphs فارغة ولا نصًّا إنجليزيًا خامًا.",
+                    f"{start}_retry")
                 if retry:
                     parsed = retry
-                    paragraphs = [p.strip() for p in retry.get("paragraphs", [])
-                                  if isinstance(p, str) and p.strip()]
+                    paragraphs = _arabic_paragraphs(retry)
             except FatalProviderError:
                 raise
             except Exception as exc:
                 logger.warning(f"دفعة {start}: فشلت المحاولة الثانية: {exc}")
 
         if not paragraphs:
-            # لا نُسقط المحتوى أبدًا: نرجع إلى النص الخام لهذه الدفعة.
+            # Q-2 (2026-12-24): لا فقرة تفريغ خام في المخرج العربي —
+            # كان السقوط إلى الخام يُخرج قسمًا إنجليزيًا كما قيل في
+            # مستند يُسلَّم لعميل. البديل تنبيه عربي صريح بتوقيت
+            # المقطع؛ الخام محفوظ في transcription.json، ومعرّفات
+            # المقاطع تبقى على كتلة التنبيه فلا يضيع التتبّع.
             #
             # **و``failed`` تُرفع هنا أيضًا** — وهذا إصلاح عطلٍ رُصد على
             # مخرج حقيقي: كانت تُرفع عند الاستثناء وحده، فردٌّ سليم
@@ -491,8 +515,12 @@ class TranscriptRewriter:
             # الدفعات» لا يُطلق أبدًا، فيخرج المستند خامًا بالكامل
             # موسومًا ``ai:`` — ويُطبع على غلافه «صياغة النص: ai:…».
             logger.warning(
-                f"دفعة {start}: ردٌّ بلا فقرات — استُخدم النص الخام.")
-            paragraphs = raw_paragraphs(batch) or [source]
+                f"دفعة {start}: ردٌّ بلا فقرات عربية — خرج تنبيه صريح "
+                "بدل النص الخام.")
+            end = seconds_to_display(batch[-1].end)
+            paragraphs = [
+                f"[تعذّرت إعادة صياغة هذا المقطع آليًا — راجع التسجيل "
+                f"من {start} إلى {end}.]"]
             parsed = parsed or {}
             failed = True
             self._last_failure = self._last_failure or "ردٌّ بلا فقرات قابلة للاستعمال"
@@ -507,6 +535,10 @@ class TranscriptRewriter:
             text = strip_enumeration(str(item.get("caption", "")).strip())
             if not (stamp and text):
                 continue
+            from document.titles import is_garbage_title
+
+            if is_garbage_title(text):
+                continue          # تعليق قمامة واجهة: يسقط إلى تعليق OCR
             flagged = unsupported_in_text(text, corpus)
             if flagged["latin"] or flagged["numbers"]:
                 continue          # تعليق مخترع: يسقط إلى تعليق OCR
@@ -516,10 +548,14 @@ class TranscriptRewriter:
                 continue
             captions[key] = text
 
+        from document.titles import looks_like_raw_latin
+
         raw_steps = [x.strip() for x in ((parsed or {}).get("steps") or [])
-                     if isinstance(x, str) and x.strip()]
+                     if isinstance(x, str) and x.strip()
+                     and not looks_like_raw_latin(x)]
         raw_notes = [x.strip() for x in ((parsed or {}).get("notes") or [])
-                     if isinstance(x, str) and x.strip()]
+                     if isinstance(x, str) and x.strip()
+                     and not looks_like_raw_latin(x)]
         sequence = clean_step_sequence(
             [{"kind": "step", "text": x} for x in raw_steps]
             + [{"kind": "note", "text": x} for x in raw_notes])
@@ -561,13 +597,17 @@ class TranscriptRewriter:
                     cleaned_paragraphs.append(" ".join(kept))
             paragraphs = cleaned_paragraphs
 
+        from document.titles import is_garbage_title
+
         title = (parsed.get("title") or "").strip() if parsed else ""
-        if not title or is_generic_title(title) or _is_person_text(title):
+        if not title or is_generic_title(title) or _is_person_text(title) \
+                or is_garbage_title(title):
             title = derived_section_title(steps) or \
                 self._fallback_title(figures, batch[0].start)
         summary = (parsed.get("summary") or "").strip() if parsed else ""
         flagged = unsupported_in_text(summary, corpus)
-        if flagged["latin"] or flagged["numbers"]:
+        if flagged["latin"] or flagged["numbers"] \
+                or looks_like_raw_latin(summary):
             summary = ""
 
         return {
@@ -698,17 +738,21 @@ class TranscriptRewriter:
         # عنوانٌ يصف **عجز النموذج** لا محتوى المحاضرة يُرفض. رُصد
         # حرفيًّا على مخرج حقيقي: خرج المستند بعنوان «مقطع زمني بدون
         # محتوى» مطبوعًا على غلافه وفي رأس كل صفحة.
+        from document.titles import is_garbage_title, looks_like_raw_latin
+
         title = (parsed.get("title") or "").strip()
-        if title and _is_degenerate_title(title):
+        if title and (_is_degenerate_title(title) or is_garbage_title(title)):
             logger.warning(
                 f"عنوانٌ يصف الفراغ لا المحتوى («{title}») — "
                 f"استُعمل اسم الملفّ بدلًا منه.")
             title = ""
+        abstract = (parsed.get("abstract") or "").strip()
         return {
             "title": title or fallback_title,
-            "abstract": (parsed.get("abstract") or "").strip(),
+            "abstract": "" if looks_like_raw_latin(abstract) else abstract,
             "key_points": [p.strip() for p in parsed.get("key_points", [])
-                           if isinstance(p, str) and p.strip()][:6],
+                           if isinstance(p, str) and p.strip()
+                           and not looks_like_raw_latin(p)][:6],
         }
 
     #: سقف نصّ الشاشة المُرسَل مع الدفعة الواحدة — سياقٌ لا حمولة.

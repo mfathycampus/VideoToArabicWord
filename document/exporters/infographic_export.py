@@ -45,7 +45,10 @@ def _section_picture(section, images_dir: Path) -> Optional[bytes]:
                 # إعادة ترميز بلا EXIF كما بقية المصدّرات، لا بايتات خام.
                 from document.privacy import stripped_image_bytes
 
-                return stripped_image_bytes(path)
+                picture = stripped_image_bytes(path)
+                if picture:
+                    return picture
+                # لقطة تالفة لا تحجب سليمة بعدها في القسم نفسه.
     return None
 
 
@@ -61,6 +64,25 @@ def build_poster(plan: DocumentPlan, images_dir: Path):
             f"الإنفوجرافيك: {len(sections)} قسمًا، يُعرض أول {MAX_CARDS} "
             "في الملصق والمستند يحتفظ بالكل.")
         sections = sections[:MAX_CARDS]
+    # قسم بلا لقطة (زمني، أو حُجبت لقطته للخصوصية) كان يخرج بطاقة
+    # نصية فارغة الشكل (بطاقة 14 في مخرج 2026-12-24). يستعير أقرب
+    # لقطة قسم مجاور من التسجيل نفسه — السابق أولًا وغير المستعملة
+    # أولًا — بدل فراغ؛ وخطة بلا لقطات أصلًا تبقى نصية كما هي.
+    pictures = [_section_picture(section, images_dir)
+                for section in sections]
+    used = {id(picture) for picture in pictures if picture}
+    for index, picture in enumerate(pictures):
+        if picture:
+            continue
+        for distance in range(1, len(sections)):
+            neighbours = [pictures[j] for j in
+                          (index - distance, index + distance)
+                          if 0 <= j < len(sections) and pictures[j]]
+            fresh = [n for n in neighbours if id(n) not in used]
+            if fresh or neighbours:
+                pictures[index] = (fresh or neighbours)[0]
+                used.add(id(pictures[index]))
+                break
     steps: List[PosterStep] = []
     for index, section in enumerate(sections, start=1):
         title = _clip(section.title, 90)
@@ -68,7 +90,7 @@ def build_poster(plan: DocumentPlan, images_dir: Path):
         instruction = f"{title} — {text}" if text else title
         steps.append(PosterStep(
             number=index, instruction=instruction,
-            picture=_section_picture(section, images_dir)))
+            picture=pictures[index - 1]))
     return Poster(title=_clip(plan.title, 120) or "إنفوجرافيك",
                   steps=steps, results=[_clip(p, 160)
                                         for p in plan.key_points[:3]])

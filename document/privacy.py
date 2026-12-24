@@ -387,7 +387,68 @@ def scrub_plan(plan, *, anonymize: bool = True,
             block.bullets = [scrub_value(b, names, detect_names=anonymize) for b in block.bullets]
             block.caption = scrub_value(block.caption, names, detect_names=anonymize)
             block.ocr_text = scrub_value(block.ocr_text, names, detect_names=anonymize)
+    _gate_garbage_text(clean)
     return clean
+
+
+#: بديل فقرة خام أُسقطت عند بوابة التصدير — صريح لا صامت.
+RAW_LATIN_PLACEHOLDER = (
+    "[حُذف مقطع غير مُعاد صياغته بالعربية من هذا الموضع — "
+    "راجع التسجيل عند هذا التوقيت.]")
+
+
+def _gate_garbage_text(plan) -> None:
+    """حارس أخير Q-2 عند كل مصدّر: صفر عنوان قمامة وصفر فقرة خام.
+
+    الإصلاح الأصلي عند المنبع (المخطّط/الصياغة)، لكن خطة محفوظة قديمة
+    تُعاد بناؤها بـ``--rebuild`` تحمل قمامة أمس: «@ = Firefox Edit View
+    History Bookmarks» عنوانًا وشظية إنجليزية فقرةً. هذه البوابة تمرّ
+    بها كل صيغة (Word/PDF/إنفوجرافيك/شرائح/HTML/SCORM) فلا تنساها
+    صيغة. الفقرة اللاتينية تُستبدل فقط في مستند عربي الغالبية —
+    مستند إنجليزي مقصود لا يُفرَّغ.
+    """
+    from document.titles import is_garbage_title, looks_like_raw_latin
+
+    if is_garbage_title(plan.title):
+        plan.title = "تفريغ تسجيل"
+    body = " ".join(
+        [plan.abstract or ""]
+        + [f"{s.title} {s.summary}" for s in plan.sections]
+        + [b.text for s in plan.sections for b in s.blocks])
+    arabic = sum(1 for ch in body if "؀" <= ch <= "ۿ")
+    latin = sum(1 for ch in body if ch.isascii() and ch.isalpha())
+    # مستند عربي فيه قسم خام إنجليزي طويل قد تتجاوز لاتينيّته عربيّته؛
+    # العتبة ثلث الحروف عربية على الأقل، ومستند إنجليزي مقصود
+    # (ملخّصه العربي وحده) دونها بكثير.
+    arabic_doc = arabic >= 80 and arabic * 2 >= latin
+    ordinals = ("الأول", "الثاني", "الثالث", "الرابع", "الخامس", "السادس",
+                "السابع", "الثامن", "التاسع", "العاشر", "الحادي عشر",
+                "الثاني عشر")
+    for index, section in enumerate(plan.sections, start=1):
+        if is_garbage_title(section.title):
+            name = ordinals[index - 1] if index <= len(ordinals) else str(index)
+            stamp = section.start_timestamp or 0.0
+            section.title = (f"القسم {name} — من "
+                             f"{int(stamp) // 3600:02d}:"
+                             f"{int(stamp) % 3600 // 60:02d}:"
+                             f"{int(stamp) % 60:02d}")
+            logger.warning(
+                f"عنوان قسم قمامة استُبدل بترتيبي عند التصدير: {section.title}")
+        if arabic_doc and looks_like_raw_latin(section.summary):
+            section.summary = ""
+        for block in section.blocks:
+            if block.caption and is_garbage_title(block.caption):
+                stamp = block.timestamp or section.start_timestamp or 0.0
+                block.caption = (f"لقطة عند {int(stamp) // 3600:02d}:"
+                                 f"{int(stamp) % 3600 // 60:02d}:"
+                                 f"{int(stamp) % 60:02d}")
+            if not arabic_doc:
+                continue
+            if block.kind in ("paragraph", "step", "note") \
+                    and looks_like_raw_latin(block.text):
+                block.text = RAW_LATIN_PLACEHOLDER
+            block.bullets = [b for b in block.bullets
+                             if not looks_like_raw_latin(b)]
 
 
 def scrub_metadata(metadata, *, anonymize: bool = True,

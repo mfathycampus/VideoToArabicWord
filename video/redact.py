@@ -692,6 +692,7 @@ def blur_boxes(image_path: Path, boxes: list[dict], pad: int = 3) -> bool:
 
     with Image.open(image_path) as source:
         image = source.convert("RGB")
+    original = image.copy()
     draw = ImageDraw.Draw(image)
     for box in boxes:
         # سقف للهامش: صندوق QR ارتفاعه مئات البكسلات، وهامش ربع ارتفاعه
@@ -703,7 +704,31 @@ def blur_boxes(image_path: Path, boxes: list[dict], pad: int = 3) -> bool:
         bottom = min(image.height, int(box["top"] + box["height"]) + margin)
         if right - left < 2 or bottom - top < 2:
             continue
-        draw.rectangle([left, top, right - 1, bottom - 1], fill=(38, 42, 52))
+        # التعبئة بلون خلفية الصندوق نفسه (وسيط محيطه في الأصل) لا
+        # كتلة سوداء قبيحة على واجهة بيضاء (مخرج 2026-12-24).
+        # التغطية كاملة كما هي — المستطيل كله يُملأ، والإطار المدوَّر
+        # زينة فوقه لا بديل عنه، فلا ينجو بكسل من الأصل.
+        ring = []
+        for x in range(max(0, left - 2), min(image.width, right + 2), 4):
+            if top >= 2:
+                ring.append(original.getpixel((x, top - 2)))
+            if bottom + 1 < image.height:
+                ring.append(original.getpixel((x, bottom + 1)))
+        for y in range(max(0, top - 2), min(image.height, bottom + 2), 4):
+            if left >= 2:
+                ring.append(original.getpixel((left - 2, y)))
+            if right + 1 < image.width:
+                ring.append(original.getpixel((right + 1, y)))
+        if ring:
+            fill = tuple(sorted(px[ch] for px in ring)[len(ring) // 2]
+                         for ch in range(3))
+        else:
+            fill = (38, 42, 52)
+        draw.rectangle([left, top, right - 1, bottom - 1], fill=fill)
+        edge = tuple(max(0, min(255, int(c * 0.82))) for c in fill)
+        radius = max(2, min(8, (bottom - top) // 3))
+        draw.rounded_rectangle([left, top, right - 1, bottom - 1],
+                               radius=radius, outline=edge, width=1)
     suffix = image_path.suffix.lower()
     if suffix in (".jpg", ".jpeg"):
         image.save(image_path, quality=88)

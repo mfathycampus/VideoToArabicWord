@@ -673,9 +673,13 @@ class OutputsMixin:
             return keyframes
         stamps = "، ".join(
             f"{int(k.timestamp) // 60}:{int(k.timestamp) % 60:02d}" for k in withheld[:8])
+        reasons = "، ".join(sorted({
+            {"login": "شاشة دخول", "meeting_grid": "شبكة اجتماع بوجوه/أسماء",
+             "faces": "وجوه لم تُطمس"}.get(kind, kind)
+            for k in withheld for kind in (getattr(k, "sensitive", None) or [])}))
         self._plan_notes.append(
-            f"privacy: حُجبت {len(withheld)} لقطة شاشة دخول عن السحابة والمستند "
-            f"({stamps}) — تبقى في مجلد المهمة؛ أعدها بتعطيل "
+            f"privacy: حُجبت {len(withheld)} لقطة حساسة ({reasons}) عن السحابة "
+            f"والمستند ({stamps}) — تبقى في مجلد المهمة؛ أعدها بتعطيل "
             "document.withhold_sensitive_screens إن احتجتها")
         logger.info(f"حُجبت {len(withheld)} لقطة حساسة: {stamps}")
         return [k for k in keyframes if not getattr(k, "sensitive", None)]
@@ -841,13 +845,28 @@ class OutputsMixin:
                         raise               # لا نُكمل بنصّ خام بعد نفاد الرصيد
                     except Exception as exc:
                         reason = str(exc).strip() or type(exc).__name__
-                        logger.warning(
-                            f"تعذّر الوضع المرئي — المتابعة بالصياغة النصّية. السبب: {reason}")
-                        self._plan_notes.append(
-                            f"ai_visual: تعذّر الوضع المرئي ({reason[:160]}) — "
-                            "كُتب المستند بالصياغة النصّية")
-                        emit(Stage.MATCHING, 0.15,
-                             f"تعذّر الوضع المرئي ({reason[:100]}) — صياغة نصّية")
+                        if getattr(exc, "provider_unreachable", False):
+                            # مصافحة TLS قاطعة: الصياغة النصية بنفس المزوّد
+                            # ستفشل بالسبب نفسه في كل دفعة (2026-12-24).
+                            # للمخطّط الزمني مباشرة، والسبب معلن لا صامت.
+                            logger.warning(
+                                f"تعذّر الوضع المرئي والاتصال بالمزوّد مستحيل "
+                                f"بهذا الإعداد — بلا صياغة نصية. السبب: {reason}")
+                            self._plan_notes.append(
+                                f"ai_unavailable: تعذّر الاتصال بالمزوّد "
+                                f"({reason[:200]}) — المستند من المخطّط الزمني")
+                            emit(Stage.MATCHING, 0.15,
+                                 f"تعذّر الاتصال بالمزوّد ({reason[:100]}) — "
+                                 "بناء محلي")
+                            provider = None
+                        else:
+                            logger.warning(
+                                f"تعذّر الوضع المرئي — المتابعة بالصياغة النصّية. السبب: {reason}")
+                            self._plan_notes.append(
+                                f"ai_visual: تعذّر الوضع المرئي ({reason[:160]}) — "
+                                "كُتب المستند بالصياغة النصّية")
+                            emit(Stage.MATCHING, 0.15,
+                                 f"تعذّر الوضع المرئي ({reason[:100]}) — صياغة نصّية")
                 elif keyframes:
                     logger.info(f"المزوّد «{provider.info.name}» لا يقرأ الصور — "
                                 "صياغة نصّية بلا لقطات.")
