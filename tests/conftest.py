@@ -67,18 +67,26 @@ def _usable_lease(monkeypatch):
 
 
 def pytest_runtest_logreport(report):
-    """تعليق GitHub Actions باسم كل اختبار فاشل.
+    """اسم كل اختبار فاشل وسببه في ملخص وظيفة GitHub Actions.
 
     سجلّات CI لا تُقرأ من خارج GitHub، فكان فشلٌ واحد يختبئ خلف
-    «4 failing» بلا اسم. أمر ::error:: يظهر تعليقًا على صفحة
-    الوظيفة نفسها فيُعرف الاختبار من اللقطة وحدها.
+    «4 failing» بلا اسم. أمر ::error:: على stdout لم يصل: التقاط
+    pytest على مستوى الواصف يبتلعه. ملف GITHUB_STEP_SUMMARY يُعرض
+    على صفحة التشغيل نفسها فيُعرف الاختبار وسببه من اللقطة وحدها.
     """
     import os
 
-    if report.failed and os.environ.get("GITHUB_ACTIONS") == "true":
-        # __stdout__ لا print: التقاط pytest يبتلع print فلا يصل
-        # أمر التعليق إلى مشغّل Actions أصلًا.
-        import sys
+    if not report.failed or os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        detail = str(report.longrepr)[:3000]
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(
+                f"\n## FAILED: {report.nodeid} ({report.when})\n\n"
+                f"```\n{detail}\n```\n")
+    # تعليق أيضًا، بعنوان ASCII: أمر سير العمل يُحلَّل قبل أي ترميز.
+    import sys
 
-        sys.__stdout__.write(f"::error title=اختبار فاشل::{report.nodeid}\n")
-        sys.__stdout__.flush()
+    sys.__stdout__.write(f"::error title=FAILED TEST::{report.nodeid}\n")
+    sys.__stdout__.flush()
