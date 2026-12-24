@@ -85,8 +85,28 @@ def pytest_runtest_logreport(report):
             handle.write(
                 f"\n## FAILED: {report.nodeid} ({report.when})\n\n"
                 f"```\n{detail}\n```\n")
-    # تعليق أيضًا، بعنوان ASCII: أمر سير العمل يُحلَّل قبل أي ترميز.
+    # تعليق أيضًا، بعنوان ASCII وفي أول سطر: أمر سير العمل لا
+    # يُحلَّل إن سبقه حرف تقدم pytest (‏E::error) على السطر نفسه.
     import sys
 
-    sys.__stdout__.write(f"::error title=FAILED TEST::{report.nodeid}\n")
+    sys.__stdout__.write(f"\n::error title=FAILED TEST::{report.nodeid}\n")
+    sys.__stdout__.flush()
+
+
+def pytest_collectreport(report):
+    """خطأ جمع على منصة واحدة لا يمر بـ logreport — نفس القناة."""
+    import os
+
+    if not report.failed or os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(
+                f"\n## COLLECT FAILED: {report.nodeid}\n\n"
+                f"```\n{str(report.longrepr)[:3000]}\n```\n")
+    import sys
+
+    sys.__stdout__.write(
+        f"\n::error title=COLLECT FAILED::{report.nodeid}\n")
     sys.__stdout__.flush()
