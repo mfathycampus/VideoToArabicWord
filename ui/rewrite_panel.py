@@ -136,6 +136,62 @@ class RewritePanelMixin:
             lambda on: self._set_rewrite_field("model_supports_images", bool(on)))
         form.addRow("", self.model_vision_check)
         layout.addWidget(self.compat_box)
+        self._build_anthropic_model_box(layout)
+
+    def _build_anthropic_model_box(self, layout) -> None:
+        """قائمة «نموذج المعالجة» لمزوّد Anthropic المباشر وحده.
+
+        الافتراضي Sonnet (قيمة فارغة، لا تغيير سلوك) وخيار Haiku
+        للاختبار على هذا الجهاز فقط. «معين المُدار» لا يرى القائمة
+        ولا يتأثر بها؛ نموذجه قرار خادم.
+        """
+        from PyQt6.QtWidgets import QFormLayout
+
+        from ai.providers import ANTHROPIC_MODEL_CHOICES
+
+        self.anthropic_model_box = QWidget()
+        form = QFormLayout(self.anthropic_model_box)
+        form.setContentsMargins(0, 0, 0, 0)
+        self.anthropic_model_combo = QComboBox()
+        self.anthropic_model_combo.setMaximumWidth(520)
+        self.anthropic_model_combo.setMinimumContentsLength(16)
+        self.anthropic_model_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        for value, label in ANTHROPIC_MODEL_CHOICES:
+            self.anthropic_model_combo.addItem(label, value)
+        self._sync_anthropic_model_combo()
+        self.anthropic_model_combo.currentIndexChanged.connect(
+            self._on_anthropic_model_changed)
+        form.addRow(QLabel("نموذج المعالجة:"), self.anthropic_model_combo)
+        self.anthropic_model_note = QLabel(
+            "Haiku للاختبار والمقارنة فقط على هذا الجهاز. الجودة غير "
+            "مثبتة بعد؛ لا يُستخدم لتسليم عميل قبل اجتياز بوابة المقارنة.")
+        self.anthropic_model_note.setWordWrap(True)
+        form.addRow("", self.anthropic_model_note)
+        layout.addWidget(self.anthropic_model_box)
+
+    def _sync_anthropic_model_combo(self) -> None:
+        """يعكس rewrite.model على القائمة دون إطلاق حدث تغيير."""
+        combo = getattr(self, "anthropic_model_combo", None)
+        if combo is None:
+            return
+        model = (self.config.rewrite.model or "").strip()
+        index = combo.findData(model)
+        if index < 0:
+            # نموذج مخصّص مكتوب في ملف الإعداد: يُعرض كما هو ولا يُمسح بصمت.
+            combo.addItem(f"مخصّص — {model}", model)
+            index = combo.count() - 1
+        combo.blockSignals(True)
+        combo.setCurrentIndex(index)
+        combo.blockSignals(False)
+
+    def _on_anthropic_model_changed(self) -> None:
+        value = self.anthropic_model_combo.currentData() or ""
+        self._set_rewrite_field("model", value)
+        if hasattr(self, "model_input"):
+            self.model_input.blockSignals(True)
+            self.model_input.setText(value)
+            self.model_input.blockSignals(False)
 
     def _set_rewrite_field(self, name: str, value) -> None:
         if getattr(self, "_loading_profile", False):
@@ -164,6 +220,11 @@ class RewritePanelMixin:
         name = self.provider_combo.currentData()
         enabled = self.rewrite_check.isChecked()
         self.compat_box.setVisible(enabled and name in CONFIGURABLE_PROVIDERS)
+        if hasattr(self, "anthropic_model_box"):
+            self.anthropic_model_box.setVisible(
+                enabled and name == "anthropic")
+            if name == "anthropic":
+                self._sync_anthropic_model_combo()
         azure = name == "azure_openai"
         for widget in (self.preset_label, self.preset_combo):
             widget.setVisible(not azure)
@@ -237,6 +298,7 @@ class RewritePanelMixin:
                 self.preset_combo.blockSignals(False)
                 self.base_url_input.setText(rewrite.base_url)
                 self.model_input.setText(rewrite.model)
+                self._sync_anthropic_model_combo()
                 self.api_version_input.setText(rewrite.api_version)
                 self.model_vision_check.setChecked(bool(rewrite.model_supports_images))
         finally:
@@ -529,6 +591,8 @@ class RewritePanelMixin:
             self.workspace_row.setVisible(False)
             if hasattr(self, "compat_box"):
                 self.compat_box.setVisible(False)
+            if hasattr(self, "anthropic_model_box"):
+                self.anthropic_model_box.setVisible(False)
             return
         needs_key = self._needs_key()
         if hasattr(self, "compat_box"):
