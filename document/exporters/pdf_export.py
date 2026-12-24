@@ -406,7 +406,7 @@ def generate_pdf_only(plan, metadata, images_dir: Path, target_docx: Path,
     if reason:
         target_docx.unlink(missing_ok=True)
         raise PdfOnlyError(
-            باقتك مخرجها PDF فقط، وتحويل PDF يحتاج "
+            "باقتك مخرجها PDF فقط، وتحويل PDF يحتاج "
             "LibreOffice (مجاني: https://www.libreoffice.org/download) أو "
             "Microsoft Word على هذا الجهاز — ولم يُوجد أيٌّ منهما، فلن "
             "يُسلَّم مستند Word بديلًا. ثبّت LibreOffice ثم أعد المعالجة، "
