@@ -934,6 +934,18 @@ def guess_preset(base_url: str) -> str:
 #: مزوّدون تُعرض لهم حقول العنوان/النموذج في الواجهة.
 CONFIGURABLE_PROVIDERS = ("openai_compatible", "azure_openai")
 
+#: نموذج Haiku الحالي على Claude API المباشر (تحقق 2026-12-24).
+#: خيار اختبار على جهاز المالك فقط؛ الافتراضي يبقى Sonnet، و«معين
+#: المُدار» لا يقرأ هذا الاختيار أصلًا (النموذج قرار خادم).
+ANTHROPIC_HAIKU_TEST_MODEL = "claude-haiku-5-5"
+
+#: خيارات «نموذج المعالجة» لمزوّد Anthropic المباشر: (قيمة rewrite.model، التسمية).
+#: الفارغ = الافتراضي Sonnet بلا أي تغيير سلوك.
+ANTHROPIC_MODEL_CHOICES = (
+    ("", "الافتراضي — Sonnet (الحالي)"),
+    (ANTHROPIC_HAIKU_TEST_MODEL, "Haiku — اختبار فقط على هذا الجهاز"),
+)
+
 # المزوّدون المتاحون بالترتيب المعروض في الواجهة
 PROVIDER_CHOICES = (
     ("maeen_managed", "معين المُدار — بلا مفتاح (رصيد دقائق)"),

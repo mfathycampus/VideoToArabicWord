@@ -165,3 +165,51 @@ def test_azure_fields(window):
     window.api_key_input.setText("k")
     provider = provider_from_settings(window.config.rewrite)
     assert isinstance(provider, AzureOpenAIProvider) and provider.is_available()
+
+
+def test_anthropic_haiku_test_option(window):
+    from ai.providers import ANTHROPIC_HAIKU_TEST_MODEL, AnthropicProvider
+
+    _pick(window, "anthropic")
+    assert not window.anthropic_model_box.isHidden()
+    # الافتراضي Sonnet: قيمة فارغة وبناء المزوّد على الافتراضي.
+    assert window.anthropic_model_combo.currentData() == ""
+    assert window.config.rewrite.model == ""
+    assert AnthropicProvider(model=window.config.rewrite.model).model == \
+        AnthropicProvider.DEFAULT_MODEL
+
+    combo = window.anthropic_model_combo
+    combo.setCurrentIndex(combo.findData(ANTHROPIC_HAIKU_TEST_MODEL))
+    assert window.config.rewrite.model == ANTHROPIC_HAIKU_TEST_MODEL
+    provider = provider_from_settings(window.config.rewrite)
+    assert isinstance(provider, AnthropicProvider)
+    assert provider.model == ANTHROPIC_HAIKU_TEST_MODEL
+    assert "للاختبار والمقارنة فقط" in window.anthropic_model_note.text()
+
+    # يبقى محفوظًا في ملف Anthropic عند التبديل والرجوع.
+    _pick(window, "openai_compatible")
+    assert window.anthropic_model_box.isHidden()
+    _pick(window, "anthropic")
+    assert window.config.rewrite.model == ANTHROPIC_HAIKU_TEST_MODEL
+    assert combo.currentData() == ANTHROPIC_HAIKU_TEST_MODEL
+
+    # الرجوع للافتراضي يمسح القيمة.
+    combo.setCurrentIndex(combo.findData(""))
+    assert window.config.rewrite.model == ""
+
+
+def test_haiku_option_hidden_for_managed(window):
+    from ai.providers import MaeenManagedProvider
+
+    # القائمة لمزوّد Anthropic المباشر وحده.
+    _pick(window, "ollama")
+    assert window.anthropic_model_box.isHidden()
+    if window.provider_combo.findData("maeen_managed") >= 0:
+        _pick(window, "maeen_managed")
+        assert window.anthropic_model_box.isHidden()
+    # والمُدار يتجاهل rewrite.model أصلًا: النموذج قرار خادم.
+    window.config.rewrite.provider = "maeen_managed"
+    window.config.rewrite.model = "claude-haiku-5-5"
+    provider = provider_from_settings(window.config.rewrite)
+    assert isinstance(provider, MaeenManagedProvider)
+    assert provider.model != "claude-haiku-5-5"
