@@ -505,6 +505,18 @@ class MediaStagesMixin:
                     kf.ocr_text = scrub_screen_text(kf.ocr_text, tokens)
                 face_ok, face_count = self._guard_faces(kf, path, words, text)
                 blur_ok = blur_ok and face_ok
+                # P0: جدول طلاب/شهادة تعذّر التأكد من تغطية أسمائه
+                # كاملة يُحجب كلّه — منطقة التمويه وحدها لا تكفي
+                # دليلًا إن لم تُثبّت حدودها (fail-closed).
+                from video.redact import STUDENT_NAMES, student_table_guard
+                guard = student_table_guard(words)
+                if guard["withhold"]:
+                    if STUDENT_NAMES not in kf.sensitive:
+                        kf.sensitive = list(kf.sensitive) + [STUDENT_NAMES]
+                    blur_ok = False
+                    logger.warning(
+                        f"لقطة أسماء طلاب حُجبت كلّها عن المخرجات: "
+                        f"{path.name} ({guard['reason']})")
                 kf.redactions = dict(counts)
                 if face_count:
                     kf.redactions["face"] = face_count
@@ -543,6 +555,17 @@ class MediaStagesMixin:
                 if getattr(self.config.document,
                            "withhold_sensitive_screens", True):
                     self._guard_faces(kf, path, words, text)
+                    from video.redact import (
+                        STUDENT_NAMES,
+                        student_table_guard,
+                    )
+                    guard = student_table_guard(words)
+                    if guard["withhold"] \
+                            and STUDENT_NAMES not in kf.sensitive:
+                        kf.sensitive = list(kf.sensitive) + [STUDENT_NAMES]
+                        logger.warning(
+                            f"لقطة أسماء طلاب حُجبت كلّها عن المخرجات: "
+                            f"{path.name} ({guard['reason']})")
         if unread:
             logger.warning(
                 f"تعذّرت قراءة {len(unread)} لقطة (مهلة/خطأ Tesseract) — تُعامل "

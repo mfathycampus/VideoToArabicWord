@@ -105,7 +105,9 @@ def test_name_column_header_covers_every_row_below_it():
     assert not ({"اسم", "الطالب", "رقم", "الهوية", "الحالة", "الدرجة",
                  "حاضر", "غائب"} & hidden)
     synthetic = [b for b in boxes if not b.get("text")]
-    assert len(synthetic) == 3
+    # صناديق كل صفّ + منطقة عمود واحدة متصلة (P0) فوقها.
+    assert len(synthetic) == 4
+    assert any(b["height"] > 100 for b in synthetic)
     for box in synthetic:
         # يغطي خلية الاسم ولا يصل عمود الرقم أو الحالة.
         assert box["left"] <= 1000
@@ -127,7 +129,9 @@ def test_latin_student_name_header_covers_rows():
     assert {"Leen", "Alharbi", "Xqzw", "Plm"} <= hidden
     assert "Present" not in hidden and "Absent" not in hidden
     synthetic = [b for b in boxes if not b.get("text")]
-    assert len(synthetic) == 2
+    # صناديق كل صفّ + منطقة عمود واحدة متصلة (P0) فوقها.
+    assert len(synthetic) == 3
+    assert any(b["height"] > 60 for b in synthetic)
     assert all(b["left"] + b["width"] < 400 for b in synthetic)
 
 
