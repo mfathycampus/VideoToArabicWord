@@ -1,3 +1,7 @@
+## 1.30.4 — إصدار تلقائي (2026-12-24)
+
+- Merge pull request #96 from mfathycampus/fix/ux-design-review
+
 ## 1.30.3 — إصدار تلقائي (2026-12-23)
 
 - Merge pull request #95 from mfathycampus/fix/stage-fingerprint-isolation
