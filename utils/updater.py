@@ -252,7 +252,8 @@ def download_installer(check: UpdateCheck, dest_dir: Path,
     try:
         meta.write_text(json.dumps(binding), encoding="utf-8")
     except OSError as exc:
-        raise UpdateError(f"تعذّر ربط تنزيل التحديث بإصداره: {exc}")
+        raise UpdateError(
+            f"تعذّر ربط تنزيل التحديث بإصداره: {exc}") from exc
     last_error: Exception | None = None
     for attempt in range(max(1, attempts)):
         resume_from = partial.stat().st_size if partial.exists() else 0
