@@ -362,8 +362,9 @@ class RewritePanelMixin:
         from ai.providers import provider_choices
 
         row = QHBoxLayout()
-        self.study_check = QCheckBox("الحزمة التعليمية (أهداف · مسرد · أسئلة · بطاقات)")
+        self.study_check = QCheckBox("الحزمة التعليمية")
         self.study_check.setToolTip(
+            "أهداف · مسرد · أسئلة · بطاقات. "
             "يقرأ التفريغ ويكتب أهداف تعلّم وأسئلة تقييم ومسردًا وبطاقات\n"
             "مراجعة. كل عنصر يحمل مرجعه إلى المقطع الذي بُني منه، وما لا\n"
             "يُثبت مصدره يُسقَط.\n\n"

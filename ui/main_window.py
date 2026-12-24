@@ -640,10 +640,10 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         # الوضع المرئي: اللقطات صورًا مع الكلام — دليلٌ بخطوات مرقّمة.
         self.vision_check = QCheckBox(
-            "كتابة المستند من لقطات الشاشة والكلام معًا (دليل مصوّر بخطوات) — "
-            "تُرسل اللقطات المختارة مع النص")
+            "كتابة المستند من لقطات الشاشة والكلام معًا")
         self.vision_check.setChecked(bool(getattr(self.config.rewrite, "send_images", True)))
         self.vision_check.setToolTip(
+            "دليل مصوّر بخطوات: تُرسل اللقطات المختارة مع النص. "
             "يرى النموذج الشاشة نفسها فيسمّي القوائم والأزرار كما تظهر، ويعمل "
             "على تسجيلات بلا صوت. تُموَّه أسماء الأشخاص في اللقطات قبل "
             "إرسالها حين يكون «إخفاء الأسماء» مفعّلًا، ولا تُرسل لقطةٌ لم تُفحص "
@@ -998,7 +998,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             box.toggled.connect(
                 lambda checked, k=key: self._on_export_toggled(k, checked))
             self.export_checks[key] = box
-            row.addWidget(box, i // 3, i % 3)
+            # عمودان لا ثلاثة: بثلاثة فرضت أطول التسميات (مع «باقة
+            # مدفوعة») عرض الصفحة كله وقُصّت عند 900 بخطوط CI الأوسع.
+            row.addWidget(box, i // 2, i % 2)
         return row
 
     @staticmethod
@@ -1106,9 +1108,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                         self.config.study.enabled = False
                         self._save_config()
                     study.setText(
-                        "الحزمة التعليمية (أهداف · مسرد · أسئلة · بطاقات)"
+                        "الحزمة التعليمية"
                         if allowed else
-                        f"الحزمة التعليمية (أهداف · مسرد · أسئلة · بطاقات) — {theme.PLAN_BADGE}")
+                        f"الحزمة التعليمية — {theme.PLAN_BADGE}")
                     if hasattr(self, "_refresh_study_row"):
                         self._refresh_study_row()
                 transcript_only = getattr(self, "transcript_only_check", None)
