@@ -89,7 +89,7 @@ class FirstRunWizard(QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
         heading = QLabel(title)
-        heading.setStyleSheet("font-size: 16pt; font-weight: 600;")
+        heading.setStyleSheet("font-size: 22px; font-weight: 600;")
         heading.setWordWrap(True)
         layout.addWidget(heading)
         return page, layout

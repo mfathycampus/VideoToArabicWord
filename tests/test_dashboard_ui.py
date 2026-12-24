@@ -41,17 +41,23 @@ def _facts():
 
 
 def test_empty_state_before_any_job(window):
+    # مطويّة افتراضيًّا (مراجعة تصميم 2026-12-23): الرئيسية للمصدر أولًا.
+    assert not window.dashboard.empty.isVisibleTo(window.dashboard)
+    assert not window.dashboard.content.isVisibleTo(window.dashboard)
+    window.dashboard.toggle.setChecked(True)
     assert window.dashboard.empty.isVisibleTo(window.dashboard)
     assert not window.dashboard.content.isVisibleTo(window.dashboard)
 
 
 def test_tiles_and_charts_show_the_numbers(window):
     board = window.dashboard
+    board.toggle.setChecked(True)
     board.show_stats(stats.compute(_facts()))
     assert board.content.isVisibleTo(board)
     assert board.tile_documents.value.text() == "1"
     assert board.tile_quality.value.text() == "82"
-    assert board.tile_success.value.text() == "50٪"
+    # لا بطاقة نسبة نجاح/فشل في الواجهة
+    assert not hasattr(board, "tile_success")
     assert board.tile_speed.value.text() == "2.0×"
     # المحور تاريخ المستند لا رقمٌ ترتيبي (1.15.1)
     assert board.quality_chart.items == [("2 أكتوبر", 82.0)]
@@ -65,8 +71,8 @@ def test_running_job_and_shared_denominator(window):
     facts = _facts() + [stats.JobFact("3", "2026-10-04T10:00:00", "running", "ج", 2400)]
     board.show_stats(stats.compute(facts, busy=True))
     assert "قيد المعالجة" in board.recent.text()
-    assert "لم تكتمل" not in board.recent.text() + board.tile_success.note.text()
-    assert board.tile_documents.note.text().startswith("من مهمّتين")
+    assert "لم تكتمل" not in board.recent.text()
+    assert "قيد المعالجة" in board.tile_documents.note.text()
     board.show_stats(stats.compute(facts, busy=False))
     assert "توقّفت" in board.recent.text()
 

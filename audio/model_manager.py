@@ -39,14 +39,14 @@ class ModelSpec:
 # small قِيس في 3 ديسمبر 2026 على جهاز آخر مع turbo على الجهاز نفسه
 # (turbo هناك 91.79%)، فمعامل زمنه منسوبٌ إلى turbo — docs/ASR_COMPARISON.md.
 AVAILABLE_MODELS: tuple[ModelSpec, ...] = (
-    ModelSpec("large-v3-turbo", "large-v3-turbo — الأدق والأسرع (موصى به)", 1.7,
-              "دقة كلمات 92.5% · أسرع 2.6× من large-v3"),
-    ModelSpec("large-v3", "large-v3 — كامل، أبطأ", 3.1,
+    ModelSpec("large-v3-turbo", "الأدق والأسرع (موصى به)", 1.7,
+              "دقة كلمات 92.5% · أسرع 2.6× من الكامل"),
+    ModelSpec("large-v3", "كامل، أبطأ", 3.1,
               "دقة كلمات 90.3% · قد يتفوّق على تسجيلات صعبة جدًا"),
-    ModelSpec("medium", "medium — أخف حجمًا", 1.5,
+    ModelSpec("medium", "أخف حجمًا", 1.5,
               "دقة كلمات 87.3% · للأجهزة محدودة المساحة"),
-    ModelSpec("small", "small — مسودات فقط", 0.5,
-              "دقة كلمات 78.4% · أسرع ~2.3× من turbo · لا يصلح لمستند يُسلَّم"),
+    ModelSpec("small", "مسودات فقط", 0.5,
+              "دقة كلمات 78.4% · أسرع ~2.3× من الموصى به · لا يصلح لمستند يُسلَّم"),
 )
 
 DEFAULT_MODEL = "large-v3-turbo"
@@ -263,14 +263,14 @@ class ModelManager:
         if not allow_download:
             if damaged is not None:
                 raise ModelUnavailableError(
-                    f"ملفّات النموذج «{spec.label_ar}» ناقصة على القرص.\n"
+                    f"ملفّات النموذج «{spec.label_ar}» ({name}) ناقصة على القرص.\n"
                     f"الناقص: {'، '.join(self.missing_files(damaged))}\n"
                     f"المجلد: {damaged}\n"
                     "فعّل «السماح بتنزيل النموذج» ليُكمِل البرنامج ما نقص، "
                     "أو احذف المجلد أعلاه ليُنزَّل من جديد."
                 )
             raise ModelUnavailableError(
-                f"النموذج «{spec.label_ar}» غير مثبّت.\n"
+                f"النموذج «{spec.label_ar}» ({name}) غير مثبّت.\n"
                 f"الحجم المطلوب: ~{spec.approx_size_gb:.1f} جيجابايت.\n"
                 f"المسار: {self.cache_root}\n"
                 "التنزيل يحتاج اتصالًا بالإنترنت وإذنًا صريحًا منك."

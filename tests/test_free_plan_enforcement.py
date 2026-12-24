@@ -124,15 +124,15 @@ def test_free_ui_locks_outputs_and_shows_minutes(qapp, free_lease,
             assert "PDF فقط" in box.text()
         else:
             assert not box.isChecked(), key
-            assert "🔒" in box.text(), key
+            assert "باقة مدفوعة" in box.text(), key
     assert window.config.document.export_formats == ["pdf"]
     assert "PDF فقط بعلامة مائية" in window.export_section_label.text()
     assert not window.study_check.isChecked()
-    assert "🔒" in window.study_check.text()
+    assert "باقة مدفوعة" in window.study_check.text()
     assert not window.study_provider.isEnabled()
-    assert "🔒" in window.batch_button.text()
-    assert "🔒" in window.transcript_only_check.text()
-    assert "🔒" in window.screen_guide_button.text()
+    assert "باقة مدفوعة" in window.batch_button.text()
+    assert "باقة مدفوعة" in window.transcript_only_check.text()
+    assert "باقة مدفوعة" in window.screen_guide_button.text()
 
     # محاولة التفعيل تُرفض برسالة ترقية ولا تُفعَّل
     shown = []

@@ -261,6 +261,7 @@ class JobsPanelMixin:
                 job_dir = pipeline.job_dir_for(self.video_path)
             enabled = (job_dir / "plan.json").exists()
         self.rebuild_button.setEnabled(enabled)
+        self.rebuild_button.setVisible(enabled)
 
     def open_result(self) -> None:
         if self.result_path is None or not self.result_path.exists():

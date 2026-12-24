@@ -205,6 +205,10 @@ def main() -> int:
     # وتطبيقه على النافذة وحدها يترك حوارًا بلون النظام وسطها.
     from ui.theme import stylesheet
     app.setStyleSheet(stylesheet())
+    # اسم منطوق لكل عنصر تفاعلي في كل نافذة وحوار (خطة التصميم).
+    from ui.a11y import install as _install_a11y
+
+    app._a11y_filter = _install_a11y(app)
     app.setApplicationName(APP_TITLE)
     app.setApplicationVersion(APP_VERSION)
     # الترخيص قبل النافذة: شاشةٌ واحدة تكفي المعلّم، ونسخة التطوير

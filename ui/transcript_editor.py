@@ -34,6 +34,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core import transcript_edit as te
+from ui import theme
 
 COLUMNS = ("الوقت", "النصّ", "")
 EDITED_MARK = "✎"
@@ -112,7 +113,7 @@ class TranscriptEditor(QDialog):
 
         self.status = QLabel("")
         self.status.setWordWrap(True)
-        self.status.setStyleSheet("color: #555; font-size: 11px;")
+        self.status.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         layout.addWidget(self.status)
 
         buttons = QHBoxLayout()

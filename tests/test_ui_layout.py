@@ -22,7 +22,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # (‏CI يثبّت مكتبات Qt فعلًا، فالتخطّي هنا للأجهزة العارية لا لإخفاء عطل.)
 pytest.importorskip("PyQt6.QtWidgets")
 
-from PyQt6.QtWidgets import QApplication, QGroupBox, QScrollArea  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QFrame, QGroupBox, QLabel, QScrollArea  # noqa: E402
 
 from config.settings import AppConfig  # noqa: E402
 
@@ -51,8 +51,12 @@ def _page(win, index) -> QScrollArea:
 
 
 def _top_level_boxes(win, index):
+    # إعادة التصميم 2026-12-23: الرئيسية بطاقات QFrame#card،
+    # والإعدادات مجموعات QGroupBox — كلاهما أقسام لا تتراكب.
     inner = _page(win, index).widget()
-    boxes = [b for b in inner.findChildren(QGroupBox) if b.parent() is inner]
+    boxes = [b for b in inner.findChildren((QGroupBox, QFrame))
+             if b.parent() is inner
+             and (isinstance(b, QGroupBox) or b.objectName() == "card")]
     return sorted(boxes, key=lambda b: b.y())
 
 
@@ -70,7 +74,7 @@ def test_sections_never_overlap(app, window, height, index, minimum):
     for upper, lower in zip(boxes, boxes[1:]):
         assert upper.y() + upper.height() <= lower.y(), (
             f"تراكب عند ارتفاع {height}: "
-            f"«{upper.title()}» فوق «{lower.title()}»")
+            "قسم فوق قسم")
 
 
 def test_every_page_lives_in_a_scroll_area(window):
@@ -122,7 +126,9 @@ def test_home_holds_source_output_and_processing_settings_hold_the_rest(window):
     home = _page(window, HOME).widget()
     settings = _page(window, SETTINGS).widget()
     titles = lambda w: {b.title() for b in w.findChildren(QGroupBox)}  # noqa: E731
-    assert {"المصدر ومجلد الحفظ", "المعالجة"} <= titles(home)
+    labels = {lbl.text() for lbl in home.findChildren(QLabel)}
+    assert "حوّل تسجيلك إلى مستند جاهز" in labels
+    assert "المعالجة" in labels
     assert {"نموذج التفريغ", "صياغة النص (اختياري)", "خيارات متقدّمة",
             "الخصوصية والإحصاءات"} <= titles(settings)
     assert home.isAncestorOf(window.dashboard)

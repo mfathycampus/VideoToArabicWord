@@ -92,7 +92,11 @@ def test_the_stylesheet_uses_the_theme_not_literals():
     literals = set(re.findall(r"#[0-9A-Fa-f]{6}", sheet))
     known = {c.upper() for c in (
         theme.INK, theme.ACCENT, theme.ACCENT_DARK, theme.MUTED,
-        theme.BORDER, theme.BORDER_SOFT, theme.SURFACE, theme.BACKGROUND)}
+        theme.BORDER, theme.BORDER_SOFT, theme.SURFACE, theme.BACKGROUND,
+        theme.ACCENT_TINT, theme.ACCENT_TINT_SOFT, theme.SIDEBAR,
+        theme.SIDEBAR_HOVER, theme.ON_INK, theme.ON_INK_MUTED,
+        theme.ON_INK_FAINT, theme.ACCENT_LIGHT, theme.WARNING,
+        theme.WARNING_BG, theme.WARNING_BORDER, theme.DANGER, theme.SUCCESS)}
     unknown = {c for c in literals if c.upper() not in known}
     assert unknown <= {"#FFFFFF"}, f"ألوان خارج الثيم: {unknown}"
 
@@ -159,11 +163,11 @@ def test_every_visible_pixel_of_the_light_logo_reads_on_the_ink():
     assert worst >= 4.5, f"أضعف تباين في الشعار الفاتح {worst:.1f}:1"
 
 
-def test_the_header_uses_the_light_logo():
+def test_the_sidebar_uses_the_light_logo():
     """الحارس على الملفّ لا على الصورة: تبديل السطر يُسقطه."""
     source = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
-    header = source.split("def _build_header")[1].split("def ")[0]
-    assert "logo_light.png" in header
+    sidebar = source.split("def _build_sidebar")[1].split("\n    def ")[0]
+    assert "logo_light.png" in sidebar  # الهوية في الشريط الجانبي الداكن
 
 
 def test_the_packaged_build_ships_the_light_logo():

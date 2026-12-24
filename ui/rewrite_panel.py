@@ -99,6 +99,9 @@ class RewritePanelMixin:
         form.setContentsMargins(0, 0, 0, 0)
 
         self.preset_combo = QComboBox()
+        self.preset_combo.setMinimumContentsLength(16)
+        self.preset_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         for preset in COMPAT_PRESETS:
             self.preset_combo.addItem(preset.label, preset.key)
         index = self.preset_combo.findData(rewrite.preset or "openai")
@@ -362,8 +365,9 @@ class RewritePanelMixin:
         from ai.providers import provider_choices
 
         row = QHBoxLayout()
-        self.study_check = QCheckBox("الحزمة التعليمية (أهداف · مسرد · أسئلة · بطاقات)")
+        self.study_check = QCheckBox("الحزمة التعليمية")
         self.study_check.setToolTip(
+            "أهداف · مسرد · أسئلة · بطاقات. "
             "يقرأ التفريغ ويكتب أهداف تعلّم وأسئلة تقييم ومسردًا وبطاقات\n"
             "مراجعة. كل عنصر يحمل مرجعه إلى المقطع الذي بُني منه، وما لا\n"
             "يُثبت مصدره يُسقَط.\n\n"
@@ -376,6 +380,10 @@ class RewritePanelMixin:
 
         row.addWidget(QLabel("المزوّد:"))
         self.study_provider = QComboBox()
+        # لا يفرض أطول اسم مزوّد عرض الصف كله (قصّ أفقي عند 900 بخطوط أوسع).
+        self.study_provider.setMinimumContentsLength(14)
+        self.study_provider.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         for key, label in provider_choices(self._managed_allowed()):
             self.study_provider.addItem(label, key)
         index = self.study_provider.findData(self.config.study.provider)
@@ -394,7 +402,7 @@ class RewritePanelMixin:
             for position in range(self.study_provider.count() - 1, -1, -1):
                 if self.study_provider.itemData(position) != "ollama":
                     self.study_provider.removeItem(position)
-            note = QLabel("🔒")
+            note = QLabel("مقفل بسياسة الجهاز")
             note.setToolTip(cloud_locked)
             row.addWidget(note)
 

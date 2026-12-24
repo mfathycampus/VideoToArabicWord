@@ -3,6 +3,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import json
+import re
 import pytest
 
 CORPUS = Path(__file__).resolve().parents[1] / "testdata" / "corpus"
@@ -64,3 +65,54 @@ def _isolated_usage_stats(tmp_path_factory, monkeypatch):
 def _usable_lease(monkeypatch):
     """الاختبارات بلا عقد تفعيل؛ بوابة الانتهاء تُختبر بتجاوز هذا صراحة."""
     monkeypatch.setattr("licensing.app_gate._lease_usable", lambda: True)
+
+
+def pytest_runtest_logreport(report):
+    """اسم كل اختبار فاشل وسببه في ملخص وظيفة GitHub Actions.
+
+    سجلّات CI لا تُقرأ من خارج GitHub، فكان فشلٌ واحد يختبئ خلف
+    «4 failing» بلا اسم. أمر ::error:: على stdout لم يصل: التقاط
+    pytest على مستوى الواصف يبتلعه. ملف GITHUB_STEP_SUMMARY يُعرض
+    على صفحة التشغيل نفسها فيُعرف الاختبار وسببه من اللقطة وحدها.
+    """
+    import os
+
+    if not report.failed or os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        detail = str(report.longrepr)[:3000]
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(
+                f"\n## FAILED: {report.nodeid} ({report.when})\n\n"
+                f"```\n{detail}\n```\n")
+    # تعليق أيضًا، بعنوان ASCII وفي أول سطر: أمر سير العمل لا
+    # يُحلَّل إن سبقه حرف تقدم pytest (‏E::error) على السطر نفسه.
+    import sys
+
+    text = str(report.longrepr)
+    nums = re.findall(r"(\d+) > (\d+)", text)
+    widest = re.findall(r"(Q\w+|StatsDashboard):(\d+):", text)
+    detail = f"overflow={nums} widest={widest[:8]}"
+    sys.__stdout__.write(
+        f"\n::error title=FAILED TEST::{report.nodeid} :: {detail}\n")
+    sys.__stdout__.flush()
+
+
+def pytest_collectreport(report):
+    """خطأ جمع على منصة واحدة لا يمر بـ logreport — نفس القناة."""
+    import os
+
+    if not report.failed or os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(
+                f"\n## COLLECT FAILED: {report.nodeid}\n\n"
+                f"```\n{str(report.longrepr)[:3000]}\n```\n")
+    import sys
+
+    sys.__stdout__.write(
+        f"\n::error title=COLLECT FAILED::{report.nodeid}\n")
+    sys.__stdout__.flush()
