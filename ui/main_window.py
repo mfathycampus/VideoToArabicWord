@@ -1828,7 +1828,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
     def _on_auto_update_failed(self, error: str) -> None:
         # لا يعطّل الفتح، لكنه لا يختفي بصمت أيضًا: الحالة ظاهرة في
         # الشريط حتى يعرف المستخدم أن نسخته قديمة ولماذا لم تُحدَّث.
-        self.update_status.setText("تعذّر التحديث التلقائي — سيُعاد لاحقًا")
+        # السبب نفسه في الشريط لا رسالة عامة: «تعذّر التحديث» وحدها
+        # لا تقول للمستخدم ولا لنا أين وقف (تنزيل؟ محاولة سابقة؟).
+        reason = (error or "").strip().splitlines()[0] if error else ""
+        self.update_status.setText(
+            f"تعذّر التحديث التلقائي — {reason}" if reason
+            else "تعذّر التحديث التلقائي — سيُعاد لاحقًا")
         self.append_log(f"التحديث التلقائي لم يكتمل: {error}")
 
     def _reset_auto_update(self) -> None:

@@ -264,8 +264,20 @@ def diarize(wav_path: Path, num_speakers: int = 0,
         return runner(wav_path, num_speakers=num_speakers, threshold=threshold)
     import time
 
-    with tempfile.TemporaryDirectory() as scratch:
-        out = Path(scratch) / "turns.json"
+    # ملف الأدوار بجانب الصوت في مجلد المهمة الثابت، لا في مجلد نظام مؤقت:
+    # التمييز الطويل قد ينتهي بعد أن يمسح منظّف النظام %TEMP% فتضيع النتيجة
+    # كلها عند الكتابة (رُصد عند محمد 2026-12-24). اسم فريد وحذف بعد القراءة،
+    # ورجوع للمجلد المؤقت إن تعذّرت الكتابة بجانب الصوت.
+    scratch = None
+    try:
+        fd, name = tempfile.mkstemp(prefix=".turns-", suffix=".json",
+                                    dir=str(Path(wav_path).parent))
+        os.close(fd)
+        out = Path(name)
+    except OSError:
+        scratch = tempfile.TemporaryDirectory()
+        out = Path(scratch.name) / "turns.json"
+    try:
         command = diarize_command(wav_path, out, num_speakers, threshold)
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         # ما تطبعه العملية يُقرأ UTF-8: كونسول ويندوز cp1252 يُسقط أول رسالة
@@ -287,11 +299,15 @@ def diarize(wav_path: Path, num_speakers: int = 0,
             time.sleep(0.2)
         output = (process.stdout.read() if process.stdout else b"").decode(
             "utf-8", "replace").strip()
-        if process.returncode != 0 or not out.exists():
+        if process.returncode != 0 or not out.exists() or out.stat().st_size == 0:
             raise DiarizationFailed(
                 output.splitlines()[-1] if output else
                 f"انتهت عملية تمييز المتحدّثين بالرمز {process.returncode}.")
         return turns_from_json(out.read_text(encoding="utf-8"))
+    finally:
+        out.unlink(missing_ok=True)
+        if scratch is not None:
+            scratch.cleanup()
 
 
 def turns_to_json(turns: Iterable[Turn]) -> str:
@@ -504,5 +520,13 @@ def cli(argv: List[str]) -> int:
     except Exception as exc:                          # noqa: BLE001
         print(f"تعذّر تمييز المتحدّثين: {exc}")
         return 1
-    out.write_text(turns_to_json(turns), encoding="utf-8")
+    # المجلد قد يختفي أثناء تمييز طويل (منظّف نظام/ضغط قرص): يُعاد إنشاؤه
+    # قبل الكتابة، وأي فشل كتابة يرجع رسالة عربية ورمز 1 — لا نافذة انهيار
+    # «Unhandled exception» تُفقد نتيجة التمييز كلها (رُصد عند محمد 2026-12-24).
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(turns_to_json(turns), encoding="utf-8")
+    except OSError as exc:
+        print(f"تعذّرت كتابة نتيجة تمييز المتحدّثين: {exc}")
+        return 1
     return 0

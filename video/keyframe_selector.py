@@ -41,6 +41,20 @@ from video.frame_quality import (
 from video.scene_detector import Scene
 
 
+def effective_keyframe_limit(duration_seconds: float,
+                             max_keyframes: int) -> int:
+    """سقف اللقطات الفعلي: معيار تغطية يحكمه، و``max_keyframes`` سقفٌ صلب.
+
+    الصيغة القديمة ``max(max_keyframes, min(coverage, 60))`` جعلت
+    الافتراضي 150 هو الحاكم دائمًا: اجتماع 85 دقيقة خرج بـ150 صورة
+    وPDF من 100 صفحة (2026-12-24). الآن لقطة محتملة كل دقيقتين
+    بسقف 60 وأرضية 24 (شرح قصير كثيف الخطوات لا يُخنق)، وملف
+    الاجتماع بسقفه 12 يبقى 12 كما قصد الملف.
+    """
+    coverage = int(max(0.0, duration_seconds) // 120) + 1
+    return min(max_keyframes, max(24, min(coverage, 60)))
+
+
 class KeyframeSelector:
     def __init__(self, config: Optional[KeyframeConfig] = None,
                  crop_box=None) -> None:
@@ -434,13 +448,9 @@ class KeyframeSelector:
                     continue
                 unique.append(candidate)
 
-            # سقف الصور يتّسع مع المدة بمعيار تغطية: لقطة محتملة كل
-            # 3 دقائق على الأقل. سقف ثابت (12 لملف الاجتماع) كان
-            # يخنق شرح نظام من 85 دقيقة مهما كثرت خطواته.
             duration = max((sc.end for sc in scenes), default=0.0)
-            coverage_limit = int(duration // 180) + 1
-            effective_max = max(self.config.max_keyframes,
-                                min(coverage_limit, 60))
+            effective_max = effective_keyframe_limit(
+                duration, self.config.max_keyframes)
             if len(unique) > effective_max:
                 # سقف موزّع زمنيًا: الأقوى داخل كل نافذة، فلا يملأ
                 # النصف الغني السقف ويبقى الثاني بلا لقطات.

@@ -57,11 +57,15 @@ def test_scrub_sensitive_text_before_cloud():
 def test_blur_is_solid_fill(tmp_path):
     from PIL import Image
     path = tmp_path / "shot.png"
-    Image.new("RGB", (200, 60), (255, 255, 255)).save(path)
+    from PIL import ImageDraw
+    canvas = Image.new("RGB", (200, 60), (255, 255, 255))
+    ImageDraw.Draw(canvas).rectangle([60, 25, 120, 35], fill=(0, 0, 0))
+    canvas.save(path)
     assert blur_boxes(path, [{"left": 50, "top": 20, "width": 80,
                               "height": 20}])
     with Image.open(path) as image:
-        assert image.getpixel((90, 30)) == (38, 42, 52)
+        # التعبئة بلون الخلفية: المحتوى الأسود اختفى بلا كتلة سوداء.
+        assert image.getpixel((90, 30)) == (255, 255, 255)
         assert image.getpixel((5, 5)) == (255, 255, 255)
 
 

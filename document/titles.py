@@ -91,6 +91,48 @@ _URL_LIKE = re.compile(
 _BROWSER_CHROME = re.compile(
     r"(?:Chrome|Firefox|Mozilla|Edge|Safari|Opera)\W*$", re.IGNORECASE)
 
+# ── شريط قوائم المتصفّح/النظام: خامس ما يقرؤه الـOCR وليس محتوى ──────
+#
+# رُصد على مخرج اجتماع حقيقي (2026-12-23) عنوان قسم خرج إلى المستند
+# والإنفوجرافيك: «@ = Firefox Edit View History Bookmarks» — شريط
+# قوائم Firefox كما قرأه OCR. مرّ من كل الفحوص: اسم المتصفّح ليس في
+# آخر السطر فلم يلتقطه ``_BROWSER_CHROME``، ورمزا «@ =» دون نسبة
+# الرموز الغريبة. علامة شريط القوائم الحقيقية تتابعُ كلمات القوائم
+# نفسها (File Edit View History Bookmarks Tools Help) — ثلاث متتالية
+# فأكثر لا تحدث في عنوان محتوى، بينما كلمة واحدة («History of…»)
+# عنوانٌ مشروع يبقى.
+_MENU_WORDS = {
+    "file", "edit", "view", "history", "bookmarks", "tools", "help",
+    "window", "insert", "format", "run", "debug", "terminal", "go",
+    "selection", "preferences", "settings", "extensions", "downloads",
+}
+_BROWSER_NAMES = {"chrome", "firefox", "mozilla", "edge", "safari",
+                  "opera", "brave", "chromium"}
+
+#: بداية رمزية لا يبدأ بها عنوان مقروء («@ = …»): رمزان غريبان فأكثر
+#: قبل أول حرف، أو رمز واحد يليه اسم متصفّح/قائمة.
+_LEADING_JUNK = re.compile(r"^\s*[^\w؀-ۿ]{2,}\s*\S")
+
+
+def _menu_run(candidate: str) -> int:
+    """أطول تتابع كلمات قوائم متجاورة في السطر."""
+    words = [w.lower() for w in re.findall(r"[A-Za-z]+", candidate or "")]
+    best = run = 0
+    for word in words:
+        run = run + 1 if word in _MENU_WORDS else 0
+        best = max(best, run)
+    return best
+
+
+def looks_like_menu_bar(candidate: str) -> bool:
+    """شريط قوائم متصفّح/تطبيق كما يقرؤه OCR — لا عنوان محتوى."""
+    words = {w.lower() for w in re.findall(r"[A-Za-z]+", candidate or "")}
+    if _menu_run(candidate) >= 3:
+        return True
+    # اسم متصفّح مع كلمتي قوائم متتاليتين: «Firefox Edit View» وحده
+    # شريط قوائم ولو قصّ OCR بقية السطر.
+    return bool(words & _BROWSER_NAMES) and _menu_run(candidate) >= 2
+
 #: رموز لا تظهر في نصّ مقروء إلا نادرًا؛ كثرتها علامة قراءة فاشلة.
 _JUNK_CHARS = re.compile(r"[©®™$¥§¶|~^*<>{}\[\]\\_=+`]")
 
@@ -202,8 +244,10 @@ def title_defects(candidate: str, min_chars: int = JUDGE_MIN_CHARS) -> List[str]
         defects.append("عام")
     if _URL_LIKE.search(candidate):
         defects.append("مسار إنترنت")
-    if _BROWSER_CHROME.search(candidate):
+    if _BROWSER_CHROME.search(candidate) or looks_like_menu_bar(candidate):
         defects.append("شريط متصفّح")
+    if _LEADING_JUNK.match(candidate):
+        defects.append("قراءة فاشلة")
     if candidate and (len(_JUNK_CHARS.findall(candidate))
                       / len(candidate) > _MAX_JUNK_RATIO):
         defects.append("قراءة فاشلة")
@@ -231,6 +275,43 @@ def title_defects(candidate: str, min_chars: int = JUDGE_MIN_CHARS) -> List[str]
 def is_acceptable_title(candidate: str) -> bool:
     """هل يصلح هذا النصّ عنوانًا؟"""
     return not title_defects(candidate)
+
+
+#: عيوب تعني أن النصّ **قمامة واجهة/قراءة** لا عنوانًا ضعيفًا: وجودها
+#: في مخرج يُسلَّم لعميل مانعُ تسليم (Q-2، 2026-12-24)، فيُستبدل
+#: بعنوان ترتيبي عند كل بوابة. «ترتيبي» و«عام» و«قصير» ليست منها:
+#: عنوان ضعيف خير من عنوان مضلِّل، ولا يُستبدل بضعيف مثله.
+GARBAGE_DEFECTS = frozenset({
+    "شريط متصفّح", "شريط تنقّل", "مسار إنترنت", "قراءة فاشلة",
+    "بطاقة اسم مشارك", "حلقة تكرار", "عبارة مكرّرة", "تكرار مفرط",
+})
+
+
+def is_garbage_title(candidate: str) -> bool:
+    """عنوان قمامة OCR/واجهة — لا يخرج في أي صيغة ولو جاء من خطة قديمة."""
+    return bool(GARBAGE_DEFECTS & set(title_defects(candidate)))
+
+
+_ARABIC_LETTERS = re.compile(r"[؀-ۿ]")
+_LATIN_LETTERS = re.compile(r"[A-Za-z]")
+
+
+def looks_like_raw_latin(text: str) -> bool:
+    """فقرة إنجليزية خام غير مُعاد صياغتها داخل مخرج عربي (Q-2).
+
+    رُصد قسم كامل في مخرج اجتماع 2026-12-23 نصّه شظية إنجليزية من
+    التفريغ كما هي. العتبة محافظة: ثماني كلمات لاتينية فأكثر وحروف
+    عربية شبه غائبة (<10٪ من الحروف) — اقتباس زرّ أو مصطلح داخل
+    جملة عربية («اضغط Save Draft ثم راجع Settings») لا يُمسّ،
+    وجملة إنجليزية قصيرة مقصودة لا تُحذف.
+    """
+    text = text or ""
+    latin_words = re.findall(r"[A-Za-z]{2,}", text)
+    if len(latin_words) < 8:
+        return False
+    arabic = len(_ARABIC_LETTERS.findall(text))
+    latin = len(_LATIN_LETTERS.findall(text))
+    return latin >= 60 and arabic < 0.10 * max(1, arabic + latin)
 
 
 def strip_trailing_fragment(text: str) -> str:

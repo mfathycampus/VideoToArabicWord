@@ -390,6 +390,44 @@ class MediaStagesMixin:
         return bool(rewrite.enabled and getattr(rewrite, "send_images", False)
                     and getattr(self.config.document, "anonymize_names", False))
 
+    @staticmethod
+    def _guard_faces(kf, path: Path, words, text) -> tuple:
+        """Q-1: شبكة اجتماع تُحجب كلّها، ووجه واحد يُطمس ويبقى المحتوى.
+
+        يعيد ``(نجاح الطمس، عدد الوجوه المطموسة)``. الحجب عبر
+        ``kf.sensitive`` فيسري على المستند والسحابة وكل صيغة ببوابات
+        قائمة، لا بمسار جديد قد تنساه صيغة.
+        """
+        from video.faces import (
+            FACES,
+            MEETING_GRID,
+            detect_faces,
+            expand_face_boxes,
+            meeting_grid_evidence,
+        )
+
+        evidence = meeting_grid_evidence(words, str(text))
+        faces = detect_faces(path)
+        if evidence["grid"] or (faces is not None and len(faces) >= 2):
+            if MEETING_GRID not in kf.sensitive:
+                kf.sensitive = list(kf.sensitive) + [MEETING_GRID]
+            logger.info(
+                f"لقطة شبكة اجتماع حُجبت عن المخرجات: {path.name} "
+                f"(دليل نصّي {evidence}، وجوه {len(faces) if faces else 0})")
+            return True, 0
+        if faces:
+            from video.redact import blur_boxes
+
+            try:
+                if blur_boxes(path, expand_face_boxes(faces)):
+                    return True, len(faces)
+            except Exception as exc:                    # noqa: BLE001
+                logger.warning(f"تعذّر طمس وجه في {path.name}: {exc}")
+            if FACES not in kf.sensitive:
+                kf.sensitive = list(kf.sensitive) + [FACES]
+            return False, 0
+        return True, 0
+
     def _run_ocr(self, keyframes: List[KeyframeMetadata], images_dir: Path,
                 cancel_token: CancellationToken, emit) -> None:
         """يستخرج نص الشاشة لكل لقطة (ADR جديد: OCR اختياري بـ Tesseract،
@@ -465,7 +503,11 @@ class MediaStagesMixin:
                         logger.warning(f"تعذّر طمس {path.name}: {exc}")
                         blur_ok = False
                     kf.ocr_text = scrub_screen_text(kf.ocr_text, tokens)
+                face_ok, face_count = self._guard_faces(kf, path, words, text)
+                blur_ok = blur_ok and face_ok
                 kf.redactions = dict(counts)
+                if face_count:
+                    kf.redactions["face"] = face_count
                 if names:
                     kf.redactions["name"] = len(names)
                 kf.redacted = blur_ok
@@ -496,6 +538,11 @@ class MediaStagesMixin:
                     inconclusive.append(kf.filename)
                 kf.ocr_text = str(text)
                 kf.sensitive = classify_screen(_privacy_text(text, words))
+                # حجب الشاشات الحساسة وحده (بلا إخفاء أسماء) يشمل شبكة
+                # الاجتماع والوجوه أيضًا — Q-1 لا يرتبط بإخفاء الأسماء.
+                if getattr(self.config.document,
+                           "withhold_sensitive_screens", True):
+                    self._guard_faces(kf, path, words, text)
         if unread:
             logger.warning(
                 f"تعذّرت قراءة {len(unread)} لقطة (مهلة/خطأ Tesseract) — تُعامل "
@@ -527,6 +574,12 @@ class MediaStagesMixin:
             logger.info("شاشات دخول: " + "، ".join(
                 f"{k.image_id}@{int(k.timestamp) // 60}:{int(k.timestamp) % 60:02d}"
                 for k in logins))
+        grids = [k for k in keyframes
+                 if "meeting_grid" in k.sensitive or "faces" in k.sensitive]
+        if grids:
+            logger.info("لقطات شبكة اجتماع/وجوه محجوبة: " + "، ".join(
+                f"{k.image_id}@{int(k.timestamp) // 60}:{int(k.timestamp) % 60:02d}"
+                for k in grids))
 
 
 def _privacy_text(text: str, words) -> str:

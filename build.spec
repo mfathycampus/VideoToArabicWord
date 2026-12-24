@@ -49,8 +49,11 @@ datas = []
 # ‏logo.png ترويسةُ المستند، وlogo_light.png شريطُ الواجهة الداكن.
 # شحن الأوّل وحده هو ما يجعل الشعار يختفي في الحزمة بينما يظهر عند
 # التشغيل من المصدر — عطلٌ لا يراه أحد إلا المستخدم النهائي.
+# نموذج كشف الوجوه YuNet (Q-1): بلا شحنه يختفي كشف الوجوه من الحزمة
+# وحده ويبقى في المصدر — عطل لا يراه إلا المستخدم النهائي.
 for name in ("logo.png", "logo_light.png", "logo_wordmark.png",
-             "logo_wordmark_light.png"):
+             "logo_wordmark_light.png",
+             "face_detection_yunet_2023mar.onnx.b64"):
     asset = PROJECT / "assets" / name
     if asset.is_file():
         datas.append((str(asset), "assets"))

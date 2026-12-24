@@ -68,3 +68,22 @@ def test_infographic_allowed_on_paid_plans_not_free():
 
     assert "infographic" in resolve("solo")["exports"]
     assert "infographic" not in resolve("free")["exports"]
+
+
+def test_card_without_screenshot_borrows_neighbour(tmp_path):
+    """بطاقة 14 بلا صورة (2026-12-24): قسم بلا لقطة يستعير مجاورة."""
+    plan = _plan(tmp_path)
+    plan.sections[1].blocks = [DocumentBlock(kind="paragraph",
+                                             text="شرح بلا لقطة")]
+    poster = build_poster(plan, tmp_path)
+    assert poster is not None
+    assert all(step.picture for step in poster.steps)
+
+
+def test_corrupt_first_figure_does_not_block_second(tmp_path):
+    (tmp_path / "bad.png").write_bytes(b"not an image")
+    plan = _plan(tmp_path, sections=1)
+    plan.sections[0].blocks.insert(
+        0, DocumentBlock(kind="figure", image_filename="bad.png"))
+    poster = build_poster(plan, tmp_path)
+    assert poster is not None and poster.steps[0].picture

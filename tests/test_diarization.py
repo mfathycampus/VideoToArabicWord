@@ -359,6 +359,37 @@ def test_diarize_cancel_ends_the_process(monkeypatch, tmp_path):
         dz.diarize(tmp_path / "a.wav", cancel_check=lambda: True)
 
 
+def test_cli_recreates_a_vanished_output_dir(monkeypatch, tmp_path):
+    # عطل محمد 2026-12-24: مجلد الناتج اختفى أثناء تمييز طويل فانهارت
+    # الكتابة بـFileNotFoundError وضاعت النتيجة. الآن يُعاد إنشاء المجلد.
+    monkeypatch.setattr(dz, "run_diarization", lambda *a: LESSON_TURNS)
+    out = tmp_path / "gone" / "turns.json"
+    assert dz.cli(["--diarize", "a.wav", str(out)]) == 0
+    assert dz.turns_from_json(out.read_text()) == LESSON_TURNS
+
+
+def test_cli_write_failure_is_a_message_not_a_crash(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(dz, "run_diarization", lambda *a: LESSON_TURNS)
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x")          # مجلد الإخراج ملف: الكتابة مستحيلة
+    assert dz.cli(["--diarize", "a.wav", str(blocker / "turns.json")]) == 1
+    assert "تعذّرت كتابة" in capsys.readouterr().out
+
+
+def test_diarize_turns_file_lives_beside_the_wav_and_is_cleaned(monkeypatch, tmp_path):
+    seen = {}
+
+    def command(wav, out, n, t):
+        seen["out"] = out
+        return [sys.executable, "-c",
+                "import sys; open(sys.argv[1], 'w').write('[[0, 1.5, 2]]')", str(out)]
+
+    monkeypatch.setattr(dz, "diarize_command", command)
+    assert dz.diarize(tmp_path / "a.wav") == [Turn(0.0, 1.5, 2)]
+    assert seen["out"].parent == tmp_path      # مجلد المهمة لا %TEMP%
+    assert not seen["out"].exists()            # ونُظّف بعد القراءة
+
+
 def test_engine_check(capsys, monkeypatch):
     if dz.engine_installed():
         assert dz.engine_check() == 0

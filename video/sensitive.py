@@ -532,9 +532,11 @@ def find_sensitive_boxes(words: Iterable[dict]
     if len(name_spans) >= 2:
         col_left = sorted(span[0] for span in name_spans)[len(name_spans) // 2]
         col_right = sorted(span[1] for span in name_spans)[len(name_spans) // 2]
-        for anchor, aligned in anchor_rows:
-            if aligned:
-                continue
+        for anchor, _aligned in anchor_rows:
+            # عمود الاسم المعروف يُغطّى في كل صف هوية، لا الصف الذي
+            # لم يُقرأ اسمه وحده: اسم جزئي/بحرف صغير بقي ظاهرًا في
+            # لقطات PowerSchool رغم وجود كلمة محاذاة مقروءة في صفه
+            # (2026-12-24).
             add("id_row", {"left": col_left,
                            "top": anchor["top"] - anchor["height"] * 0.3,
                            "width": col_right - col_left,
@@ -744,7 +746,7 @@ _TEXT_DATE = re.compile(
     r"\b(?:19|20)[0-9]{2}[-/][0-9]{1,2}[-/][0-9]{1,2}\b|"
     r"\b[0-9]{1,2}[-/][0-9]{1,2}[-/](?:19|20)[0-9]{2}\b")
 
-#: كلمات منتجات/واجهة بحرف كبير ليست أسماء أشخاص في النصّ الحرّ.
+#: كلمات منتجات/واجهة/أعمال بحرف كبير ليست أسماء أشخاص في النصّ الحرّ.
 _PRODUCT_WORDS = {w.lower() for w in """
     Microsoft Google Apple Amazon Schoology PowerSchool Teams Zoom Moodle
     Blackboard Canvas Word Excel PowerPoint Outlook OneDrive SharePoint
@@ -754,19 +756,121 @@ _PRODUCT_WORDS = {w.lower() for w in """
     English Arabic Mathematics Science History Geography Computer
     Physical Education Social Studies Islamic Quran Reading Writing
     Listening Speaking Grammar Vocabulary Lesson Lessons Unit Units
-    Bearer Authorization Ask Tell Call Contact Send Open Click Press Select Choose Note The
-    This That Then First Second Next Finally Please
+    Bearer Authorization Ask Tell Call Contact Send Open Click Press Select
+    Choose Note The This That Then First Second Next Finally Please
     Chapter Chapters Section Sections Page Pages File Files Folder
-    """.split()}
+    Quality Assurance Customer Success Human Resources Information
+    Technology Saudi Arabia Riyadh Jeddah University College Ministry
+    Final Weekly Monthly Annual Project Business Development Training
+    Service Services Center Centre National General Director Manager Team
+    Firefox Chrome Safari Edge Opera Bookmarks History Edit View Tools
+    Help Window Menu Settings Dashboard Reports Profile Account Login
+    Logout Home Search Print Save Close Open Delete Update Create Add
+""".split()}
+
+#: أسماء أولى عربية تطابق كلمة عادية (صفة/مصدر/اسم معنى). منفردةً بلا
+#: سياق شخصي لا تُحذف — «كان سعيد جدًا»، «نور الشمس»، «جمال التصميم».
+#: مع لقب («سعيد الحربي») أو سياق («قال سعيد»، «مع سعيد») تُحذف.
+_AR_COMMON_NAMES = {w for w in """
+    سعيد حسن سعد بدر عزيز رائد سامر فادي علي عمر كريم عادل أشرف جمال
+    رضا محسن نادر أنس زياد ماجد وليد طارق سامي رامي أيمن عمرو حاتم
+    هشام وائل حسام بلال حمزة نواف مشعل هيا لمى ريم دانة هبة منى آلاء
+    دعاء رنا رشا هالة سلمى ليلى هند عبير شيماء إيمان أمل حنان منال
+    دلال غادة رزان لينا ياسمين ندى سحر وفاء جود ليان تالا جنى ملك
+    فرح ريتال سيدرا لطيفة حصة الجوهرة العنود موضي شيخة نوف رهف أريج
+    بشاير لمياء تهاني أروى رغد شهد لميس وعد سديم وتين هدى ريتاج لمار
+    جوري ديمة سيلين لارا ميرا تيا آدم يزن ليث غيث سيف فارس كنان ريان
+    إياد لؤي قصي تميم نور حياة بيان
+""".split()}
+#: أفعال كلام/حضور/عمل: قبل الاسم أو بعده سياقٌ شخصي، وبعد الاسم
+#: لا تُبتلع في سلسلته أبدًا («محمد قال»، «سارة تقدم»).
+_AR_PERSON_VERBS = {w for w in """
+    قال قالت يقول تقول حضر حضرت يحضر تحضر أعلن أعلنت يعلن تعلن شرح
+    يشرح تشرح قدم يقدم تقدم أكد أكدت يؤكد تؤكد ذكر ذكرت يذكر تذكر
+    أضاف أضافت يضيف تضيف طلب طلبت يطلب تطلب راجع يراجع تراجع كتب
+    يكتب تكتب وافق وافقت يوافق توافق اقترح اقترحت يقترح تقترح رد
+    ردت يرد ترد أجاب أجابت يجيب تجيب تحدث تحدثت يتحدث تتحدث عرض
+    يعرض تعرض ناقش يناقش تناقش وقع يوقع توقع أرسل يرسل ترسل استلم
+    يستلم تستلم تابع يتابع تتابع بدأ يبدأ تبدأ أنهى ينهي تنهي غادر
+    يغادر تغادر وصل يصل تصل شارك يشارك تشارك تولى يتولى تتولى عين
+    يعين تعين اختار يختار تختار فاز يفوز تفوز نجح ينجح تنجح اعتمد
+    يعتمد تعتمد قرر يقرر تقرر وضح يوضح توضح بين يبين تبين أشار يشير
+    تشير لفت يلفت تلفت نبه ينبه تنبه حذر يحذر تحذر رحب يرحب ترحب
+""".split()}
+#: ألقاب/أدوار قبلها اسمٌ ولو خارج القوائم («الأستاذ عساف»)، لكن ما
+#: بعدها فعلٌ لا يُحذف («المعلم يشرح» — الدور وحده ليس وسم اسم).
+_AR_HONORIFICS = {w for w in """
+    الأستاذ الأستاذة الدكتور الدكتورة السيد السيدة الأخ الأخت الشيخ
+    المهندس المهندسة أستاذ دكتور سيد سيدة أخ أخت مهندس
+""".split()}
+_AR_ROLE_WORDS = {w for w in """
+    مدير مديرة مشرف مشرفة معلم معلمة طالب طالبة مسؤول مسؤولة رئيس
+    رئيسة عضو عضوة زميل زميلة موظف موظفة عميل عميلة صاحب صاحبة قائد
+    قائدة منسق منسقة أمين أمينة وكيل وكيلة عميد عميدة نائب نائبة
+""".split()}
+#: أسماء معرّفة عادية لا تكون لقبًا بعد اسم («محمد الاجتماع» لا تُبتلع).
+_AR_COMMON_DEFINITE = {w for w in """
+    الاجتماع الفريق العمل النظام التقرير الخطة المشروع العرض الشاشة
+    الصفحة القائمة الدرس الواجب الاختبار النتيجة الحضور الغياب
+    المدرسة الفصل الجدول البحث الحساب الملف الرسالة الإشعار الوقت
+    التاريخ اليوم الأسبوع الشهر السنة الحالة العدد المجموع المتوسط
+    النسبة السعر الباقة الفاتورة العميل الشركة القسم الإدارة الموظف
+    الطالب المعلم المشرف المدير المستخدم الاسم العنوان الموضوع
+    القرار المهمة المتابعة المراجعة الأداء الجودة التسويق المبيعات
+    المحتوى التصميم التطوير البرنامج التطبيق الموقع الرابط الزر
+    النافذة الحقل الخيار الإعدادات البيانات المعلومات التفاصيل
+""".split()}
+#: لاتيني غامض منفردًا (كلمة عادية/جغرافيا): يحتاج سياقًا شخصيًا.
+_EN_COMMON_NAMES = {"asia", "dana", "hala", "nada", "amal", "jana",
+                    "mona", "hayat", "bayan", "noor", "nour", "reem",
+                    "lama", "haya", "eid", "nasr", "hana", "alia"}
+_EN_PERSON_CONTEXT = {w for w in """
+    ask tell call contact send email mr mrs ms dr with to from by
+    said says asked reviewed presented approved confirmed noted added
+    explained attended joined signed wrote replied announced
+""".split()}
+
+
+def _ar_surname_like(word: str, _r) -> bool:
+    """كلمة تصلح شطرًا ثانيًا/لقبًا بعد اسم أول، لا فعلًا ولا كلمة عادية."""
+    if not _r._AR_WORD.match(word):
+        return False
+    if word in _AR_PERSON_VERBS or word in _AR_ROLE_WORDS:
+        return False
+    # ظرف/حال («سعيد جدًا») أو جارّ ملتصق («سعيد بالنتيجة») ليس لقبًا.
+    if word in ("جدا", "جدًا", "أيضا", "أيضًا", "كذلك", "اليوم", "غدا",
+                "غدًا", "أمس", "الآن", "هنا", "هناك", "كثيرا", "قليلا",
+                "تماما", "فعلا", "حقا", "دائما", "أبدا", "غالبا",
+                "أحيانا", "أولا", "ثانيا", "أخيرا", "معا"):
+        return False
+    if word.startswith(("بال", "كال", "لل", "وال", "فال")):
+        return False
+    if word.endswith("ا") and not _r._ar_first_name(word):
+        return False
+    if _r._ar_is_ui(word) or word in _AR_COMMON_DEFINITE:
+        return False
+    if word.startswith("ال") and len(word) > 3:
+        return word not in _AR_COMMON_DEFINITE
+    if _r._ar_first_name(word):
+        return True
+    # فعل مضارع ملتصق الضمير («يشرح/تقدم/نراجع») ليس لقبًا؛ والاسم
+    # النكرة المجرد بعد اسم أول لقبٌ غالبًا («محمد فتحي»).
+    if len(word) >= 4 and word[0] in "يتنا" and word not in _AR_COMMON_NAMES:
+        return False
+    return word not in _AR_COMMON_NAMES or word in _r._AR_FIRST_NAMES
 
 
 def _person_name_spans(text: str) -> list[tuple[int, int]]:
     """مواضع أسماء أشخاص مكتشفة تقديريًّا في نصّ حرّ.
 
-    يعيد استعمال قوائم ``video/redact`` (أسماء أولى عربية/لاتينية
-    وأنساب وكلمات واجهة) ويضيف قاعدة النصّ الحرّ: كلمتان بحرف كبير
-    متتاليتان ليستا واجهة/منتجًا اسمٌ محتمل — الخطأ نحو الحذف أرخص
-    عند حدود السحابة، و«Math Education» تحرسها كلمات الواجهة.
+    Q-3 (2026-12-24): القاعدة القديمة حذفت «[اسم محذوف]» 60 مرة في
+    مخرج واحد، منها أفعال بعد وسم دور («المعلم يشرح» ← حُذف «يشرح»)
+    وصفات («كان سعيد جدًا») وشطر ثانٍ ابتلع فعل الجملة («محمد قال»).
+    النصّ الحرّ ليس قائمة أسماء على شاشة: هنا لا حذف إلا بدليل اسم
+    حقيقي — لقب، أو اسم معروف غير عادي، أو سياق شخصي صريح (لقب/
+    وسم بنقطتين/فعل كلام) — والسلسلة تقف عند الفعل والكلمة العادية
+    فتبقى الجملة سليمة بعد الاستبدال. تمويه اللقطات (``video/redact``)
+    يبقى أشدّ؛ حدوده هناك صورة لا جملة.
     """
     try:
         from video import redact as _r
@@ -777,37 +881,101 @@ def _person_name_spans(text: str) -> list[tuple[int, int]]:
               for m in re.finditer(r"[^\s،,;:؛()\[\]{}<>\"'«»|/\\]+", text)]
     words = [re.sub(r"\.[A-Za-z0-9]{2,5}$", "",
                     t[0].strip(".!?؟")) for t in tokens]
+
+    def colon_after(i: int) -> bool:
+        if i + 1 >= len(tokens):
+            return ":" in text[tokens[i][2]:tokens[i][2] + 2]
+        return ":" in text[tokens[i][2]:tokens[i + 1][1]] \
+            or "：" in text[tokens[i][2]:tokens[i + 1][1]]
+
+    def ar_name_end(start: int) -> int:
+        """نهاية سلسلة اسم عربي عند ``start`` (حصريًا)، تقف عند الفعل."""
+        stop = start + 1
+        while stop < len(words) and stop <= start + 3:
+            nxt = words[stop]
+            if nxt in ("بن", "ابن", "آل") and stop + 1 < len(words) \
+                    and _ar_surname_like(words[stop + 1], _r):
+                stop += 2
+                continue
+            if not _ar_surname_like(nxt, _r):
+                break
+            stop += 1
+            # «عبد الله العنزي»: الشطر الثاني المعرّف ليس اللقب بعد.
+            if nxt.startswith("ال") and len(nxt) > 3 \
+                    and words[start] != "عبد":
+                break
+        return stop
+
     index = 0
     while index < len(words):
         word = words[index]
-        if word in ("اسم", "محذوف", "بريد", "رقم", "سر", "مسار", "رابط"):
+        if word in ("اسم", "محذوف", "بريد", "رقم", "سر", "مسار", "رابط") \
+                and not colon_after(index):
+            # «اسم البرنامج» كلمة عادية؛ «الاسم: فلان» وسمٌ أدناه.
+            if word != "اسم":
+                index += 1
+                continue
+        # وسم اسم صريح بنقطتين، أو «الاسم» يليه اسم معروف.
+        if word in ("الاسم", "اسم") and index + 1 < len(words) and (
+                colon_after(index)
+                or _r._ar_first_name(words[index + 1].lstrip("وبلف"))):
+            begin = index + 1
+            if _r._AR_WORD.match(words[begin]) \
+                    and words[begin] not in _AR_PERSON_VERBS \
+                    and not _r._ar_is_ui(words[begin]):
+                stop = ar_name_end(begin) \
+                    if _r._ar_first_name(words[begin]) else min(
+                        begin + 2, len(words))
+                while stop > begin and (
+                        words[stop - 1] in _AR_PERSON_VERBS
+                        or _r._ar_is_ui(words[stop - 1])):
+                    stop -= 1
+                if stop > begin:
+                    spans.append((tokens[begin][1], tokens[stop - 1][2]))
+                    index = stop
+                    continue
             index += 1
             continue
-        # اسم عربي: اسم أول معروف + ما يليه (أو منفرد غير غامض).
-        # بادئة ملتصقة («بمحمد العنزي») لا تُهرّب الاسم.
-        bare = word.replace("\u0640", "")
-        if len(bare) > 2 and bare[0] in "بلوف" \
-                and bare[1:] in _r._AR_FIRST_NAMES:
-            words = list(words)
-            words[index] = bare[1:]
-            word = words[index]
-        run = _r._arabic_name_run(words, index)
-        if run >= 2 or (run == 1 and word not in _r._AR_AMBIGUOUS):
-            spans.append((tokens[index][1], tokens[index + run - 1][2]))
-            index += run
-            continue
-        # وسم عربي يليه اسم: «الاسم: فلان الفلاني»
-        if word in _r._AR_LABELS:
-            stop = index + 1
-            while stop < len(words) and stop <= index + 3 \
-                    and _r._AR_WORD.match(words[stop]) \
-                    and words[stop] not in _r._AR_UI_WORDS:
-                stop += 1
-            if stop > index + 1:
-                spans.append((tokens[index + 1][1], tokens[stop - 1][2]))
+        # لقب قبل اسم ولو مجهولًا؛ الفعل بعده لا يُحذف.
+        if word in _AR_HONORIFICS and index + 1 < len(words):
+            begin = index + 1
+            nxt = words[begin]
+            if _r._AR_WORD.match(nxt) and nxt not in _AR_PERSON_VERBS \
+                    and nxt not in _AR_ROLE_WORDS \
+                    and not _r._ar_is_ui(nxt) \
+                    and nxt not in _AR_COMMON_DEFINITE:
+                stop = ar_name_end(begin)
+                spans.append((tokens[begin][1], tokens[stop - 1][2]))
                 index = stop
                 continue
-        # لاتيني: سلسلة كلمات بحرف كبير (أو اسم أول معروف + جاره)
+            index += 1
+            continue
+        # اسم عربي معروف. بادئة ملتصقة («بمحمد العنزي») تبقى خارج الحذف.
+        bare = word.replace("\u0640", "")
+        prefix = 0
+        if len(bare) > 2 and bare[0] in "بلوف" \
+                and _r._ar_first_name(bare[1:]):
+            prefix = 1
+            bare = bare[1:]
+        if _r._ar_first_name(bare):
+            stop = ar_name_end(index)
+            has_surname = stop > index + 1
+            prev = words[index - 1] if index else ""
+            following = words[stop] if stop < len(words) else ""
+            context = (
+                prev in _AR_PERSON_VERBS or prev in _AR_HONORIFICS
+                or prev in ("مع", "إلى", "لدى", "عند", "يا")
+                or following in _AR_PERSON_VERBS
+                or prefix == 1 and bare not in _AR_COMMON_NAMES)
+            if has_surname or bare not in _AR_COMMON_NAMES or context:
+                spans.append((tokens[index][1] + prefix,
+                              tokens[stop - 1][2]))
+                index = stop
+                continue
+            index += 1
+            continue
+        # لاتيني: اسم معروف، أو زوج بحرف كبير بسياق شخصي/نسب. زوج
+        # واجهة/أعمال («Quality Assurance») بلا سياق ليس شخصًا.
         if _r._NAME_WORD.match(word) and word.lower() not in _r._UI_WORDS \
                 and word.lower() not in _PRODUCT_WORDS:
             stop = index
@@ -818,11 +986,23 @@ def _person_name_spans(text: str) -> list[tuple[int, int]]:
                         and nxt.lower() not in _PRODUCT_WORDS):
                     break
                 stop += 1
-            known = word.lower() in _r._FIRST_NAMES \
-                and word.lower() not in _r._AMBIGUOUS_SINGLE
-            if stop - index >= 2 or known:
+            known = word.lower() in _r._FIRST_NAMES
+            surname = any(_r._SURNAME.match(w)
+                          and w.lower() not in _r._NOT_SURNAME
+                          for w in words[index:stop])
+            prev = words[index - 1].lower() if index else ""
+            following = words[stop].lower() if stop < len(words) else ""
+            context = prev in _EN_PERSON_CONTEXT \
+                or following in _EN_PERSON_CONTEXT
+            if stop - index >= 2 and (known or surname or context):
                 spans.append((tokens[index][1], tokens[stop - 1][2]))
                 index = stop
+                continue
+            if known and (word.lower() not in _EN_COMMON_NAMES
+                          and word.lower() not in _r._AMBIGUOUS_SINGLE
+                          or context):
+                spans.append((tokens[index][1], tokens[index][2]))
+                index += 1
                 continue
         index += 1
     return spans
@@ -904,11 +1084,22 @@ def scrub_sensitive_text(text: str, names: Iterable[str] = (),
     text = _TEXT_GROUPED.sub(_group, text)
     for name in sorted({n.strip() for n in names if n and n.strip()},
                        key=len, reverse=True):
+        # اسم صريح من كلمة عادية مفردة («سعيد» من OCR) لا يحذف كل
+        # صفة في النص؛ الاسم الكامل متعدد الكلمات يُحذف دائمًا.
+        if len(name.split()) == 1 and (
+                name in _AR_COMMON_NAMES
+                or name.lower() in _EN_COMMON_NAMES
+                or name.lower() in _PRODUCT_WORDS):
+            continue
         text = re.sub(rf"(?<![\w])([بلوف]\u0640?)?{re.escape(name)}(?![\w])",
                       r"\1[اسم محذوف]", text)
     if detect_names:
         for start, end in reversed(_person_name_spans(text)):
             text = text[:start] + "[اسم محذوف]" + text[end:]
+    # بديلان متجاوران لاسم واحد («محمد» + «يوسف» من مسارين) بديلٌ واحد:
+    # التكرار كان يضخّم العدّ ويكسر الجملة («أعلن [اسم] [اسم] أن…»).
+    text = re.sub(r"(\[اسم محذوف\])(?:\s+\[اسم محذوف\])+", r"\1", text)
+    text = re.sub(r"\s+([،؛.؟!])", r"\1", text)
     for index, date in enumerate(dates):
         text = text.replace(f"\x00{index}\x00", date)
     return text

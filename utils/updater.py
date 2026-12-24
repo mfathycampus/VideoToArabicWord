@@ -205,8 +205,17 @@ class UpdateError(RuntimeError):
 
 def download_installer(check: UpdateCheck, dest_dir: Path,
                        opener=None, progress=None,
-                       timeout: float = 120.0) -> Path:
-    """ينزّل المثبِّت الثابت ويتحقق من النطاق والحجم والبصمة والتوقيع."""
+                       timeout: float = 120.0, attempts: int = 3,
+                       _sleep=time.sleep) -> Path:
+    """ينزّل المثبِّت الثابت ويتحقق من النطاق والحجم والبصمة والتوقيع.
+
+    المثبِّت نحو 250MB: أي انقطاع شبكة عابر كان يحذف كل ما نُزِّل
+    ويبدأ من الصفر في المحاولة التالية، فلا يكتمل التحديث أبدًا على
+    اتصال متذبذب (حالة محمد 2026-12-24: «تعذّر التحديث التلقائي»
+    وبقي على 1.30.2 رغم سلامة الإصدار على GitHub). الآن يُستأنف من
+    حيث وقف (Range) داخل المحاولة وبين الفتحات، ولا يُحذف الجزئي
+    إلا إن ثبت فساده بالحجم/البصمة/التوقيع.
+    """
     if not check.available or not check.installer_url:
         raise UpdateError("لا مثبِّت صالحًا في أحدث إصدار.")
     dest_dir = Path(dest_dir)
@@ -214,49 +223,86 @@ def download_installer(check: UpdateCheck, dest_dir: Path,
     target = dest_dir / INSTALLER_NAME
     partial = dest_dir / (INSTALLER_NAME + ".part")
     fetch = opener or urllib.request.urlopen
-    request = urllib.request.Request(
-        check.installer_url,
-        headers={"User-Agent": f"VideoToArabicWord/{check.current}"})
-    digest = hashlib.sha256()
-    written = 0
-    try:
-        with fetch(request, timeout=timeout) as response:
-            final_url = ""
-            geturl = getattr(response, "geturl", None)
-            if callable(geturl):
-                final_url = str(geturl() or "")
-            if final_url:
-                parsed = urllib.parse.urlparse(final_url)
-                if (parsed.scheme != "https"
-                        or parsed.hostname not in _ALLOWED_DOWNLOAD_HOSTS):
-                    raise UpdateError(
-                        f"رُفض تحويل التنزيل إلى نطاق غير رسمي: {parsed.hostname}")
-            with partial.open("wb") as handle:
-                while True:
-                    chunk = response.read(1024 * 256)
-                    if not chunk:
-                        break
-                    handle.write(chunk)
-                    digest.update(chunk)
-                    written += len(chunk)
-                    if progress and check.installer_size:
-                        progress(min(100, int(written * 100
-                                              / check.installer_size)))
-    except UpdateError:
-        partial.unlink(missing_ok=True)
-        raise
-    except Exception as exc:  # شبكة/مهلة/قرص — لا يعطّل الفتح
-        partial.unlink(missing_ok=True)
-        raise UpdateError(f"تعذّر تنزيل التحديث: {exc}") from exc
+    if check.installer_size and partial.exists() \
+            and partial.stat().st_size > check.installer_size:
+        partial.unlink(missing_ok=True)  # بقايا إصدار آخر أكبر
+    last_error: Exception | None = None
+    for attempt in range(max(1, attempts)):
+        resume_from = partial.stat().st_size if partial.exists() else 0
+        if check.installer_size and resume_from == check.installer_size:
+            break  # اكتمل التنزيل في محاولة سابقة؛ للتحقق مباشرة
+        headers = {"User-Agent": f"VideoToArabicWord/{check.current}"}
+        if resume_from:
+            headers["Range"] = f"bytes={resume_from}-"
+        request = urllib.request.Request(check.installer_url,
+                                         headers=headers)
+        try:
+            with fetch(request, timeout=timeout) as response:
+                final_url = ""
+                geturl = getattr(response, "geturl", None)
+                if callable(geturl):
+                    final_url = str(geturl() or "")
+                if final_url:
+                    parsed = urllib.parse.urlparse(final_url)
+                    if (parsed.scheme != "https"
+                            or parsed.hostname not in _ALLOWED_DOWNLOAD_HOSTS):
+                        raise UpdateError(
+                            "رُفض تحويل التنزيل إلى نطاق غير رسمي: "
+                            f"{parsed.hostname}")
+                status = int(getattr(response, "status", 200) or 200)
+                append = bool(resume_from) and status == 206
+                written = resume_from if append else 0
+                with partial.open("ab" if append else "wb") as handle:
+                    while True:
+                        chunk = response.read(1024 * 256)
+                        if not chunk:
+                            break
+                        handle.write(chunk)
+                        written += len(chunk)
+                        if progress and check.installer_size:
+                            progress(min(100, int(
+                                written * 100 / check.installer_size)))
+            if check.installer_size and written < check.installer_size:
+                raise ConnectionError(
+                    f"انقطع التنزيل عند {written} من "
+                    f"{check.installer_size} بايت")
+            if check.installer_size and written > check.installer_size:
+                partial.unlink(missing_ok=True)
+                raise UpdateError(
+                    "حجم المثبِّت المنزَّل لا يطابق المنشور على GitHub.")
+            break
+        except UpdateError:
+            raise
+        except Exception as exc:  # شبكة/مهلة/قرص — يُستأنف لا يُحذف
+            if getattr(exc, "code", None) == 416:
+                partial.unlink(missing_ok=True)  # نطاق لم يعد صالحًا
+            last_error = exc
+            logger.info("تنزيل التحديث انقطع (محاولة %s): %s",
+                        attempt + 1, exc)
+            if attempt + 1 < max(1, attempts):
+                _sleep(2 * (attempt + 1))
+    else:
+        raise UpdateError(
+            f"تعذّر تنزيل التحديث {check.latest}: {last_error} "
+            "— سيُستأنف من حيث وقف عند الفتح التالي.")
+    written = partial.stat().st_size if partial.exists() else 0
     if check.installer_size and written != check.installer_size:
-        partial.unlink(missing_ok=True)
-        raise UpdateError("حجم المثبِّت المنزَّل لا يطابق المنشور على GitHub.")
+        raise UpdateError(
+            f"تعذّر تنزيل التحديث {check.latest}: اكتمل {written} من "
+            f"{check.installer_size} بايت — سيُستأنف عند الفتح التالي.")
+    digest = hashlib.sha256()
+    with partial.open("rb") as handle:
+        magic = handle.read(2)
+        digest.update(magic)
+        while True:
+            chunk = handle.read(1024 * 256)
+            if not chunk:
+                break
+            digest.update(chunk)
     if check.installer_digest and (
             "sha256:" + digest.hexdigest() != check.installer_digest):
         partial.unlink(missing_ok=True)
         raise UpdateError("بصمة SHA-256 للمثبِّت لا تطابق المنشورة على GitHub.")
-    with partial.open("rb") as handle:
-        magic = handle.read(2)
     if magic != b"MZ" or written < 1024 * 1024:
         partial.unlink(missing_ok=True)
         raise UpdateError("الملف المنزَّل ليس مثبِّت Windows صالحًا.")

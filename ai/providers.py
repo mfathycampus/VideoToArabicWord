@@ -14,6 +14,7 @@ import http.client
 import json
 import os
 import re
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -36,6 +37,9 @@ class RewriteUnavailableError(AppBaseException):
 
     #: ردٌّ وصل لكنه ليس بالشكل المطلوب؛ يضعه المؤلّف المرئي ليقسم الجزء ويعيده.
     malformed: bool = False
+    #: اتصالٌ مستحيل بهذا الإعداد (مصافحة TLS قاطعة): كل نداء تالٍ
+    #: بنفس المزوّد سيفشل بالسبب نفسه، فلا تُجرَّب الصياغة النصية بعده.
+    provider_unreachable: bool = False
 
     def __init__(self, message: str, retryable: bool = False) -> None:
         super().__init__(message)
@@ -398,7 +402,51 @@ def record_egress(provider: str, sent: bool, detail: str = "",
 _NO_RESPONSE_ERRORS = (OSError, http.client.HTTPException)
 
 
+#: أخطاء مصافحة TLS حتمية لهذا الإعداد: الطرف المقابل ردّ بغير TLS
+#: (بروكسي/جدار/مضاد يعترض أو منفذ غير مشفّر) أو شهادة مرفوضة.
+#: إعادتها بعد ثوانٍ لا تصلح شيئًا — رُصدت 2026-12-24 على جهاز محمد
+#: ``WRONG_VERSION_NUMBER`` تُعاد في المرئي ثم في كل دفعة نصية.
+_TLS_FATAL_MARKERS = ("WRONG_VERSION_NUMBER", "CERTIFICATE_VERIFY_FAILED")
+
+
+def _tls_fatal_code(exc) -> str:
+    """رمز خطأ TLS القاطع إن كان هذا هو، وإلا سلسلة فارغة."""
+    reason = getattr(exc, "reason", exc)
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return "CERTIFICATE_VERIFY_FAILED"
+    if isinstance(reason, ssl.SSLError):
+        text = str(reason).upper()
+        for marker in _TLS_FATAL_MARKERS:
+            if marker in text:
+                return marker
+    return ""
+
+
+def _tls_fatal_error(label: str, exc):
+    """خطأ TLS قاطع برسالة عربية قابلة للتنفيذ، أو ``None``."""
+    code = _tls_fatal_code(exc)
+    if not code:
+        return None
+    error = RewriteUnavailableError(
+        f"تعذّر إنشاء اتصال آمن بـ«{label}» ({code}): يبدو أن بروكسي "
+        "أو جدار حماية أو مضاد فيروسات يعترض الاتصال، أو أن عنوان "
+        "الخادم/المنفذ غير صحيح. جرّب شبكة أخرى (نقطة اتصال الهاتف) "
+        "أو عطّل البروكسي ثم أعد المعالجة. لم يُرسل النص.",
+        retryable=False)
+    error.provider_unreachable = True
+    return error
+
+
+def _connection_error(label: str, exc, fallback: str):
+    """خطأ اتصال: TLS القاطع نهائي، وغيره عابر يستحق الإعادة."""
+    return _tls_fatal_error(label, exc) or RewriteUnavailableError(
+        fallback, retryable=True)
+
+
 def _no_response_error(label: str, timeout, exc) -> "RewriteUnavailableError":
+    tls = _tls_fatal_error(label, exc)
+    if tls is not None:
+        return tls
     if isinstance(exc, TimeoutError):
         reason = f"لم يصل ردّ «{label}» خلال {int(timeout)} ثانية."
     else:
@@ -671,12 +719,12 @@ class OllamaProvider(LLMProvider):
         except urllib.error.URLError as exc:
             if self.remote:
                 record_egress(self.info.name, False, str(exc))
-            raise RewriteUnavailableError(
-                f"تعذر الوصول إلى Ollama: {exc}", retryable=True) from exc
+            raise _connection_error(
+                "Ollama", exc, f"تعذر الوصول إلى Ollama: {exc}") from exc
         except _NO_RESPONSE_ERRORS as exc:
             # على الجهاز نفسه: لا شيء يُسجَّل في الإرسال. نموذج كبير على معالج
             # بطيء يتجاوز المهلة — يُقال ذلك بدل ``TimeoutError`` خام.
-            if self.remote and not recorded:
+            if self.remote and not recorded and not _tls_fatal_code(exc):
                 record_egress(self.info.name, True,
                               f"بلا ردّ: {type(exc).__name__}", images=images)
             raise _no_response_error("Ollama", timeout, exc) from exc
@@ -819,12 +867,13 @@ class OpenAICompatibleProvider(LLMProvider):
         except urllib.error.URLError as exc:
             # لم يُفتح اتصال: لم يغادر شيء.
             record_egress(self.info.name, False, str(exc))
-            raise RewriteUnavailableError(
-                f"تعذر الاتصال بالخدمة: {exc}", retryable=True) from exc
+            raise _connection_error(
+                self.info.label_ar, exc,
+                f"تعذر الاتصال بالخدمة: {exc}") from exc
         except _NO_RESPONSE_ERRORS as exc:
             # 1.22.4: الطلب أُرسل كاملًا ثم انتهت المهلة أو انقطع الردّ ⇒ النصّ
             # غادر. ``recorded`` يمنع عدّ اللقطات مرّتين إن انقطع أثناء القراءة.
-            if not recorded:
+            if not recorded and not _tls_fatal_code(exc):
                 record_egress(self.info.name, True,
                               f"بلا ردّ: {type(exc).__name__}", images=images)
             raise _no_response_error(self.info.label_ar, timeout, exc) from exc
@@ -1155,10 +1204,10 @@ class AnthropicProvider(LLMProvider):
                 f"رفضت Anthropic الطلب ({exc.code}).\n\n"
                 f"{_friendly_error(detail)}") from exc
         except urllib.error.URLError as exc:
-            raise RewriteUnavailableError(
+            raise _connection_error(
+                self.info.label_ar, exc,
                 "تعذر الاتصال بـ Anthropic: "
-                + re.sub(r"https?://\S+", "[الخادم]", str(exc)),
-                retryable=True) from exc
+                + re.sub(r"https?://\S+", "[الخادم]", str(exc))) from exc
         except _NO_RESPONSE_ERRORS as exc:
             raise _no_response_error(self.info.label_ar, timeout, exc) from exc
 
@@ -1212,7 +1261,10 @@ class AnthropicProvider(LLMProvider):
         except _NO_RESPONSE_ERRORS as exc:
             # 1.22.4: مهلة القراءة ليست ``URLError``. الطلب أُرسل كاملًا ⇒ النصّ
             # غادر الجهاز، ويُسجَّل كذلك ولو لم يصل ردّ.
-            if not recorded:
+            if _tls_fatal_code(exc) and not recorded:
+                # المصافحة فشلت قبل أي إرسال — لا يُسجَّل «أُرسل».
+                record_egress(self.info.name, False, str(exc))
+            elif not recorded:
                 record_egress(self.info.name, True,
                               f"بلا ردّ: {type(exc).__name__}",
                               images=_body_images(body))

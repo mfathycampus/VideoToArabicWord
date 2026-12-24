@@ -294,3 +294,66 @@ def test_update_notification_does_not_block_on_a_dialog():
     failed = window.split("def _on_auto_update_failed")[1].split("def ")[0]
     assert 'setText("")' not in failed
     assert "_update_timer" in window
+
+
+def test_download_resumes_after_interruption_instead_of_restarting(tmp_path):
+    """مثبِّت ~250MB: انقطاع عابر لا يمسح ما نُزِّل (2026-12-24)."""
+    import hashlib
+
+    data = b"MZ" + b"x" * (1024 * 1024)
+    check = UpdateCheck(
+        current="1.30.2", latest="1.30.3", installer_url=_GOOD_URL,
+        installer_size=len(data),
+        installer_digest="sha256:" + hashlib.sha256(data).hexdigest())
+    calls = []
+
+    class _Fake(io.BytesIO):
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+            return False
+
+        def geturl(self):
+            return _GOOD_URL
+
+    def flaky(request, timeout=None):
+        calls.append(dict(request.header_items()))
+        if len(calls) == 1:
+            return _Fake(data[:400_000])  # انقطع في المنتصف
+        fake = _Fake(data[400_000:])
+        fake.status = 206
+        return fake
+
+    path = download_installer(check, tmp_path, opener=flaky,
+                              _sleep=lambda _s: None)
+    assert path.read_bytes() == data
+    assert calls[1].get("Range") == "bytes=400000-"
+
+
+def test_failed_download_keeps_partial_for_next_open(tmp_path):
+    data = b"MZ" + b"x" * (1024 * 1024)
+    check = UpdateCheck(current="1.30.2", latest="1.30.3",
+                        installer_url=_GOOD_URL,
+                        installer_size=len(data))
+
+    def offline(request, timeout=None):
+        raise OSError("لا اتصال")
+
+    import utils.updater as updater_module
+
+    partial = tmp_path / (INSTALLER_NAME + ".part")
+    partial.write_bytes(data[:1000])
+    with pytest.raises(updater_module.UpdateError):
+        download_installer(check, tmp_path, opener=offline, attempts=2,
+                           _sleep=lambda _s: None)
+    assert partial.read_bytes() == data[:1000]  # يُستأنف لا يُحذف
+
+
+def test_update_failure_status_shows_the_reason():
+    window = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
+    failed = window.split("def _on_auto_update_failed")[1].split("def ")[0]
+    assert "reason" in failed

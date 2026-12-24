@@ -52,6 +52,11 @@ INSTALL_HINT = _install_hint()
 MAX_BULLETS = 5
 MAX_BULLET_CHARS = 85
 MAX_FIGURES_PER_SECTION = 2
+#: سقف العرض كله (Q-4): اجتماع 85 دقيقة خرج 40 شريحة — قسم ولقطتان
+#: لكل قسم. العرض مختصر مرتب يختلف جوهريًا عن Word: فوق السقف
+#: تُدمج الأقسام المتتالية وتُختار لقطات أقل، والنص الكامل في
+#: ملاحظات المتحدث لا على الشرائح.
+MAX_TOTAL_SLIDES = 20
 #: العنوان الطويل يلتفّ على ثلاثة أسطر فيأكل الشريحة
 MAX_TITLE_CHARS = 70
 #: أقصى عدد أقسام في شريحة فهرس واحدة (٣ أعمدة × ٨).
@@ -107,20 +112,84 @@ def _trim_tail(text: str) -> str:
     return " ".join(words)
 
 
+#: بدايات شظية: عبارة تابعة لما قبلها لا تقف نقطةً وحدها (Q-4:
+#: نقاط تبدأ «وهو ما…»، «التي تظهر…»، «ونحفظ…» من منتصف الجملة).
+_FRAGMENT_STARTS = (
+    "وهو", "وهي", "وهم", "وهن", "الذي", "التي", "الذين", "اللاتي",
+    "كما", "حيث", "بينما", "لكن", "فإن", "لأن", "إذ", "ثم", "بعدها",
+    "قبلها", "عندها", "لذلك كان", "ما يجعل", "ما يعني", "مما")
+_FRAGMENT_ENDS = {"و", "ثم", "في", "من", "إلى", "على", "أن", "أو",
+                  "لكن", "حتى", "عند", "بين", "the", "and", "to", "of",
+                  "in", "on", "for", "with", "a", "an"}
+#: كلمات واجهة إنجليزية خام (قوائم متصفح/نظام) ليست نقطة عربية.
+_RAW_UI_WORDS = {w.lower() for w in """
+    Edit View History Bookmarks Tools Help Window File Menu Settings
+    Dashboard Home Search Print Save Close Delete Update Firefox Chrome
+""".split()}
+
+
+def _is_raw_fragment(text: str) -> bool:
+    """شظية لا تصلح نقطة/عنوانًا: تبدأ منتصف جملة أو خام إنجليزي."""
+    cleaned = " ".join((text or "").split()).strip(" ،,؛:.")
+    if not cleaned:
+        return True
+    words = cleaned.split()
+    if words[0] in _FRAGMENT_STARTS:
+        return True
+    # «ونحفظ/ونتابع»: واو عطف ملتصقة بفعل — تتمة جملة سابقة.
+    if len(words[0]) >= 4 and words[0][0] == "و" \
+            and words[0][1] in "ينت" and not words[0].startswith("ال"):
+        return True
+    if words[-1].lower().strip(".,") in _FRAGMENT_ENDS:
+        return True
+    latin = [w for w in words if re.search(r"[A-Za-z]", w)]
+    arabic = [w for w in words if re.search(r"[؀-ۿ]", w)]
+    if latin and not arabic and len(words) >= 3:
+        return True
+    if latin and sum(1 for w in latin
+                     if w.lower().strip(".,") in _RAW_UI_WORDS) >= 2:
+        return True
+    return False
+
+
+def _is_garbage_title(text: str) -> bool:
+    """عنوان قمامة OCR/شظية خام — لا يخرج على شريحة (Q-4)."""
+    cleaned = " ".join((text or "").split())
+    if not cleaned or cleaned in ("قسم", "القسم", "مقدمة عامة"):
+        return True
+    if re.search(r"[@=|\\<>#*_~^]", cleaned):
+        return True
+    if _is_raw_fragment(cleaned):
+        return True
+    words = cleaned.split()
+    # عنوان إنجليزي طويل بلا عربية في عرض عربي: شظية تفريغ غالبًا؛
+    # القصير («PowerSchool SIS») اسم نظام مشروع يبقى.
+    if len(words) >= 4 and not re.search(r"[؀-ۿ]", cleaned):
+        return True
+    if words and words[0][:1].islower() and re.match(r"[a-z]", words[0]):
+        return True
+    return False
+
+
 def _shorten(text: str, limit: int = MAX_BULLET_CHARS) -> str:
-    """نقطة عرض قصيرة: أكمل عبارة فعلية، لا فقرة مقتطعة بعلامة حذف."""
+    """نقطة عرض قصيرة تبدأ من أول الجملة دائمًا.
+
+    Q-4: اختيار «أفضل عبارة» من منتصف الجملة أنتج نقاطًا تبدأ
+    «وهو ما يمنع…» و«ونحفظ التغييرات…». الآن تُجمَع العبارات من
+    البداية حتى الحد، فالنقطة كاملة المعنى ولو حذفت ذيل الشرح.
+    """
     text = _clean(text)
     if len(text) <= limit:
         return _trim_tail(text)
     clauses = [c.strip() for c in _CLAUSE.split(text) if c.strip()]
-    usable = [c for c in clauses if 20 <= len(c) <= limit]
-    if usable:
-        # العبارة التي تبدأ بفعل/أمر أو تحمل أسماء محددة أولى من مقدمة عامة
-        def score(clause: str) -> tuple:
-            words = clause.split()
-            specific = sum(1 for w in words if w not in _STOP and len(w) > 2)
-            return (specific, min(len(clause), 60))
-        return _trim_tail(max(usable, key=score))
+    out = ""
+    for clause in clauses:
+        candidate = f"{out}، {clause}" if out else clause
+        if len(candidate) > limit:
+            break
+        out = candidate
+    if len(out) >= 20:
+        return _trim_tail(out)
     words, out = text.split(), ""
     for word in words:
         if len(out) + len(word) + 1 > limit:
@@ -219,17 +288,21 @@ def section_bullets(section: DocumentSection, max_chars: int = MAX_BULLET_CHARS,
     # المتحدث وحده — هو غالبًا أهم ما في القسم.
     notes = [_shorten("ملاحظة: " + (b.text or "").strip(), max_chars)
              for b in section.blocks
-             if b.kind in ("note", "quote") and (b.text or "").strip()]
+             if b.kind in ("note", "quote") and (b.text or "").strip()
+             and not _is_raw_fragment((b.text or "").strip())]
     explicit: List[str] = []
     for block in section.blocks:
         if block.kind == "bullets":
             explicit.extend(b for b in block.bullets if (b or "").strip())
+    explicit = [b for b in explicit if not _is_raw_fragment(b)]
     if explicit:
         items = notes + [_shorten(b, max_chars) for b in explicit]
+        items = [i for i in items if i and not _is_raw_fragment(i)]
         return (_dedupe(items) if condense else items)[:max_items]
 
     step_texts = [(b.text or "").strip() for b in section.blocks
-                  if b.kind == "step" and (b.text or "").strip()]
+                  if b.kind == "step" and (b.text or "").strip()
+                  and not _is_raw_fragment((b.text or "").strip())]
     if step_texts:
         if not condense:
             return [_shorten(f"{n}. {t}", max_chars)
@@ -277,9 +350,15 @@ def section_bullets(section: DocumentSection, max_chars: int = MAX_BULLET_CHARS,
         for sentence in _SENTENCE_SPLIT.split(block.text or ""):
             sentence = sentence.strip()
             # الجملة الأقصر من ثلاثين حرفًا في كلامٍ منطوق شبه دائمًا
-            # حشوٌ («طيب»، «تمام يا شباب») لا فكرة.
-            if len(sentence) >= 30:
-                sentences.append(_shorten(sentence, max_chars))
+            # حشوٌ («طيب»، «تمام يا شباب») لا فكرة. والشظية التي تبدأ
+            # منتصف جملة أو الخام الإنجليزي لا نقطة عرض (Q-4).
+            if len(sentence) >= 30 and not _is_raw_fragment(sentence):
+                shortened = _shorten(sentence, max_chars)
+                if shortened and not _is_raw_fragment(shortened):
+                    sentences.append(shortened)
+    if not sentences and (section.summary or "").strip() \
+            and not _is_raw_fragment(section.summary):
+        sentences.append(_shorten(section.summary, max_chars))
     return (_dedupe(sentences) if condense else sentences)[:max_items]
 
 
@@ -291,10 +370,13 @@ def display_titles(sections) -> List[str]:
         counts[title] = counts.get(title, 0) + 1
     seen: dict = {}
     titles = []
-    for section, title in zip(sections, raw):
-        if not title or title in ("قسم", "القسم", "مقدمة عامة"):
+    for number, (section, title) in enumerate(zip(sections, raw), start=1):
+        if _is_garbage_title(title):
             summary = _clean(section.summary or "")
-            title = _shorten(summary, 55) if summary else (title or "قسم")
+            if summary and not _is_raw_fragment(summary):
+                title = _shorten(summary, 55)
+            else:
+                title = f"القسم {number}"
         if counts.get((section.title or "").strip(), 0) > 1:
             key = (section.title or "").strip()
             seen[key] = seen.get(key, 0) + 1
@@ -312,6 +394,61 @@ def slide_summary(section: DocumentSection, title: str,
     if any(_similar(summary, b) >= 0.65 for b in bullets):
         return ""
     return summary
+
+
+def deck_groups(section_count: int, figure_counts: List[int],
+                overhead: int = 4) -> List[Tuple[Tuple[int, ...], int]]:
+    """مجموعات شرائح المحتوى: (فهارس أقسام، عدد شرائح لقطات مسموح).
+
+    Q-4: شريحة لكل قسم ولقطتان لكل قسم = 40 شريحة لاجتماع واحد.
+    إن تجاوز المجموع ``MAX_TOTAL_SLIDES`` تُدمج أقسام متتالية في
+    شريحة واحدة وتُختار لقطة واحدة للمجموعة غالبًا؛ النص الكامل
+    يبقى في ملاحظات المتحدث وفي Word. العرض الصغير لا يتغير.
+    """
+    counts = [min(MAX_FIGURES_PER_SECTION, max(0, c))
+              for c in figure_counts[:section_count]]
+    counts += [0] * (section_count - len(counts))
+    if overhead + section_count + sum(counts) <= MAX_TOTAL_SLIDES:
+        return [((i,), counts[i]) for i in range(section_count)]
+    budget = max(1, MAX_TOTAL_SLIDES - overhead)
+    group_count = max(1, min(section_count, -(-budget * 7 // 10)))
+    groups: List[Tuple[int, ...]] = []
+    per, extra = divmod(section_count, group_count)
+    start = 0
+    for g in range(group_count):
+        size = per + (1 if g < extra else 0)
+        groups.append(tuple(range(start, start + size)))
+        start += size
+    figure_budget = max(0, budget - group_count)
+    allowances = [0] * group_count
+    # لقطة لكل مجموعة أولًا بالتناوب، ثم ثانية إن بقيت ميزانية.
+    for round_no in range(MAX_FIGURES_PER_SECTION):
+        for g, indices in enumerate(groups):
+            if figure_budget <= 0:
+                break
+            available = sum(counts[i] for i in indices)
+            if allowances[g] < min(MAX_FIGURES_PER_SECTION, available) \
+                    and allowances[g] == round_no:
+                allowances[g] += 1
+                figure_budget -= 1
+    return list(zip(groups, allowances))
+
+
+def group_bullets(sections: List[DocumentSection]) -> List[str]:
+    """نقاط شريحة مجموعة أقسام: أول نقطة من كل قسم ثم الباقي، بلا شظايا."""
+    per_section = [section_bullets(section) for section in sections]
+    out: List[str] = []
+    for round_no in range(MAX_BULLETS):
+        for bullets in per_section:
+            if round_no < len(bullets):
+                candidate = bullets[round_no]
+                if candidate and not _is_raw_fragment(candidate) \
+                        and not any(_similar(candidate, kept) >= 0.75
+                                    for kept in out):
+                    out.append(candidate)
+            if len(out) >= MAX_BULLETS:
+                return out
+    return out
 
 
 def _speaker_notes(section: DocumentSection) -> str:
@@ -824,7 +961,6 @@ def export(ctx: ExportContext) -> Optional[Path]:
                 if len(chosen) >= MAX_FIGURES_PER_SECTION:
                     break
             per_section.append(chosen)
-        total_figures = sum(len(f) for f in per_section)
         first_image = next((f[0][1] for f in per_section if f), None)
         if first_image is not None:
             for figures in per_section:
@@ -832,6 +968,32 @@ def export(ctx: ExportContext) -> Optional[Path]:
                     figures.pop(0)
                     break
 
+        points = _dedupe([_shorten(p) for p in (plan.key_points or [])
+                          if (p or "").strip()
+                          and not _is_raw_fragment(p)
+                          and _similar(p, plan.abstract or "") < 0.65]
+                         )[:MAX_BULLETS]
+        points = [pt for pt in points if pt and not _is_raw_fragment(pt)]
+        has_summary = bool(plan.abstract or points)
+        overhead = 2 + (1 if len(plan.sections) >= 5 else 0) \
+            + (1 if has_summary else 0)
+        groups = deck_groups(len(plan.sections),
+                             [len(f) for f in per_section],
+                             overhead=overhead)
+        section_titles = display_titles(plan.sections)
+        group_titles = []
+        group_figures = []
+        for indices, allowance in groups:
+            if len(indices) == 1:
+                group_titles.append(section_titles[indices[0]])
+            else:
+                group_titles.append(_fit(
+                    "، ".join(section_titles[i] for i in indices),
+                    MAX_TITLE_CHARS))
+            chosen = [item for i in indices for item in per_section[i]]
+            group_figures.append(chosen[:allowance])
+        total_figures = sum(len(f) for f in group_figures) \
+            + (1 if first_image is not None else 0)
         facts = [f"المدة {seconds_to_display(ctx.metadata.duration_seconds)}",
                  D.ar_count(len(plan.sections), "section")]
         if total_figures:
@@ -847,34 +1009,34 @@ def export(ctx: ExportContext) -> Optional[Path]:
             logo = None
         deck.cover(title, plan.subtitle, facts, first_image, logo=logo)
 
-        section_titles = display_titles(plan.sections)
-        if len(section_titles) >= 5:
-            pages = agenda_pages(section_titles)
+        if len(group_titles) >= 5:
+            pages = agenda_pages(group_titles)
             for part, page in enumerate(pages, start=1):
                 check_cancel(ctx.cancel_token)
                 deck.agenda(page, part, len(pages))
 
-        points = _dedupe([_shorten(p) for p in (plan.key_points or [])
-                          if (p or "").strip()
-                          and _similar(p, plan.abstract or "") < 0.65]
-                         )[:MAX_BULLETS]
-        if plan.abstract or points:
+        if has_summary:
             deck.summary((plan.abstract or "").strip() if points else "",
                          points or [_shorten(plan.abstract, 160)])
 
-        total = len(plan.sections)
-        for number, (section, figures) in enumerate(
-                zip(plan.sections, per_section), start=1):
+        total = len(groups)
+        for number, ((indices, _allowance), figures) in enumerate(
+                zip(groups, group_figures), start=1):
             check_cancel(ctx.cancel_token)
-            bullets = section_bullets(section)
-            deck.section(
-                number, total, section_titles[number - 1],
-                slide_summary(section, section_titles[number - 1], bullets),
-                bullets, _speaker_notes(section))
+            group_sections = [plan.sections[i] for i in indices]
+            bullets = group_bullets(group_sections)
+            summary = (slide_summary(group_sections[0],
+                                     group_titles[number - 1], bullets)
+                       if len(indices) == 1 else "")
+            notes = "\n\n".join(
+                f"{section_titles[i]}\n{_speaker_notes(plan.sections[i])}"
+                for i in indices)
+            deck.section(number, total, group_titles[number - 1],
+                         summary, bullets, notes)
             for index, (block, image_path) in enumerate(figures, start=1):
                 check_cancel(ctx.cancel_token)
                 try:
-                    deck.figure(image_path, section_titles[number - 1],
+                    deck.figure(image_path, group_titles[number - 1],
                                 block.caption, block.timestamp, index,
                                 len(figures),
                                 alt=describe(block, block.image_id))
@@ -886,7 +1048,7 @@ def export(ctx: ExportContext) -> Optional[Path]:
                     logger.warning(
                         f"تعذّرت إضافة الشريحة {block.image_filename}: {exc}")
 
-        deck.closing(title, [D.ar_count(total, "section")]
+        deck.closing(title, [D.ar_count(len(plan.sections), "section")]
                      + ([D.ar_count(total_figures, "figure")]
                         if total_figures else []))
 

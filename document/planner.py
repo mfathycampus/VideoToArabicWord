@@ -42,8 +42,11 @@ def _safe_title(title: str) -> str:
     if len(cleaned) < 3:
         return DEFAULT_TITLE
     from ai.rewriter import _is_degenerate_title
+    from document.titles import is_garbage_title
 
-    return DEFAULT_TITLE if _is_degenerate_title(cleaned) else cleaned
+    if _is_degenerate_title(cleaned) or is_garbage_title(cleaned):
+        return DEFAULT_TITLE
+    return cleaned
 
 
 def _gaps_after(transcript: TranscriptionResult) -> dict:
@@ -568,7 +571,10 @@ def _section_title(index: int, section: DocumentSection,
     # Settings») يعكس المرحلة، والترتيبي يبقى للمحاضرة بلا خطوات.
     derived = derived_section_title(
         [b.text for b in section.blocks if b.kind == "step"])
-    if derived and not _is_person_text(derived):
+    from document.titles import is_garbage_title
+
+    if derived and not _is_person_text(derived) \
+            and not is_garbage_title(derived):
         return derived
     return _ordinal_title(index, section.start_timestamp or 0.0)
 

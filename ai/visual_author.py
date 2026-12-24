@@ -63,6 +63,7 @@ from document.planner import (
     is_generic_title,
 )
 from document.quality import step_support, unsupported_in_text
+from document.titles import is_garbage_title, looks_like_raw_latin
 from utils.logger import logger
 from utils.timestamps import seconds_to_display
 
@@ -649,7 +650,8 @@ class VisualAuthor:
         if len(authored) > 1:
             title, abstract, key_points = self._outline(authored, fallback_title)
         if not title or _is_degenerate_title(title) or \
-                is_generic_title(title) or _is_person_text(title):
+                is_generic_title(title) or _is_person_text(title) or \
+                is_garbage_title(title):
             title = fallback_title
 
         plan = self._assemble(authored, keyframes, list(transcript.segments),
@@ -908,12 +910,16 @@ class VisualAuthor:
                                    "focus": _focus_box(raw.get("focus"))})
                 elif kind == "bullets":
                     items = [self._clean(i) for i in raw.get("items") or []
-                             if self._clean(i)]
+                             if self._clean(i)
+                             and not looks_like_raw_latin(self._clean(i))]
                     if items:
                         blocks.append({"kind": "bullets", "items": items,
                                        **_evidence(raw, segment_ids, sent)})
                 else:
                     text = self._clean(raw.get("text"))
+                    if text and looks_like_raw_latin(text):
+                        # Q-2: فقرة/خطوة إنجليزية خام لا تخرج في المخرج العربي.
+                        text = ""
                     if text:
                         blocks.append({"kind": kind, "text": text,
                                        **_evidence(raw, segment_ids, sent)})
@@ -951,7 +957,8 @@ class VisualAuthor:
                         sent[block["id"]].ocr_text or "",
                         " ".join(seg_texts.values())])
                     flagged = unsupported_in_text(caption, corpus)
-                    if flagged["latin"] or flagged["numbers"]:
+                    if is_garbage_title(caption) or flagged["latin"] \
+                            or flagged["numbers"]:
                         block = {**block, "caption": _fallback_caption(
                             previous_text, "")}
                     checked.append(block)
@@ -986,7 +993,8 @@ class VisualAuthor:
                     previous_text = block["text"]
             blocks = checked
             title = self._clean(raw_section.get("title"))
-            if not title or is_generic_title(title) or _is_person_text(title):
+            if not title or is_generic_title(title) or _is_person_text(title) \
+                    or is_garbage_title(title):
                 derived = derived_section_title(
                     [b.get("text") or "" for b in blocks
                      if b["kind"] == "step"])
@@ -994,7 +1002,8 @@ class VisualAuthor:
                     title = derived
             summary = self._clean(raw_section.get("summary"))
             flagged = unsupported_in_text(summary, chunk_corpus)
-            if flagged["latin"] or flagged["numbers"]:
+            if flagged["latin"] or flagged["numbers"] \
+                    or looks_like_raw_latin(summary):
                 summary = ""
             if blocks:
                 sections.append({"title": title,
@@ -1114,7 +1123,8 @@ class VisualAuthor:
              if self._clean(p)],
             corpus, actual_steps, len(sections))
         title = self._clean(data.get("title"))
-        if is_generic_title(title) or _is_person_text(title):
+        if is_generic_title(title) or _is_person_text(title) \
+                or is_garbage_title(title):
             title = ""
         return _Authored(
             doc_type=doc_type if doc_type in _DOC_TYPES else "",

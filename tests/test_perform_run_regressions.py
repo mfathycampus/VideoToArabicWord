@@ -179,7 +179,8 @@ def test_non_json_reply_gets_a_second_chance():
     assert plan.sections[0].blocks[0].text == "فقرة."
 
 
-def test_raw_fallback_is_paragraphed_and_titled_so_the_gate_sees_it():
+def test_failed_batch_shows_arabic_notice_not_raw_text():
+    """Q-2 (2026-12-24): دفعة فاشلة لا تخرج خامًا في المخرج العربي."""
     good = json.dumps({"title": "قسم سليم", "paragraphs": ["فقرة."]}, ensure_ascii=False)
     calls = {"n": 0}
 
@@ -194,8 +195,9 @@ def test_raw_fallback_is_paragraphed_and_titled_so_the_gate_sees_it():
     plan = rewriter.build_plan(_transcript(segments), [], "ملف")
     assert rewriter.raw_batches == 1 and rewriter.total_batches > 1
     raw_section = plan.sections[0]
-    lengths = [len(b.text) for b in raw_section.blocks if b.kind == "paragraph"]
-    assert len(lengths) > 1 and max(lengths) <= 700
+    paragraphs = [b.text for b in raw_section.blocks if b.kind == "paragraph"]
+    assert len(paragraphs) == 1
+    assert "تعذّرت إعادة صياغة هذا المقطع" in paragraphs[0]
     assert "ترتيبي" in title_defects(raw_section.title)
     assert_lossless(plan)
 
