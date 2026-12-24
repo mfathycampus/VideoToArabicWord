@@ -627,7 +627,7 @@ def _table_name_column_rows(lines, hidden: list[dict],
                      "outside": outside})
     # صفوف متميزة رأسيًا (سطرا OCR لصف واحد لا يُحسبان صفين).
     rows.sort(key=lambda r: r["top"])
-    distinct = []
+    distinct: list[dict] = []
     for row in rows:
         height = max(w["height"] for w in row["inside"])
         if distinct and row["top"] - distinct[-1]["top"] < 0.6 * height:
