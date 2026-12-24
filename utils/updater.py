@@ -11,6 +11,9 @@
   التنزيل لا تخرج عن نطاقات GitHub الرسمية.
 * الحجم وبصمة SHA-256 (إن نشرها GitHub في ``digest``) يُتحقق منهما،
   والملف يجب أن يبدأ بتوقيع MZ التنفيذي.
+* التنزيل الجزئي (``.part``) مربوط بملف جانبي فيه الإصدار والحجم
+  والبصمة والرابط؛ جزئيٌّ من إصدار آخر — ولو تساوى حجمه تمامًا
+  وغابت البصمة — لا يُستأنف ولا يُثبَّت، بل يُحذف ويُنزَّل من جديد.
 * مقارنة النسخ رقمية صارمة: لا تثبيت إلا لأحدث فعلًا، ومحاولة تثبيت
   النسخة نفسها لا تتكرر تلقائيًا (منع حلقة تحديث إن فشل التثبيت).
 * فشل الشبكة أو التنزيل لا يعطّل الفتح ولا يرفع استثناءً للواجهة.
@@ -222,10 +225,34 @@ def download_installer(check: UpdateCheck, dest_dir: Path,
     dest_dir.mkdir(parents=True, exist_ok=True)
     target = dest_dir / INSTALLER_NAME
     partial = dest_dir / (INSTALLER_NAME + ".part")
+    meta = dest_dir / (INSTALLER_NAME + ".part.json")
     fetch = opener or urllib.request.urlopen
-    if check.installer_size and partial.exists() \
-            and partial.stat().st_size > check.installer_size:
-        partial.unlink(missing_ok=True)  # بقايا إصدار آخر أكبر
+
+    def discard_partial() -> None:
+        partial.unlink(missing_ok=True)
+        meta.unlink(missing_ok=True)
+
+    # ربط الجزئي بهذا الإصدار بعينه: الاسم ثابت عبر الإصدارات، فجزئي
+    # قديم بحجم يساوي الجديد تمامًا كان يمرّ للتحقق مباشرة، وإن غابت
+    # بصمة GitHub اكتُفي بـMZ+حجم فيُثبَّت مثبِّت قديم/خاطئ. لا يُوثق
+    # بالجزئي إلا بملف جانبي مطابق للإصدار والحجم والبصمة والرابط؛
+    # ما عداه (ومنها جزئي ما قبل هذا الربط) يُحذف ويُنزَّل من جديد.
+    binding = {"version": check.latest, "size": check.installer_size,
+               "digest": check.installer_digest,
+               "url": check.installer_url}
+    if partial.exists():
+        try:
+            bound = json.loads(meta.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 — لا ربط = لا ثقة بالجزئي
+            bound = None
+        if bound != binding or (check.installer_size
+                                 and partial.stat().st_size
+                                 > check.installer_size):
+            discard_partial()
+    try:
+        meta.write_text(json.dumps(binding), encoding="utf-8")
+    except OSError as exc:
+        raise UpdateError(f"تعذّر ربط تنزيل التحديث بإصداره: {exc}")
     last_error: Exception | None = None
     for attempt in range(max(1, attempts)):
         resume_from = partial.stat().st_size if partial.exists() else 0
@@ -267,7 +294,7 @@ def download_installer(check: UpdateCheck, dest_dir: Path,
                     f"انقطع التنزيل عند {written} من "
                     f"{check.installer_size} بايت")
             if check.installer_size and written > check.installer_size:
-                partial.unlink(missing_ok=True)
+                discard_partial()
                 raise UpdateError(
                     "حجم المثبِّت المنزَّل لا يطابق المنشور على GitHub.")
             break
@@ -275,7 +302,7 @@ def download_installer(check: UpdateCheck, dest_dir: Path,
             raise
         except Exception as exc:  # شبكة/مهلة/قرص — يُستأنف لا يُحذف
             if getattr(exc, "code", None) == 416:
-                partial.unlink(missing_ok=True)  # نطاق لم يعد صالحًا
+                discard_partial()  # نطاق لم يعد صالحًا
             last_error = exc
             logger.info("تنزيل التحديث انقطع (محاولة %s): %s",
                         attempt + 1, exc)
@@ -301,12 +328,13 @@ def download_installer(check: UpdateCheck, dest_dir: Path,
             digest.update(chunk)
     if check.installer_digest and (
             "sha256:" + digest.hexdigest() != check.installer_digest):
-        partial.unlink(missing_ok=True)
+        discard_partial()
         raise UpdateError("بصمة SHA-256 للمثبِّت لا تطابق المنشورة على GitHub.")
     if magic != b"MZ" or written < 1024 * 1024:
-        partial.unlink(missing_ok=True)
+        discard_partial()
         raise UpdateError("الملف المنزَّل ليس مثبِّت Windows صالحًا.")
     os.replace(partial, target)
+    meta.unlink(missing_ok=True)
     return target
 
 
