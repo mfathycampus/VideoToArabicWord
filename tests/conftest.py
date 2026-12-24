@@ -76,4 +76,9 @@ def pytest_runtest_logreport(report):
     import os
 
     if report.failed and os.environ.get("GITHUB_ACTIONS") == "true":
-        print(f"::error title=اختبار فاشل::{report.nodeid}")
+        # __stdout__ لا print: التقاط pytest يبتلع print فلا يصل
+        # أمر التعليق إلى مشغّل Actions أصلًا.
+        import sys
+
+        sys.__stdout__.write(f"::error title=اختبار فاشل::{report.nodeid}\n")
+        sys.__stdout__.flush()
