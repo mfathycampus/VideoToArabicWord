@@ -86,3 +86,66 @@ def test_invalidation_emits_reason(tmp_path):
         job, "transcription", Stage.TRANSCRIPTION, video, clip, current,
         emit=lambda stage, frac, msg: messages.append(msg))
     assert messages and "تغيّرت" in messages[0]
+
+
+def _saved_transcription(tmp_path, pipeline, video, *, fingerprint="stale",
+                         model=None, language="ar", snapshot=None):
+    job = JobManager.create_or_resume(tmp_path / "job", video)
+    data = {"language": language,
+            "segments": [{"start": 0.0, "end": 1.0, "text_raw": "سلام"}],
+            "engine": {"name": "faster-whisper",
+                       "model": model or pipeline.config.whisper.model_size}}
+    job.save_artifact("transcription", "transcription.json",
+                      json.dumps(data, ensure_ascii=False), fingerprint,
+                      fingerprint_config=snapshot)
+    job.complete_stage(Stage.TRANSCRIPTION)
+    return job
+
+
+def test_transcription_survives_config_drift_after_upgrade(tmp_path):
+    """عطل 2026-12-24: ترقية/انحراف إعداد أعاد تفريغ 5.6 ساعة من الصفر."""
+    video = tmp_path / "lecture.mp4"; video.write_bytes(b"sample")
+    config = AppConfig(); pipeline = _pipeline(tmp_path, config)
+    job = _saved_transcription(tmp_path, pipeline, video)
+    # انحرافات لا تغيّر التفريغ: إغلاق تنبيهات واجهة وحقل ترقية جديد
+    config.application.gpu_offer_dismissed = True
+    config.application.first_run_done = True
+    current = pipeline._stage_fp(Stage.TRANSCRIPTION, video, ClipRange())
+    messages = []
+    assert pipeline._artifact_reusable(
+        job, "transcription", Stage.TRANSCRIPTION, video, ClipRange(),
+        current, emit=lambda s, f, m: messages.append(m))
+    ref = job.state.artifacts["transcription"]
+    assert ref.processing_fingerprint == current
+    assert ref.fingerprint_config  # لقطة للمرة التالية
+    assert messages and "المحفوظ" in messages[0]
+
+
+def test_transcription_not_trusted_for_other_model_or_language(tmp_path):
+    video = tmp_path / "lecture.mp4"; video.write_bytes(b"sample")
+    config = AppConfig(); pipeline = _pipeline(tmp_path, config)
+    current = pipeline._stage_fp(Stage.TRANSCRIPTION, video, ClipRange())
+    job = _saved_transcription(tmp_path, pipeline, video, model="tiny")
+    assert not pipeline._artifact_reusable(
+        job, "transcription", Stage.TRANSCRIPTION, video, ClipRange(), current)
+    job = _saved_transcription(tmp_path, pipeline, video, language="en")
+    assert not pipeline._artifact_reusable(
+        job, "transcription", Stage.TRANSCRIPTION, video, ClipRange(), current)
+
+
+def test_snapshot_semantic_change_redoes_but_field_drift_does_not(tmp_path):
+    video = tmp_path / "lecture.mp4"; video.write_bytes(b"sample")
+    config = AppConfig(); pipeline = _pipeline(tmp_path, config)
+    snapshot = dict(pipeline._stage_config(Stage.TRANSCRIPTION))
+    snapshot["removed_in_upgrade"] = True
+    del snapshot["beam_size"]  # حقل لم يكن موجودًا وقت الحفظ
+    job = _saved_transcription(tmp_path, pipeline, video, snapshot=snapshot)
+    current = pipeline._stage_fp(Stage.TRANSCRIPTION, video, ClipRange())
+    assert pipeline._artifact_reusable(
+        job, "transcription", Stage.TRANSCRIPTION, video, ClipRange(), current)
+    # قيمة دلالية متغيرة في حقل مشترك = تغيير مقصود يعيد التفريغ
+    snapshot = dict(pipeline._stage_config(Stage.TRANSCRIPTION))
+    snapshot["beam_size"] = snapshot["beam_size"] + 1
+    job = _saved_transcription(tmp_path, pipeline, video, snapshot=snapshot)
+    assert not pipeline._artifact_reusable(
+        job, "transcription", Stage.TRANSCRIPTION, video, ClipRange(), current)

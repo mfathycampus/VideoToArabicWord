@@ -309,6 +309,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 f"قُبل ناتج {self._STAGE_LABELS_AR.get(stage, stage.value)} "
                 "المحفوظ ببصمته القديمة مرة واحدة ورُحّلت البصمة.")
             return True
+        if stage is Stage.TRANSCRIPTION and key == "transcription":
+            if self._transcription_trusted(job, fingerprint, emit=emit):
+                return True
         if job.state.artifacts.get(key) is not None:
             reason = (f"أُعيدت مرحلة "
                       f"{self._STAGE_LABELS_AR.get(stage, stage.value)} "
@@ -318,6 +321,67 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             if emit is not None:
                 emit(stage, 0.01, reason)
         return False
+
+
+    def _transcription_trusted(self, job, fingerprint: str, emit=None) -> bool:
+        """تفريغ محفوظ يُقبل رغم اختلاف البصمة إن ثبت أنه لنفس العمل.
+
+        العطل المقيس 2026-12-24: محاضرة فُرّغت في 5.6 ساعة على إصدار،
+        ثم أُعيد تفريغها من الصفر على الإصدار التالي. قبول البصمة
+        القديمة كان مشروطًا بتطابقها محسوبةً من إعداد **اليوم** كاملًا،
+        فأي انحراف — حقل جديد في الترقية، إغلاق شريط تنبيه، إعادة كتابة
+        الواجهة لملف الإعداد — كسر القبول وأبطل ساعات عمل. عند التجربة
+        هذا وحده يُفشّل العميل.
+
+        القبول هنا بهوية العمل لا بالبصمة: نفس مجلد المهمة (مصدره
+        متحقق عند الاستئناف)، ملف سليم البصمة الداخلية، مقاطع موجودة،
+        ونفس المحرّك والنموذج واللغة. وإن وُجدت لقطة إعداد محفوظة
+        قورنت دلاليًا: حقل مضاف/محذوف انحراف ترقية يُقبل، وقيمة متغيرة
+        في حقل مشترك تغيير مقصود يُعيد التفريغ. عند القبول تُرحَّل
+        البصمة واللقطة إلى الحاليتين ويُقال للمستخدم صراحة.
+        """
+        if not job.has_artifact("transcription"):
+            return False
+        try:
+            data = job.load_artifact("transcription")
+        except Exception:  # noqa: BLE001 — ناتج تالف لا يُوثق به
+            return False
+        if not isinstance(data, dict):
+            return False
+        engine = data.get("engine") or {}
+        if not data.get("segments") and engine.get("reason") not in (
+                "no_audio_stream", "silent_audio"):
+            return False
+        whisper = self.config.whisper
+        if engine.get("name") not in (None, "none", whisper.engine):
+            return False
+        if engine.get("model") not in (None, whisper.model_size):
+            return False
+        language = (whisper.language or "").strip()
+        if language and language != "auto" and data.get("language") not in (
+                None, "", language):
+            return False
+        current_config = self._stage_config(Stage.TRANSCRIPTION)
+        ref = job.state.artifacts.get("transcription")
+        snapshot = getattr(ref, "fingerprint_config", None) if ref else None
+        if isinstance(snapshot, dict) and snapshot:
+            changed = [k for k in snapshot.keys() & current_config.keys()
+                       if snapshot[k] != current_config[k]]
+            if changed:
+                logger.info(
+                    "أُعيد التفريغ: تغيّرت قيم دلالية في إعداده منذ "
+                    f"التشغيل السابق ({', '.join(sorted(changed))}).")
+                return False
+        job.migrate_artifact_fingerprint(
+            "transcription", fingerprint, fingerprint_config=current_config)
+        # نقطة حفظ جزئية من محاولة إعادة سابقة لا معنى لها فوق تفريغ تام.
+        self._checkpoint_path(job).unlink(missing_ok=True)
+        message = ("استُخدم التفريغ المحفوظ كما هو — نفس النموذج واللغة، "
+                   "فلا إعادة تفريغ رغم تغيّر بصمة الإعدادات.")
+        logger.info(message)
+        if emit is not None:
+            emit(Stage.TRANSCRIPTION, 0.01, message)
+        return True
 
     # ------------------------------------------------------------------
     def _build_transcriber(self):
@@ -1102,7 +1166,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 engine={"name": "none", "reason": "no_audio_stream"})
             job.save_artifact("transcription", "transcription.json",
                               transcript.model_dump_json(indent=2),
-                              processing_fingerprint=transcription_fp)
+                              processing_fingerprint=transcription_fp,
+                              fingerprint_config=self._stage_config(
+                                  Stage.TRANSCRIPTION))
             job.complete_stage(Stage.AUDIO_EXTRACTION)
             job.complete_stage(Stage.TRANSCRIPTION)
             return transcript
@@ -1160,7 +1226,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                                   "reason": "silent"}]})
             job.save_artifact("transcription", "transcription.json",
                               transcript.model_dump_json(indent=2),
-                              processing_fingerprint=transcription_fp)
+                              processing_fingerprint=transcription_fp,
+                              fingerprint_config=self._stage_config(
+                                  Stage.TRANSCRIPTION))
             job.complete_stage(Stage.TRANSCRIPTION)
             return transcript
 
@@ -1226,7 +1294,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         transcript = _shift_transcript(transcript, clip.start_seconds)
         job.save_artifact("transcription", "transcription.json",
                           transcript.model_dump_json(indent=2),
-                          processing_fingerprint=transcription_fp)
+                          processing_fingerprint=transcription_fp,
+                          fingerprint_config=self._stage_config(
+                              Stage.TRANSCRIPTION))
         # اكتمل، فلا معنى لبقاء نقطة الحفظ: وجودها بعد النجاح يعني
         # استئنافًا من منتصف عملٍ تامّ عند إعادة تشغيل لاحقة.
         self._checkpoint_path(job).unlink(missing_ok=True)

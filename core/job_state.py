@@ -103,6 +103,10 @@ class ArtifactRef(BaseModel):
     # Fingerprint of the inputs/configuration that produced this artifact.
     # Optional for backward compatibility with pre-1.4 jobs.
     processing_fingerprint: Optional[str] = None
+    # لقطة إعداد المرحلة وقت إنتاج الناتج. بها يُفرَّق عند الاستئناف بين
+    # انحراف ترقية (حقل جديد/محذوف) وتغيير دلالي مقصود — بصمة وحدها
+    # لا تقول أيّهما حدث، فكان أي انحراف يُعيد التفريغ ساعاتٍ كاملة.
+    fingerprint_config: Optional[Dict[str, Any]] = None
 
 
 class JobState(BaseModel):
@@ -310,7 +314,8 @@ class JobManager:
 
     # ------------------------------------------------------------------
     def save_artifact(self, key: str, filename: str, content: str,
-                      processing_fingerprint: Optional[str] = None) -> Path:
+                      processing_fingerprint: Optional[str] = None,
+                      fingerprint_config: Optional[Dict[str, Any]] = None) -> Path:
         path = self.job_dir / filename
         atomic_write_text(path, content)
         self.state.artifacts[key] = ArtifactRef(
@@ -318,12 +323,14 @@ class JobManager:
             checksum=file_checksum(path),
             created_at=datetime.now(timezone.utc).isoformat(),
             processing_fingerprint=processing_fingerprint,
+            fingerprint_config=fingerprint_config,
         )
         self.persist()
         return path
 
     def register_artifact(self, key: str, path: Path,
-                          processing_fingerprint: Optional[str] = None) -> None:
+                          processing_fingerprint: Optional[str] = None,
+                          fingerprint_config: Optional[Dict[str, Any]] = None) -> None:
         """يسجّل ناتجًا كُتب خارجيًا (صورة، docx، wav)."""
         self.state.artifacts[key] = ArtifactRef(
             filename=str(path.relative_to(self.job_dir))
@@ -331,6 +338,7 @@ class JobManager:
             checksum=file_checksum(path),
             created_at=datetime.now(timezone.utc).isoformat(),
             processing_fingerprint=processing_fingerprint,
+            fingerprint_config=fingerprint_config,
         )
         self.persist()
 
@@ -381,8 +389,9 @@ class JobManager:
             inside = False
         return path if inside else None
 
-    def migrate_artifact_fingerprint(self, key: str,
-                                     fingerprint: str) -> None:
+    def migrate_artifact_fingerprint(
+            self, key: str, fingerprint: str,
+            fingerprint_config: Optional[Dict[str, Any]] = None) -> None:
         """يرحّل بصمة ناتج مقبول بصيغة قديمة إلى الصيغة الحالية.
 
         القبول القديم مرة واحدة: بعد الترحيل لا يعود السجل يحمل
@@ -392,6 +401,8 @@ class JobManager:
         if ref is None:
             return
         ref.processing_fingerprint = fingerprint
+        if fingerprint_config is not None:
+            ref.fingerprint_config = fingerprint_config
         self.persist()
 
     def has_artifact(self, key: str, expected_processing_fingerprint: Optional[str] = None) -> bool:
