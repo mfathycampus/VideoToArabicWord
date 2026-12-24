@@ -263,14 +263,14 @@ class ModelManager:
         if not allow_download:
             if damaged is not None:
                 raise ModelUnavailableError(
-                    f"ملفّات النموذج «{spec.label_ar}» ناقصة على القرص.\n"
+                    f"ملفّات النموذج «{spec.label_ar}» ({name}) ناقصة على القرص.\n"
                     f"الناقص: {'، '.join(self.missing_files(damaged))}\n"
                     f"المجلد: {damaged}\n"
                     "فعّل «السماح بتنزيل النموذج» ليُكمِل البرنامج ما نقص، "
                     "أو احذف المجلد أعلاه ليُنزَّل من جديد."
                 )
             raise ModelUnavailableError(
-                f"النموذج «{spec.label_ar}» غير مثبّت.\n"
+                f"النموذج «{spec.label_ar}» ({name}) غير مثبّت.\n"
                 f"الحجم المطلوب: ~{spec.approx_size_gb:.1f} جيجابايت.\n"
                 f"المسار: {self.cache_root}\n"
                 "التنزيل يحتاج اتصالًا بالإنترنت وإذنًا صريحًا منك."
