@@ -172,7 +172,7 @@ def feature_allowed(feature: str) -> bool:
 
 
 def screen_guide_status() -> tuple[bool, bool]:
-    """(مسموح الآن، هل هذه تجربة) — التعليمية فقط؛ المجانية مقفلة تمامًا."""
+    """(مسموح الآن، هل هذه تجربة) — المجانية والتعليمية مفتوحتان."""
     if not _lease_usable():
         return False, False
     ent = _resolved()

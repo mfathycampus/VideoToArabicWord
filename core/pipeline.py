@@ -1139,8 +1139,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                                 source_media=video_path, study_pack=study_pack,
                                 cancel_token=cancel_token)
         else:
-            # PDF فقط (المجانية): لا ترجمات ولا صيغ إضافية بجوارها.
-            emit(Stage.DOCUMENT, 0.93, "كُتب PDF بعلامة مائية…")
+            # مستند رئيسي غير Word: لا ترجمات ولا صيغ إضافية بجوارها.
+            emit(Stage.DOCUMENT, 0.93, "كُتب PDF…")
 
         job.complete_stage(Stage.DOCUMENT)
         return output_docx

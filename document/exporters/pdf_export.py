@@ -406,7 +406,7 @@ def generate_pdf_only(plan, metadata, images_dir: Path, target_docx: Path,
     if reason:
         target_docx.unlink(missing_ok=True)
         raise PdfOnlyError(
-            "الخطة المجانية مخرجها PDF فقط بعلامة مائية، وتحويل PDF يحتاج "
+            "باقتك مخرجها PDF فقط، وتحويل PDF يحتاج "
             "LibreOffice (مجاني: https://www.libreoffice.org/download) أو "
             "Microsoft Word على هذا الجهاز — ولم يُوجد أيٌّ منهما، فلن "
             "يُسلَّم مستند Word بديلًا. ثبّت LibreOffice ثم أعد المعالجة، "
@@ -434,8 +434,8 @@ def generate_pdf_only(plan, metadata, images_dir: Path, target_docx: Path,
     if produced is None or not Path(produced).is_file():
         raise PdfOnlyError(
             "تعذّر تحويل المستند إلى PDF (LibreOffice/Word لم يُنتج ملفًا)، "
-            "فلن يُسلَّم مستند Word بديلًا لأن الخطة المجانية مخرجها PDF "
-            "فقط بعلامة مائية. تحقّق من تثبيت LibreOffice ثم أعد المعالجة، "
+            "فلن يُسلَّم مستند Word بديلًا لأن باقتك مخرجها PDF فقط. "
+            "تحقّق من تثبيت LibreOffice ثم أعد المعالجة، "
             "أو رقِّ باقتك من https://getmaeen.com.")
-    logger.info(f"مخرج PDF فقط بعلامة مائية: {produced}")
+    logger.info(f"مخرج PDF فقط: {produced}")
     return Path(produced)

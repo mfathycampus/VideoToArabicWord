@@ -1,18 +1,20 @@
-"""صلاحيات الباقات: المجانية PDF فقط، والتعليمية وحدها SCORM."""
+"""صلاحيات الباقات: المجانية كاملة بلا علامة بسقف 30 دقيقة وجهاز."""
 from licensing.entitlements import (can_export, feature_allowed, resolve,
                                     upgrade_message)
 
 
-def test_free_is_pdf_only_watermarked():
+def test_free_is_full_trial_no_watermark():
+    # قرار محمد 2026-12-24: كل الخصائص والتصديرات مفتوحة بلا علامة،
+    # والسقف 30 دقيقة شهريًا وجهاز واحد فقط.
     ent = resolve("free")
-    assert can_export(ent, "pdf")
-    assert not can_export(ent, "docx") and not can_export(ent, "word")
-    for fmt in ("html", "pptx", "scorm", "study", "flashcards"):
-        assert not can_export(ent, fmt), fmt
-    assert ent["watermark"] and ent["devices"] == 1
+    for fmt in ("docx", "word", "pdf", "html", "pptx", "scorm", "study",
+                "flashcards", "infographic", "srt", "txt", "md"):
+        assert can_export(ent, fmt), fmt
+    assert not ent["watermark"] and ent["devices"] == 1
     assert ent["managed_minutes"] == 30
-    for feature in ("scorm", "education", "batch", "translation"):
-        assert not feature_allowed(ent, feature), feature
+    for feature in ("scorm", "education", "batch", "translation",
+                    "screen_guide"):
+        assert feature_allowed(ent, feature), feature
 
 
 def test_basic_all_exports_but_no_education():
@@ -39,18 +41,20 @@ def test_signed_entitlements_override_defaults():
     assert not ent["watermark"]  # ما لم يوقّعه الخادم يبقى على افتراضي الطبقة
 
 
-def test_free_cap_cannot_be_widened_by_signed_entitlements():
-    # عقد مجاني قديم/واسع لا يفتح غير PDF مهما حمل من صلاحيات.
+def test_free_old_signed_contract_cannot_narrow_or_widen():
+    # عقد مجاني قديم وقّع PDF فقط بعلامة وأجهزة أكثر: لا يضيّق التجربة
+    # الكاملة ولا يوسّع سقف الدقائق/الأجهزة.
     ent = resolve("free", {"entitlements": {
-        "exports": ["docx", "pdf", "scorm"], "scorm": True,
-        "education": True, "batch": True, "translation": True,
-        "screen_guide": True, "watermark": False, "devices": 9},
-        "watermark": False})
-    assert ent["exports"] == ["pdf"] and ent["watermark"]
-    assert ent["devices"] == 1 and ent["screen_guide_trial_uses"] == 0
+        "exports": ["pdf"], "scorm": False, "education": False,
+        "batch": False, "translation": False, "screen_guide": False,
+        "watermark": True, "devices": 9, "managed_minutes": 999},
+        "watermark": True})
+    assert can_export(ent, "docx") and can_export(ent, "scorm")
+    assert not ent["watermark"]
+    assert ent["devices"] == 1 and ent["managed_minutes"] == 30
     for feature in ("scorm", "education", "batch", "translation",
                     "screen_guide"):
-        assert not feature_allowed(ent, feature), feature
+        assert feature_allowed(ent, feature), feature
 
 
 def test_legacy_lease_stays_open():
@@ -63,10 +67,8 @@ def test_upgrade_message_names_plan():
     assert "الأساسية" in upgrade_message("pdf")
 
 
-def test_screen_guide_education_only_no_free_trial():
-    free = resolve("free")
-    assert not feature_allowed(free, "screen_guide")
-    assert free["screen_guide_trial_uses"] == 0
+def test_screen_guide_open_in_free_and_education_only_paid():
+    assert feature_allowed(resolve("free"), "screen_guide")
     for tier in ("solo", "managed"):
         ent = resolve(tier)
         assert not feature_allowed(ent, "screen_guide")
@@ -81,7 +83,7 @@ def test_old_codes_stay_full_until_expiry():
         for feature in ("scorm", "education", "batch", "translation",
                         "screen_guide"):
             assert feature_allowed(ent, feature), (tier, feature)
-        assert can_export(ent, "scorm")
+        assert can_export(ent, "scorm") and not ent["watermark"]
 
 
 def test_upgrade_message_screen_guide_and_url():

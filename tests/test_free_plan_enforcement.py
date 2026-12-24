@@ -1,4 +1,4 @@
-"""الخطة المجانية فعليًا: PDF فقط في الواجهة والمخرجات، والدقائق أعلى النافذة.
+"""الخطة المجانية فعليًا: كاملة الخصائص بلا علامة، والدقائق أعلى النافذة.
 
 السبب الجذري قبل الإصلاح: مربّعات التصدير والحزمة التعليمية كانت تُبنى من
 الإعداد المحفوظ وحده فظهرت كلها مفعّلة، والدقائق لا تظهر إلا إن اختير
@@ -57,22 +57,13 @@ def _host():
     return Host()
 
 
-def test_free_pipeline_gates_subtitles_study_and_transcript(free_lease,
-                                                            tmp_path):
+def test_free_pipeline_allows_all_formats(free_lease, tmp_path):
     host = _host()
     transcript = SimpleNamespace(segments=[object()])
-    assert host._allowed_formats(["srt", "vtt", "docx", "pdf"]) == ["pdf"]
-
-    host._write_subtitles(transcript, tmp_path / "a.docx", None)
-    assert any("PDF فقط" in note for note in host.last_notes)
-
-    host.config.study.enabled = True
-    assert host._build_study_pack(None, transcript, [], None,
-                                  lambda *a: None) is None
-    assert any("الحزمة التعليمية" in note for note in host.last_notes)
-
-    with pytest.raises(ValueError, match="PDF فقط"):
-        host._write_transcript_files(transcript, tmp_path / "a", "عنوان")
+    assert host._allowed_formats(
+        ["srt", "vtt", "docx", "pdf", "scorm", "infographic"]) == [
+        "srt", "vtt", "docx", "pdf", "scorm", "infographic"]
+    assert not app_gate.watermarked()
 
 
 # ── الواجهة ──────────────────────────────────────────────────────────
@@ -97,7 +88,7 @@ def _wait_for(qapp, predicate, seconds=5.0):
     return predicate()
 
 
-def test_free_ui_locks_outputs_and_shows_minutes(qapp, free_lease,
+def test_free_ui_full_outputs_and_shows_minutes(qapp, free_lease,
                                                  monkeypatch, tmp_path):
     from config.settings import AppConfig
     from ui.main_window import MainWindow
@@ -117,32 +108,16 @@ def test_free_ui_locks_outputs_and_shows_minutes(qapp, free_lease,
     window.license_verdict = app_gate.check()
     qapp.processEvents()
 
-    # كل ما خارج PDF مطفأ ومُعلَّم؛ وPDF وحده مفعّل ومقفل كمخرج وحيد
+    # كل الصيغ مفعّلة بلا شارة باقة مدفوعة — المجانية كاملة الخصائص
     for key, box in window.export_checks.items():
-        if key == "pdf":
-            assert box.isChecked() and not box.isEnabled()
-            assert "PDF فقط" in box.text()
-        else:
-            assert not box.isChecked(), key
-            assert "باقة مدفوعة" in box.text(), key
-    assert window.config.document.export_formats == ["pdf"]
-    assert "PDF فقط بعلامة مائية" in window.export_section_label.text()
-    assert not window.study_check.isChecked()
-    assert "باقة مدفوعة" in window.study_check.text()
-    assert not window.study_provider.isEnabled()
-    assert "باقة مدفوعة" in window.batch_button.text()
-    assert "باقة مدفوعة" in window.transcript_only_check.text()
-    assert "باقة مدفوعة" in window.screen_guide_button.text()
-
-    # محاولة التفعيل تُرفض برسالة ترقية ولا تُفعَّل
-    shown = []
-    monkeypatch.setattr(window, "_show_upgrade", shown.append)
-    window.export_checks["scorm"].setChecked(True)
-    assert not window.export_checks["scorm"].isChecked()
-    assert shown == ["scorm"]
-    window.study_check.setChecked(True)
-    assert not window.study_check.isChecked()
-    assert shown[-1] == "education"
+        assert box.isEnabled(), key
+        assert "باقة مدفوعة" not in box.text(), key
+        assert "علامة مائية" not in box.text(), key
+    assert "علامة مائية" not in window.export_section_label.text()
+    assert "باقة مدفوعة" not in window.study_check.text()
+    assert "باقة مدفوعة" not in window.batch_button.text()
+    assert "باقة مدفوعة" not in window.transcript_only_check.text()
+    assert "باقة مدفوعة" not in window.screen_guide_button.text()
 
     # الدقائق المتبقية أعلى النافذة من رصيد الخادم، بلا اختيار المُدار
     assert _wait_for(qapp, lambda: "الدقائق المتبقية: 18.5" in
@@ -157,63 +132,24 @@ def test_free_ui_locks_outputs_and_shows_minutes(qapp, free_lease,
     window.close()
 
 
-def test_free_document_is_pdf_only_no_docx_left(free_lease, monkeypatch,
-                                                tmp_path):
-    """يُبنى Word موسوم مؤقتًا خارج المخرجات ويُحوَّل؛ لا DOCX يبقى."""
-    from document.exporters import pdf_export
-
+def test_free_document_is_docx_no_watermark_path(free_lease, tmp_path):
+    """المجانية تنتج Word قابلًا للتحرير كالمدفوعة، بلا مسار PDF موسوم."""
     seen = {}
 
     class FakeGenerator:
         def generate(self, plan, metadata, images_dir, target):
-            seen["temp_docx"] = target
+            seen["target"] = target
             target.write_bytes(b"docx")
             return target
 
-    def fake_convert(docx_path, output_dir):
-        seen["converted_from"] = docx_path
-        pdf = output_dir / f"{docx_path.stem}.pdf"
-        pdf.write_bytes(b"%PDF-fake")
-        return pdf
-
-    monkeypatch.setattr(pdf_export, "find_soffice",
-                        lambda: tmp_path / "soffice")
-    monkeypatch.setattr(pdf_export, "convert", fake_convert)
     host = _host()
     target = tmp_path / "out" / "محاضرة.docx"
     target.parent.mkdir()
-    target.write_bytes(b"old editable docx")
     final = host._generate_document(None, None, tmp_path, target,
                                     generator=FakeGenerator())
-    assert final == target.with_suffix(".pdf") and final.is_file()
-    assert not target.exists()                      # لا DOCX في المخرجات
-    assert seen["temp_docx"].parent != target.parent
-    assert not seen["temp_docx"].exists()           # المؤقت حُذف
+    assert final == target and target.is_file()
+    assert seen["target"] == target
 
 
-def test_free_document_without_converter_fails_without_word(free_lease,
-                                                            monkeypatch,
-                                                            tmp_path):
-    """غياب LibreOffice/Word: رسالة واضحة، ولا Word بديلًا."""
-    from core.exceptions import DocumentGenerationError
-    from document.exporters import pdf_export
-
-    monkeypatch.setattr(pdf_export, "find_soffice", lambda: None)
-    monkeypatch.setattr(pdf_export, "word_installed", lambda: False)
-    host = _host()
-    target = tmp_path / "out" / "محاضرة.docx"
-    target.parent.mkdir()
-    target.write_bytes(b"old editable docx")
-    with pytest.raises(DocumentGenerationError, match="LibreOffice"):
-        host._generate_document(None, None, tmp_path, target,
-                                generator=object())
-    assert not target.exists()
-    assert not target.with_suffix(".pdf").exists()
-
-
-def test_free_screen_guide_closed_entirely(free_lease, tmp_path):
-    assert app_gate.screen_guide_status() == (False, False)
-    from screenguide.guide import Guide, write_guide
-
-    with pytest.raises(ValueError, match="سجّلني"):
-        write_guide(Guide(folder=tmp_path, title="دليل"), object())
+def test_free_screen_guide_open(free_lease, tmp_path):
+    assert app_gate.screen_guide_status() == (True, False)
