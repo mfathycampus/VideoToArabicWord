@@ -64,3 +64,16 @@ def _isolated_usage_stats(tmp_path_factory, monkeypatch):
 def _usable_lease(monkeypatch):
     """الاختبارات بلا عقد تفعيل؛ بوابة الانتهاء تُختبر بتجاوز هذا صراحة."""
     monkeypatch.setattr("licensing.app_gate._lease_usable", lambda: True)
+
+
+def pytest_runtest_logreport(report):
+    """تعليق GitHub Actions باسم كل اختبار فاشل.
+
+    سجلّات CI لا تُقرأ من خارج GitHub، فكان فشلٌ واحد يختبئ خلف
+    «4 failing» بلا اسم. أمر ::error:: يظهر تعليقًا على صفحة
+    الوظيفة نفسها فيُعرف الاختبار من اللقطة وحدها.
+    """
+    import os
+
+    if report.failed and os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::error title=اختبار فاشل::{report.nodeid}")
