@@ -82,7 +82,7 @@ def test_assembled_figure_uses_the_widened_crop(tmp_path):
 
     class Vision:
         supports_vision = True
-        info = type("I", (), {"name": "fake"})()
+        info = type("I", (), {"name": "fake", "is_local": True})()
         model = "m"
 
         def is_available(self):

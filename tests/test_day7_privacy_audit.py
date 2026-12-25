@@ -38,14 +38,14 @@ def test_remote_ollama_is_cloud_local_is_not():
     assert "بعيد" in cloud_egress_labels(config)["rewrite"]
 
 
-def test_consent_fingerprint_changes_with_images_and_destination():
+def test_consent_fingerprint_ignores_saved_send_images_but_tracks_destination():
+    """النطاق صار نصًا فقط دائمًا؛ إعداد الصور المحفوظ لا يوسّعه."""
     config = AppConfig()
     config.rewrite.enabled = True
     config.rewrite.provider = "maeen_managed"
     base = egress_fingerprint(config, cloud_egress_labels(config))
-    config.rewrite.send_images = True
-    config.rewrite.send_images_opt_in = True
-    assert egress_fingerprint(config, cloud_egress_labels(config)) != base
+    config.rewrite.send_images = not config.rewrite.send_images
+    assert egress_fingerprint(config, cloud_egress_labels(config)) == base
     config.study.enabled = True
     config.study.provider = "maeen_managed"
     assert egress_fingerprint(config, cloud_egress_labels(config)) != base

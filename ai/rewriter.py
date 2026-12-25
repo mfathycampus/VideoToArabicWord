@@ -756,8 +756,11 @@ class TranscriptRewriter:
                            and not looks_like_raw_latin(p)][:6],
         }
 
-    #: سقف نصّ الشاشة المُرسَل مع الدفعة الواحدة — سياقٌ لا حمولة.
-    SCREEN_CONTEXT_CHARS = 700
+    #: سقف نصّ الشاشة المُرسَل مع الدفعة الواحدة. كان 700 حين كانت
+    #: اللقطات نفسها تذهب سحابيًا؛ بعد قرار النص-فقط (2026-12-25)
+    #: نص OCR هو عين النموذج الوحيدة على الشاشة، فرُفع السقف مع
+    #: بقائه أقل بكثير من كلفة الصور التي أُلغيت.
+    SCREEN_CONTEXT_CHARS = 2400
 
     def _context_block(self, figures: List[KeyframeMetadata]) -> str:
         """سياق يحسم الأخطاء السمعية: العنوان، ونصّ الشاشة، والمصطلحات.
@@ -774,14 +777,20 @@ class TranscriptRewriter:
             seen: set[str] = set()
             screen: List[str] = []
             for figure in figures:
+                figure_lines: List[str] = []
                 for line in (figure.ocr_text or "").splitlines():
                     line = " ".join(line.split())
                     if len(line) >= 4 and line.lower() not in seen:
                         seen.add(line.lower())
-                        screen.append(line)
-            text = " | ".join(screen)[:self.SCREEN_CONTEXT_CHARS]
+                        figure_lines.append(line)
+                if figure_lines:
+                    stamp = seconds_to_display(figure.timestamp)
+                    screen.append(f"[{stamp}] " + " | ".join(figure_lines))
+            text = " ;; ".join(screen)[:self.SCREEN_CONTEXT_CHARS]
             if text:
-                lines.append(f"- نصوص ظاهرة على الشاشة (قراءة آلية قد تحوي أخطاء): {text}")
+                lines.append(
+                    "- نصوص ظاهرة على الشاشة بزمن كل لقطة (قُرئت محليًا "
+                    f"بـOCR، قد تحوي أخطاء): {text}")
         glossary = " ".join((self.config.glossary or "").split())
         if self.config.anonymize_names:
             # مصطلحات الشاشة الآلية تحمل أسماء المعلّمات كما في القوائم.

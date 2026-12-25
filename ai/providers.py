@@ -538,15 +538,20 @@ BACKOFF_SECONDS = 3.0
 
 
 # ---------------------------------------------------------------------
-# المحتوى متعدّد الوسائط — نصٌّ وصور في رسالة واحدة
+# المحتوى متعدّد الوسائط — نصٌّ وصور في رسالة واحدة (محليًّا فقط)
 # ---------------------------------------------------------------------
-# ``user_prompt`` في ``complete`` نصٌّ عادةً. المؤلّف المرئيّ
+# قرار الخصوصية (2026-12-25): الصوت والفيديو والصور لا تخرج من الجهاز؛
+# الذي قد يخرج للمعالجة بالذكاء الاصطناعي هو النص وحده (التفريغ ونص
+# الشاشة المقروء محليًا بـOCR). لذلك أجزاء الصورة مسموحة لنموذج يعمل
+# على الجهاز نفسه فقط، ويُرفض أي طلب يحمل صورة إلى مزوّد غير محلي
+# عند حدود الشبكة (``reject_cloud_images``) مهما كان الإعداد المحفوظ.
+# ``user_prompt`` في ``complete`` نصٌّ عادةً. المؤلّف المرئيّ المحلي
 # (``ai/visual_author``) يمرّر بدلًا منه **قائمة أجزاء**:
 #     {"type": "text", "text": "..."}
 #     {"type": "image", "media_type": "image/jpeg", "data": "<base64>"}
-# وكل مزوّد يحوّلها إلى صيغة واجهته. مزوّدٌ لا يدعم الصور يرفض القائمة
-# صراحةً (``supports_vision``) بدل أن يُسقط الصور بصمت فيكتب النموذج
-# دليلًا عن شاشات لم يرها.
+# وكل مزوّد محلي يحوّلها إلى صيغة واجهته. مزوّدٌ لا يدعم الصور يرفض
+# القائمة صراحةً (``supports_vision``) بدل أن يُسقط الصور بصمت فيكتب
+# النموذج دليلًا عن شاشات لم يرها.
 
 #: ما يُرسَل في دور المستخدم: نصّ، أو قائمة أجزاء ``text_part``/``image_part``
 #: لمزوّد يقرأ الصور (المؤلّف المرئي). كل مزوّد يفرّق بـ ``_is_parts``.
@@ -577,6 +582,38 @@ def _parts_images(parts: list) -> list:
 def count_images(user_prompt) -> int:
     return len(_parts_images(user_prompt)) if _is_parts(user_prompt) else 0
 
+
+def reject_cloud_images(info, user_prompt) -> None:
+    """حارس حدود الشبكة: لا صورة تغادر الجهاز إلى مزوّد غير محلي.
+
+    يُستدعى قبل بناء أي طلب شبكي، فلا يكفي إعدادٌ محفوظ قديم
+    (``rewrite.send_images``) ولا استدعاءٌ مباشر لتجاوزه. الرفض
+    ``RewriteUnavailableError`` غير قابل لإعادة المحاولة، فيسقط
+    الـpipeline إلى الصياغة النصية (تفريغ + نص OCR) بدل إفشال المهمة.
+    """
+    if count_images(user_prompt) and not getattr(info, "is_local", False):
+        raise RewriteUnavailableError(
+            "الصور لا تُرسل إلى مزوّد سحابي — تُقرأ محليًا ويُرسل النص "
+            "فقط. أُوقف هذا الطلب قبل الإرسال، وستُكتب الصياغة من نص "
+            "التفريغ ونص الشاشة المقروء على جهازك.")
+
+
+def settings_is_local(settings) -> bool:
+    """هل قسم إعداد المزوّد محلي فعلًا (على الجهاز نفسه)؟
+
+    مرآة تصنيف ``provider_from_settings`` دون بناء المزوّد: Ollama
+    وخادم OpenAI-متوافق على loopback وحدهما محليان؛ Anthropic
+    والمُدار وAzure سحابية دائمًا (حتى لو كُتب عنوان loopback
+    لـAnthropic — تصنيفه في الموافقة والتنقية سحابي، فلا نكذب).
+    """
+    provider = str(getattr(settings, "provider", "") or "")
+    base_url = str(getattr(settings, "base_url", "") or "")
+    if provider == "ollama":
+        return not base_url or is_loopback_url(base_url)
+    if provider in ("openai", "openai_compatible"):
+        return bool(base_url) and is_loopback_url(base_url)
+    return False
+
 #: نماذج Ollama التي تقرأ الصور. البقيّة نصّية، وإرسال صورٍ إليها يُهمَل
 #: بصمت من جهة الخادم — أسوأ من الرفض الصريح.
 _OLLAMA_VISION_HINTS = ("vl", "llava", "vision", "gemma3", "minicpm-v",
@@ -600,6 +637,9 @@ def complete_with_retry(provider: "LLMProvider", system_prompt: str,
 
     # إيقاف مؤقت قائم = لا نداء جديد يغادر ولا خصم جديد حتى الاستئناف.
     _wait_if_paused(cancel_token)
+    _check_cancel(cancel_token)
+    # لا صورة لسحابة أبدًا — قبل التنقية وقبل أي محاولة شبكية.
+    reject_cloud_images(getattr(provider, "info", None), user_prompt)
     # تنقية حتمية عند حدود الشبكة: أسماء/بريد/هاتف/هوية/أسرار لا تغادر
     # الجهاز ولو نطقها الشارح. تعليمة النموذج وحدها لا تمنع الخروج.
     # system أيضًا: القوالب ثابتة اليوم لكن المسرد قد يُحقن فيها غدًا.
@@ -825,6 +865,7 @@ class OllamaProvider(LLMProvider):
 
     def complete(self, system_prompt: str, user_prompt: UserPrompt,
                  max_tokens: int = 2048, timeout: int = 180) -> str:
+        reject_cloud_images(self.info, user_prompt)
         payload = json.dumps({
             "model": self.model,
             "stream": False,
@@ -879,7 +920,8 @@ class OllamaProvider(LLMProvider):
         if images and not self.supports_vision:
             raise RewriteUnavailableError(
                 f"النموذج «{self.model}» لا يقرأ الصور. اختر نموذجًا مرئيًّا "
-                "(مثل qwen2.5vl) أو عطّل «إرسال لقطات الشاشة».")
+                "محليًّا (مثل qwen2.5vl) أو عطّل «كتابة المستند من لقطات "
+                "الشاشة محليًّا».")
         message: dict = {"role": "user", "content": _parts_text(user_prompt)}
         if images:
             message["images"] = images
@@ -952,6 +994,7 @@ class OpenAICompatibleProvider(LLMProvider):
 
     def complete(self, system_prompt: str, user_prompt: UserPrompt,
                  max_tokens: int = 2048, timeout: int = 180) -> str:
+        reject_cloud_images(self.info, user_prompt)
         if not self.api_key:
             raise RewriteUnavailableError(
                 "مفتاح الوصول غير مضبوط — ألصقه في حقل «مفتاح الوصول».")
@@ -1059,6 +1102,9 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
                  api_key_env: str = "AZURE_OPENAI_API_KEY", vision: bool = True) -> None:
         super().__init__(model=deployment, base_url=endpoint,
                          api_key_env=api_key_env, api_key=api_key, vision=vision)
+        # Azure سحابي دائمًا: عنوان loopback نظري لا يجعله محليًّا،
+        # والأب كان يستبدل info بنسخة محلية عند loopback.
+        self.info = type(self).info
         self.api_version = api_version.strip() or self.DEFAULT_API_VERSION
 
     def _endpoint(self) -> str:
@@ -1192,9 +1238,9 @@ class AnthropicProvider(LLMProvider):
     و ``system`` حقل مستقل لا رسالة في القائمة، والرد في ``content[0].text``.
     لذلك لا يصلح استخدام المزوّد المتوافق مع OpenAI معه.
 
-    ⚠ سحابي: نص التفريغ يُرسل إلى خوادم Anthropic، ومعه لقطات الشاشة
-    المختارة حين يُفعَّل الوضع المرئي (``rewrite.send_images``). الفيديو
-    والصوت لا يُرسلان إطلاقًا.
+    ⚠ سحابي: نص التفريغ ونص الشاشة المقروء محليًا يُرسلان إلى خوادم
+    Anthropic. الصور والصوت والفيديو لا تُرسل إطلاقًا — طلبٌ يحمل
+    صورة يُرفض قبل الإرسال (``reject_cloud_images``).
     """
 
     API_VERSION = "2023-06-01"
@@ -1203,8 +1249,8 @@ class AnthropicProvider(LLMProvider):
 
     info = ProviderInfo(
         name="anthropic", label_ar="Claude API (Anthropic)", is_local=False,
-        privacy_note="⚠ يُرسل نص التفريغ — ولقطات الشاشة إن فُعّل الوضع "
-                     "المرئي — إلى خوادم Anthropic. الفيديو والصوت لا يُرسلان.")
+        privacy_note="⚠ يُرسل نص التفريغ ونص الشاشة المقروء محليًا إلى "
+                     "خوادم Anthropic. الصور والصوت والفيديو لا تُرسل.")
 
     WORKSPACE_ENV = "ANTHROPIC_WORKSPACE_ID"
 
@@ -1252,6 +1298,7 @@ class AnthropicProvider(LLMProvider):
 
     def complete(self, system_prompt: str, user_prompt: UserPrompt,
                  max_tokens: int = 2048, timeout: int = 180) -> str:
+        reject_cloud_images(self.info, user_prompt)
         if not self.api_key:
             raise RewriteUnavailableError(self._missing_key_message())
 
@@ -1473,9 +1520,9 @@ class MaeenManagedProvider(AnthropicProvider):
     info = ProviderInfo(
         name="maeen_managed", label_ar="معين المُدار (بلا مفتاح)",
         is_local=False,
-        privacy_note="⚠ يُرسل نص التفريغ — ولقطات الشاشة إن فُعّل الوضع "
-                     "المرئي — إلى خادم معين ثم إلى Claude. الفيديو والصوت "
-                     "لا يُرسلان، ولا يحفظ الخادم المحتوى.")
+        privacy_note="⚠ يُرسل نص التفريغ ونص الشاشة المقروء محليًا إلى "
+                     "خادم معين ثم إلى مزوّد المعالجة. الصور والصوت "
+                     "والفيديو لا تُرسل.")
 
     #: 1.22.4 — الخادم يمنح النداء ميزانية 280 ثانية (``MANAGED_BUDGET_MS`` في
     #: ``server/worker.js``). مهلة العميل يجب أن تتجاوزها: كانت 180 ثانية

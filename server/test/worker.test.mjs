@@ -956,7 +956,7 @@ test("دخلٌ وحده أكبر من الرصيد يُرفض قبل الندا�
   assert.equal(called, false);
 });
 
-test("كتل document وtool_result وروابط الصور تُرفض، وtext/image تمرّ", async () => {
+test("كتل الصور وdocument وtool_result تُرفض، والنص وحده يمرّ", async () => {
   const env = makeEnv();
   const code = await managedCode(env, 10);
   globalThis.fetch = async () => upstreamOk();
@@ -969,8 +969,10 @@ test("كتل document وtool_result وروابط الصور تُرفض، وtext/
   assert.equal((await send([{ type: "tool_result", content: "x" }])).status, 400);
   assert.equal((await send([{ type: "image",
     source: { type: "url", url: "https://example.com/a.jpg" } }])).status, 400);
+  // قرار النص-فقط: حتى صورة base64 سليمة تُرفض — من نسخة قديمة أيضًا.
   assert.equal((await send([{ type: "text", text: "مرحبا" },
-    { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "AA" } }])).status, 200);
+    { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "AA" } }])).status, 400);
+  assert.equal((await send([{ type: "text", text: "مرحبا" }])).status, 200);
 });
 
 test("الحدّ الساعي لكل كود يرفض ما فوقه بـ429", async () => {

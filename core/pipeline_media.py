@@ -14,7 +14,7 @@ from typing import Any, List, Optional
 from config.schemas import (
     KeyframeMetadata,
 )
-from config.settings import ClipRange, send_images_opted_in
+from config.settings import ClipRange
 from core.exceptions import (
     InsufficientDiskSpaceError,
     MediaValidationError,
@@ -330,7 +330,8 @@ class MediaStagesMixin:
                 unscanned = [k for k in keyframes
                              if not k.privacy_scanned
                              or (anonymize and not k.redacted)]
-                if unscanned and self._privacy_scan_required():
+                if unscanned and (self._privacy_scan_required()
+                                  or self._screen_text_needed()):
                     self._run_ocr(unscanned, images_dir, cancel_token, emit)
                     if any(k.privacy_scanned for k in unscanned):
                         job.save_artifact("keyframes", "keyframes.json", json.dumps(
@@ -352,15 +353,16 @@ class MediaStagesMixin:
             ffmpeg=self.ffmpeg, temp_dir=job.job_dir / "temp",
             progress_callback=lambda f, m: emit(Stage.KEYFRAMES, f * 0.85, m))
 
-        # الإخفاء يحتاج OCR ليجد الأسماء، فيُشغَّل ولو كان نصّ الشاشة
-        # معطّلًا متى كانت اللقطات ستغادر الجهاز إلى نموذجٍ مرئيّ. كان
-        # الإخفاء حبيس ``enable_ocr`` (المعطّل افتراضيًّا)، أي أن
-        # ``anonymize_names`` المفعّل افتراضيًّا لم يكن يموّه شيئًا.
+        # الصور تُقرأ محليًا دائمًا متى احتاجها مسارٌ ما: الإخفاء يحتاج
+        # OCR ليجد الأسماء، والصياغة (سحابية أو محلية) تحتاج نص الشاشة
+        # لأن الصورة نفسها لا تخرج أبدًا. كان الإخفاء حبيس
+        # ``enable_ocr`` (المعطّل افتراضيًّا)، أي أن ``anonymize_names``
+        # المفعّل افتراضيًّا لم يكن يموّه شيئًا.
         #
         # ولا يكفي ذلك: فحص الخصوصية (شاشات الدخول، أرقام الهوية، الأسماء)
         # وعدٌ للمستند المحلي أيضًا. رُصد في مراجعة 1.19.0: مستندٌ محلي بلا
-        # إرسال صور ولا OCR يُدخل شاشة الدخول رغم ``withhold_sensitive_screens``.
-        if (self.config.frames.enable_ocr or self._images_may_leave()
+        # OCR يُدخل شاشة الدخول رغم ``withhold_sensitive_screens``.
+        if (self.config.frames.enable_ocr or self._screen_text_needed()
                 or self._privacy_scan_required()):
             self._run_ocr(keyframes, images_dir, cancel_token, emit)
 
@@ -384,11 +386,17 @@ class MediaStagesMixin:
         return bool(getattr(document, "withhold_sensitive_screens", False)
                     or getattr(document, "anonymize_names", False))
 
-    def _images_may_leave(self) -> bool:
-        """هل قد تُرسَل اللقطات إلى نموذج مرئي مع طلب إخفاء الأسماء؟"""
+    def _screen_text_needed(self) -> bool:
+        """هل يحتاج مسارٌ مفعَّل نصَّ الشاشة المقروء محليًا بـOCR؟
+
+        الصياغة والحزمة التعليمية تعملان بالنص وحده (الصور لا تخرج)،
+        فبلا قراءة محلية تفقد الشاشةُ صوتَها في المستند — ولو عطّل
+        المستخدم الإخفاء والحجب و``enable_ocr`` معًا.
+        """
         rewrite = self.config.rewrite
-        return bool(rewrite.enabled and send_images_opted_in(rewrite)
-                    and getattr(self.config.document, "anonymize_names", False))
+        study = getattr(self.config, "study", None)
+        return bool(getattr(rewrite, "enabled", False)
+                    or getattr(study, "enabled", False))
 
     @staticmethod
     def _guard_faces(kf, path: Path, words, text) -> tuple:
