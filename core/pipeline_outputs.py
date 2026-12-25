@@ -675,7 +675,9 @@ class OutputsMixin:
             f"{int(k.timestamp) // 60}:{int(k.timestamp) % 60:02d}" for k in withheld[:8])
         reasons = "، ".join(sorted({
             {"login": "شاشة دخول", "meeting_grid": "شبكة اجتماع بوجوه/أسماء",
-             "faces": "وجوه لم تُطمس"}.get(kind, kind)
+             "faces": "وجوه لم تُطمس",
+             "student_names": "أسماء طلاب تعذّر التأكد من تمويهها"
+             }.get(kind, kind)
             for k in withheld for kind in (getattr(k, "sensitive", None) or [])}))
         self._plan_notes.append(
             f"privacy: حُجبت {len(withheld)} لقطة حساسة ({reasons}) عن السحابة "

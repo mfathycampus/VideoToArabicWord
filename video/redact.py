@@ -379,6 +379,7 @@ def _is_name_line(words: List[str]) -> bool:
 
 def find_name_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
     """‏(كلمات تُموَّه، الأسماء النصّية) من كلمات OCR بإحداثياتها."""
+    words = list(words)
     lines: "OrderedDict[tuple, list[dict]]" = OrderedDict()
     for word in words:
         lines.setdefault(word["line"], []).append(word)
@@ -464,6 +465,13 @@ def find_name_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
     # كلٍّ منهما مختبَرة في حزمتيهما.
     hide.extend(_table_name_column_rows(lines, hide, names))
     hide.extend(_table_name_column_boxes(lines, hide, names))
+    # الطبقة الحتمية الأخيرة (P0، إعادة T-02/T-03 على v1.30.10):
+    # جدول طلاب/شهادة يُغطّى بمنطقة واحدة متصلة لا صناديق لكل اسم،
+    # وتعذُّر التأكد من حدود المنطقة يحجب اللقطة كلّها عبر
+    # ``student_table_guard`` في خطّ المعالجة.
+    guard = student_table_guard(list(words))
+    hide.extend(guard["regions"])
+    names.extend(guard["name_tokens"])
     hide.extend(_soft_name_words(lines, hide, names))
     hide.extend(_labelled_next_lines(lines, hide, names))
     unique: dict[int, dict] = {}
@@ -1069,6 +1077,470 @@ def _table_name_column_boxes(lines, hidden: list[dict],
                             and token.lower() not in _UI_WORDS:
                         names.append(token)
     return extra
+
+
+#: نوع حساسية لقطةٍ فيها أسماء طلاب تعذّر التأكد من تغطيتها كاملة —
+#: تُحجب كلّها (fail-closed) ببوابات ``sensitive`` القائمة.
+STUDENT_NAMES = "student_names"
+
+_STUDENT_HEADER_PHRASES = (
+    ("student", "name"), ("اسم", "الطالب"), ("اسم", "الطالبة"),
+    ("الطالب", "اسم"), ("الطالبة", "اسم"),
+    ("student",), ("students",), ("الطالب",), ("الطالبة",),
+    ("الطلاب",), ("الطالبات",),
+)
+_CERT_WORDS = {"شهادة", "شهاده", "certificate", "تقدير", "إتمام", "اتمام",
+               "completion", "achievement"}
+_GRADE_TOKEN = re.compile(r"^(?:kg\s?\d|grade\s?\d+|الصف)$", re.I)
+
+
+def _guard_token(word: dict) -> str:
+    return _token(word["text"]).strip(":：").lower()
+
+
+def _alpha_like(token: str) -> bool:
+    """كلمة يمكن أن تكون جزء اسمٍ ولو شوّهها OCR برقم ملتصق.
+
+    «Z0rvane» و«برا5» كانتا تُرفضان من كل قاعدة شكلٍ فتنجو الصفوف
+    كاملة (إعادة إنتاج P0). داخل منطقةٍ حتمية لا نحتاج تصنيف الكلمة:
+    يكفي أنها ليست واجهةً ولا رقمًا صرفًا.
+    """
+    letters = sum(ch.isalpha() for ch in token)
+    if letters < 2:
+        return False
+    if token.lower() in _UI_WORDS or token.lower() in _EN_STOPWORDS:
+        return False
+    if _ar_is_ui(token):
+        return False
+    return True
+
+
+def _y_rows(words: list[dict]) -> list[list[dict]]:
+    """كلمات مجمّعة بصفوف بصرية (مركز رأسي متقارب) لا بخطوط OCR.
+
+    تقسيم Tesseract كلَّ خليةٍ خطًّا مستقلًّا كان يُسقط نصف الاسم:
+    خطّ اللقب وخطّ الاسم الأول على الارتفاع نفسه فيُحسبان صفًّا واحدًا
+    مكرّرًا ويُترك الثاني (إعادة إنتاج P0).
+    """
+    rows: list[list[dict]] = []
+    for word in sorted(words,
+                       key=lambda w: w["top"] + w["height"] / 2):
+        centre = word["top"] + word["height"] / 2
+        if rows:
+            ref = rows[-1][0]
+            ref_centre = ref["top"] + ref["height"] / 2
+            if abs(centre - ref_centre) <= max(
+                    8.0, 0.7 * max(word["height"], ref["height"])):
+                rows[-1].append(word)
+                continue
+        rows.append([word])
+    for row in rows:
+        row.sort(key=lambda w: w["left"])
+    return rows
+
+
+def _region(left: float, top: float, right: float, bottom: float,
+            kind: str) -> dict:
+    left = max(0.0, left)
+    top = max(0.0, top)
+    return {"text": "", "line": ("student-region", kind, round(top)),
+            "left": left, "top": top,
+            "width": max(2.0, right - left),
+            "height": max(2.0, bottom - top)}
+
+
+def _tokens_in_regions(words: list[dict],
+                       regions: list[dict]) -> list[str]:
+    tokens = []
+    for word in words:
+        token = _token(word["text"])
+        if not _alpha_like(token):
+            continue
+        cx = word["left"] + word["width"] / 2
+        cy = word["top"] + word["height"] / 2
+        if any(r["left"] <= cx <= r["left"] + r["width"]
+               and r["top"] <= cy <= r["top"] + r["height"]
+               for r in regions):
+            tokens.append(token)
+    return tokens
+
+
+def student_table_guard(words: Iterable[dict]) -> dict:
+    """حماية حتمية لأسماء الطلاب: منطقة واحدة أو حجب اللقطة كلّها.
+
+    لماذا طبقة جديدة فوق #101/#103 — إعادة T-02/T-03 حيًّا على
+    v1.30.10 أبقت أسماء ظاهرة في 7 من 11 لقطة، وإعادة الإنتاج
+    بعينات اصطناعية أظهرت آليات الفلتة:
+
+    1. ترويسة «STUDENT (22)» في PowerTeacher Pro: العدد «(22)»
+       يُحسب عمودًا مجاورًا فيُقصّ صندوق العمود عند منتصف المسافة
+       إليه، فيغطي أول الاسم ويترك بقيته. وبقية الترويسات تواريخ
+       واجبات لا كلمة مرافقة (grade/status) فيُرفض الصندوق أصلًا.
+    2. اسمٌ شوّهه OCR برقم («Z0rvane») لا يطابق أي قاعدة شكل،
+       وصفُّه يُرفض كله فلا مرساة ولا صفّ مرشّح.
+    3. كل خلية خطُّ OCR مستقل: نصف الاسم يُحسب صفًّا مكرّرًا.
+    4. اسم الطالب المحدد في اللوحة الجانبية واسم شهادة عربي خارج
+       القوائم: لا سياق جدول يغطيهما.
+
+    القاعدة هنا لا تصنّف اسمًا اسمًا: رصدُ جدول طلاب (ترويسة
+    STUDENT/اسم الطالب أو صفوف مرقّمة متسلسلة بأسماء ودرجات)
+    يُموّه عمود الأسماء **منطقةً واحدة متصلة** من أسفل الترويسة
+    لأسفل آخر صفّ، بعرضٍ يصل لحدّ العمود التالي — فالصفّ الذي لم
+    يقرأه OCR أصلًا مغطّى أيضًا. واسم اللوحة الجانبية واسم
+    الشهادة/التقرير شريطٌ كامل بعرض سطره. وإن تعذّر تثبيت حدود
+    المنطقة (ترويسة بعدد طلاب وبلا صفوف مقروءة تُحدّد أسفل
+    الجدول، أو شهادة بوسم طالب وبلا سطر اسم يُحدّد موضعه)
+    فاللقطة تُحجب كلّها: ``withhold`` — كشفٌ لا يُستردّ، وحجبُ
+    لقطةٍ يُعاد تصويرها.
+
+    يعيد ``{"regions": [...], "withhold": bool, "reason": str,
+    "name_tokens": [...]}`` — المناطق صناديق اصطناعية بلا نصّ
+    تصلح لـ``blur_boxes``، والرموز لحذف الأسماء من نصّ الشاشة.
+    """
+    words = [w for w in words if _token(w["text"])]
+    result = {"regions": [], "withhold": False, "reason": "",
+              "name_tokens": []}
+    if not words:
+        return result
+    lines: "OrderedDict[tuple, list[dict]]" = OrderedDict()
+    for word in words:
+        lines.setdefault(word["line"], []).append(word)
+    rows = _y_rows(words)
+    max_right = max(w["left"] + w["width"] for w in words)
+    max_bottom = max(w["top"] + w["height"] for w in words)
+    regions: list[dict] = []
+    reasons: list[str] = []
+    table_right: float | None = None
+    header_lines: set[int] = set()
+
+    # -- 1) جدول طلاب بترويسة -------------------------------------
+    for items in lines.values():
+        tokens = [_guard_token(w) for w in items]
+        header_at = None
+        for phrase in _STUDENT_HEADER_PHRASES:
+            size = len(phrase)
+            for start in range(len(tokens) - size + 1):
+                if tuple(tokens[start:start + size]) == phrase:
+                    header_at = (start, size)
+                    break
+            if header_at:
+                break
+        if header_at is None:
+            continue
+        start, size = header_at
+        # الترويسة عند طرف سطرها؛ «Current Student Selection» وسمٌ
+        # في وسط جملة لا عمود جدول.
+        if start not in (0, len(tokens) - size):
+            continue
+        header = items[start:start + size]
+        head_left = min(w["left"] for w in header)
+        head_right = max(w["left"] + w["width"] for w in header)
+        head_bottom = max(w["top"] + w["height"] for w in header)
+        head_height = max(w["height"] for w in header)
+        rtl = any(re.search(r"[؀-ۿ]", t) for t in tokens[start:start + size])
+        # عدد الطلاب ملاصقٌ للترويسة («STUDENT (22)») — دليل جدول
+        # قوي، وليس عمودًا مجاورًا يُقصّ عنده العرض.
+        count = None
+        count_word = None
+        for index in (start + size, start - 1):
+            if 0 <= index < len(items) and tokens[index].isdigit() \
+                    and 1 <= int(tokens[index]) <= 500:
+                count = int(tokens[index])
+                count_word = items[index]
+                break
+        others = [w for w in items
+                  if w not in header and w is not count_word]
+        below = [row for row in rows
+                 if min(w["top"] for w in row) >= head_bottom - 2]
+        numbered = []
+        for row in below:
+            first = row[-1] if rtl else row[0]
+            token = _guard_token(first)
+            if token.isdigit() and 1 <= int(token) <= 99:
+                numbered.append(row)
+        # ترويسة جدول أخواتها ترويسات أعمدة (واجهة/تواريخ/أرقام)؛
+        # «الطالبة تولين رغيد النجار» في شهادة أخواتها اسمٌ لا أعمدة،
+        # فليست جدولًا — تعالجها قاعدتا الوسم والشهادة أدناه.
+        column_like = bool(others) and all(
+            not _alpha_like(_token(w["text"]))
+            or _guard_token(w) in _TABLE_COMPANION_WORDS
+            or len(_guard_token(w)) <= 2 for w in others)
+        if count is None and not column_like and len(numbered) < 3:
+            continue            # وسم منفرد — تعالجه قاعدة الوسم أدناه
+        header_lines.add(id(items))
+        # حدّ العمود التالي من ترويسات السطر نفسه، لا منتصف مسافة.
+        if rtl:
+            neighbours = [w["left"] + w["width"] for w in others
+                          if w["left"] + w["width"] < head_left - 20]
+            next_edge = max(neighbours) if neighbours else None
+        else:
+            neighbours = [w["left"] for w in others
+                          if w["left"] > head_right + 20]
+            next_edge = min(neighbours) if neighbours else None
+        # صفوف الجدول: متصلة من أسفل الترويسة حتى فجوة كبيرة.
+        table_rows: list[list[dict]] = []
+        previous_bottom = head_bottom
+        pitch = None
+        for row in below:
+            row_top = min(w["top"] for w in row)
+            if table_rows and pitch and \
+                    row_top - previous_bottom > 2.5 * pitch:
+                break
+            if table_rows:
+                pitch = row_top - min(w["top"] for w in table_rows[-1])
+            table_rows.append(row)
+            previous_bottom = max(w["top"] + w["height"] for w in row)
+        name_words: list[dict] = []
+        for row in table_rows:
+            ordered = sorted(row, key=lambda w: w["left"],
+                             reverse=rtl)
+            cluster: list[dict] = []
+            for word in ordered:
+                token = _token(word["text"])
+                if not cluster:
+                    near = (word["left"] + word["width"]
+                            >= head_left - 60) if rtl else \
+                        (word["left"] <= head_right + 60
+                         and word["left"] >= head_left - 60)
+                    if near and _alpha_like(token):
+                        cluster.append(word)
+                    continue
+                if not _alpha_like(token):
+                    break
+                gap = (cluster[-1]["left"]
+                       - (word["left"] + word["width"])) if rtl else \
+                    (word["left"]
+                     - (cluster[-1]["left"] + cluster[-1]["width"]))
+                if gap > 80:
+                    break
+                cluster.append(word)
+            name_words.extend(cluster)
+        if count is not None and count >= 3 and len(table_rows) < 3:
+            result["withhold"] = True
+            reasons.append(
+                "ترويسة جدول طلاب بعدد وبلا صفوف مقروءة تُحدّد "
+                "أسفل الجدول")
+            continue
+        if not table_rows or not name_words:
+            if count is not None and count >= 3:
+                result["withhold"] = True
+                reasons.append("جدول طلاب بلا أسماء مقروءة تُحدّد "
+                               "عرض العمود")
+            continue
+        left = min([head_left] + [w["left"] for w in name_words]
+                   + [w["left"] for row in numbered for w in row[:1]])
+        right = max([head_right]
+                    + [w["left"] + w["width"] for w in name_words])
+        if next_edge is not None:
+            # لحدّ العمود التالي — اسمٌ أطول من كل المقروء يبقى
+            # داخل عموده؛ وإن تجاوز مقروءٌ الحدَّ نتبعه لا نقصّه.
+            if rtl:
+                left = min(left, next_edge + 10)
+            else:
+                right = max(right + 12, next_edge - 10)
+        else:
+            pad = max(48.0, 3 * head_height)
+            if rtl:
+                left -= pad
+            else:
+                right += pad
+        bottom = max(w["top"] + w["height"] for w in table_rows[-1])
+        if pitch:
+            bottom += 0.6 * pitch
+        if count is not None and count > len(table_rows) \
+                and bottom >= max_bottom - (pitch or head_height):
+            bottom = max_bottom + (pitch or head_height)
+        region = _region(left - 6, head_bottom - 2, right + 6,
+                         bottom, "table")
+        regions.append(region)
+        table_right = region["left"] + region["width"]
+
+    # -- 2) صفوف مرقّمة متسلسلة بلا ترويسة مقروءة ------------------
+    if not regions:
+        numbered_rows: list[tuple[int, list[dict], list[dict]]] = []
+        for row in rows:
+            first = row[0]
+            token = _guard_token(first)
+            if not token.isdigit() or not 1 <= int(token) <= 99:
+                continue
+            name_cluster: list[dict] = []
+            for word in row[1:]:
+                if not _alpha_like(_token(word["text"])):
+                    break
+                if name_cluster and word["left"] - (
+                        name_cluster[-1]["left"]
+                        + name_cluster[-1]["width"]) > 80:
+                    break
+                name_cluster.append(word)
+            if name_cluster and name_cluster[0]["left"] - (
+                    first["left"] + first["width"]) <= 80:
+                numbered_rows.append((int(token), row, name_cluster))
+        # أطول تتابع متصل
+        best: list = []
+        run: list = []
+        for entry in numbered_rows:
+            if run and entry[0] != run[-1][0] + 1:
+                run = []
+            run.append(entry)
+            if len(run) > len(best):
+                best = list(run)
+        if len(best) >= 5:
+            xs = [entry[1][0]["left"] for entry in best]
+            same_column = max(xs) - min(xs) <= 24
+            short_names = all(1 <= len(entry[2]) <= 4 for entry in best)
+            trailing = sum(
+                1 for _n, row, cluster in best
+                if any(w not in cluster and (
+                    any(ch.isdigit() for ch in w["text"])
+                    or _guard_token(w) in _UI_WORDS)
+                    for w in row))
+            width = max(w["left"] + w["width"]
+                        for _n, _r, c in best for w in c) - min(xs)
+            # خطوات مرقّمة جُملٌ طويلة بلا درجات/حالات بعدها — ليست
+            # جدول طلاب. الدرجة/الحالة بعد الاسم هي الفارق.
+            if same_column and short_names and trailing >= 3 \
+                    and width <= 0.65 * max_right:
+                left = min(xs) - 6
+                right = max(w["left"] + w["width"]
+                            for _n, _r, c in best for w in c) + 48
+                top = min(w["top"] for _n, r, _c in best for w in r) - 4
+                bottom = max(w["top"] + w["height"]
+                             for _n, r, _c in best for w in r) + 8
+                region = _region(left, top, right, bottom, "numbered")
+                regions.append(region)
+                table_right = region["left"] + region["width"]
+
+    # -- 3) اسم الطالب المحدد في لوحة جانبية -----------------------
+    if table_right is not None:
+        panel = [w for w in words
+                 if w["left"] > table_right + 60
+                 and w["left"] > 0.5 * max_right]
+        if panel:
+            panel_left = min(w["left"] for w in panel)
+            panel_right = max(w["left"] + w["width"] for w in panel)
+            for row in _y_rows(panel):
+                row_top = min(w["top"] for w in row)
+                if row_top > 0.55 * max_bottom:
+                    break
+                tokens = [_token(w["text"]) for w in row]
+                alpha = [t for t in tokens if _alpha_like(t)]
+                if not alpha or len(alpha) > 5:
+                    continue
+                height = max(w["height"] for w in row)
+                regions.append(_region(
+                    panel_left - 6, row_top - 0.4 * height,
+                    panel_right + 6, row_top + 1.5 * height, "panel"))
+                break
+
+    # -- 4) وسم اسم طالب وقيمته (لوحة/تقرير/شهادة) ----------------
+    label_value_found = False
+    for items in lines.values():
+        if id(items) in header_lines:
+            continue
+        tokens = [_guard_token(w) for w in items]
+        label_at = None
+        for phrase in (("اسم", "الطالب"), ("اسم", "الطالبة"),
+                       ("الطالب", "اسم"), ("الطالبة", "اسم"),
+                       ("student", "name"), ("الطالب",), ("الطالبة",),
+                       ("student",)):
+            size = len(phrase)
+            for start in range(len(tokens) - size + 1):
+                if tuple(tokens[start:start + size]) == phrase:
+                    label_at = (start, size)
+                    break
+            if label_at:
+                break
+        if label_at is None or len(items) > 8:
+            continue
+        start, size = label_at
+        if size == 1 and len(items) > 4 \
+                and start not in (0, len(items) - 1):
+            continue        # «الطالب» وسط جملة درس لا وسم قيمة
+        value = [w for i, w in enumerate(items)
+                 if not start <= i < start + size
+                 and _alpha_like(_token(w["text"]))]
+        label = items[start:start + size]
+        height = max(w["height"] for w in items)
+        if value:
+            label_value_found = True
+            left = min(w["left"] for w in label + value)
+            right = max(w["left"] + w["width"] for w in label + value)
+            top = min(w["top"] for w in items)
+            regions.append(_region(left - 10, top - 0.5 * height,
+                                   right + 10, top + 1.6 * height,
+                                   "label"))
+        else:
+            label_bottom = max(w["top"] + w["height"] for w in label)
+            for row in rows:
+                row_top = min(w["top"] for w in row)
+                if row_top < label_bottom - 2:
+                    continue
+                if row_top - label_bottom > 3.5 * height:
+                    break
+                alpha_words = [w for w in row
+                               if _alpha_like(_token(w["text"]))]
+                if not alpha_words:
+                    continue
+                label_value_found = True
+                row_height = max(w["height"] for w in row)
+                regions.append(_region(
+                    min(w["left"] for w in row) - 10,
+                    row_top - 0.5 * row_height,
+                    max(w["left"] + w["width"] for w in row) + 10,
+                    row_top + 1.6 * row_height, "label"))
+                break
+
+    # -- 5) شهادة/تقرير باسم طالب ----------------------------------
+    all_tokens = [_guard_token(w) for w in words]
+    # KG3 وحدها في لوحة جانبية ليست شهادة؛ كلمة الشهادة نفسها هي
+    # الدليل، والصفّ يشدّد الحجب عند غياب سطر الاسم.
+    certificate = any(t in _CERT_WORDS for t in all_tokens)
+    if certificate:
+        name_rows = []
+        for row in rows:
+            tokens = [_token(w["text"]) for w in row]
+            arabic_run = any(_arabic_name_run(tokens, i) >= 2
+                             for i in range(len(tokens)))
+            # اسم عربي أوله خارج القائمة في شهادة: لقب معرّف في سطر
+            # قصير يكفي — اشتراط اسم أول معروف ترك جزءًا ظاهرًا حيًّا.
+            arabic_alpha = [t for t in tokens
+                            if _AR_WORD.match(t) and _alpha_like(t)]
+            if len(tokens) <= 6 and len(arabic_alpha) >= 2 and any(
+                    _ar_surname_token(t) for t in arabic_alpha):
+                arabic_run = True
+            latin_name = any(
+                _is_name_line(tokens[i:i + size])
+                for size in (3, 2)
+                for i in range(len(tokens) - size + 1))
+            if arabic_run or latin_name:
+                name_rows.append(row)
+        if name_rows:
+            for row in name_rows:
+                height = max(w["height"] for w in row)
+                left = min(w["left"] for w in row)
+                right = max(w["left"] + w["width"] for w in row)
+                span = right - left
+                top = min(w["top"] for w in row)
+                # شريط كامل بعرض السطر وارتفاعه مضاعفًا: جزء الاسم
+                # الذي لم يقرأه OCR أو انفصل سطرًا مجاورًا داخل
+                # الشريط، لا صندوق لكل كلمة مقروءة.
+                regions.append(_region(
+                    left - 0.08 * span - 10, top - 0.7 * height,
+                    right + 0.08 * span + 10, top + 1.9 * height,
+                    "certificate"))
+        elif not label_value_found and (
+                any(t in ("الطالب", "الطالبة", "student", "اسم")
+                    for t in all_tokens)
+                or any(_GRADE_TOKEN.match(t) for t in all_tokens)):
+            result["withhold"] = True
+            reasons.append(
+                "شهادة/تقرير بوسم طالب وبلا سطر اسم مقروء يُحدّد "
+                "موضع التمويه")
+
+    result["regions"] = regions
+    result["reason"] = "؛ ".join(reasons)
+    result["name_tokens"] = _tokens_in_regions(words, regions)
+    return result
 
 
 def blur_boxes(image_path: Path, boxes: list[dict], pad: int = 3) -> bool:
