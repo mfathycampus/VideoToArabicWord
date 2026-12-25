@@ -242,11 +242,11 @@ class ManagedCheckWorker(QObject):
                               f"({res[1]:.1f} ث)")
 
             res, ok = timed(
-                "نداء Claude",
+                "نداء المعالجة بالذكاء الاصطناعي",
                 lambda: MaeenManagedProvider().complete(
                     "أجب بكلمة واحدة فقط.", "قل: جاهز", max_tokens=16, timeout=40), 60)
             if ok:
-                self._emit(lines, f"✓ نداء Claude يعمل — ردّ: {str(res[0]).strip()[:30]} "
+                self._emit(lines, f"✓ نداء المعالجة بالذكاء الاصطناعي يعمل — ردّ: {str(res[0]).strip()[:30]} "
                                   f"({res[1]:.1f} ث)")
         except Exception as exc:                           # noqa: BLE001
             self._emit(lines, f"✗ خطأ غير متوقّع: {type(exc).__name__}: {exc}")

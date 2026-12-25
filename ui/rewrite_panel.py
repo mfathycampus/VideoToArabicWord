@@ -164,7 +164,7 @@ class RewritePanelMixin:
             self._on_anthropic_model_changed)
         form.addRow(QLabel("نموذج المعالجة:"), self.anthropic_model_combo)
         self.anthropic_model_note = QLabel(
-            "Haiku للاختبار والمقارنة فقط على هذا الجهاز. الجودة غير "
+            "النموذج الأخف للاختبار والمقارنة فقط على هذا الجهاز. الجودة غير "
             "مثبتة بعد؛ لا يُستخدم لتسليم عميل قبل اجتياز بوابة المقارنة.")
         self.anthropic_model_note.setWordWrap(True)
         form.addRow("", self.anthropic_model_note)
