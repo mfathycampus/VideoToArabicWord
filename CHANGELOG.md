@@ -1,3 +1,7 @@
+## 1.30.18 — إصدار تلقائي (2026-12-25)
+
+- Merge pull request #118 from mfathycampus/fix/no-provider-name-in-ui-2
+
 ## 1.30.17 — إصدار تلقائي (2026-12-25)
 
 - Merge pull request #117 from mfathycampus/fix/screenguide-redact-ocr-v4
