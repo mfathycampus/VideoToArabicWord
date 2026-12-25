@@ -935,7 +935,7 @@ class OpenAICompatibleProvider(LLMProvider):
     """
 
     info = ProviderInfo(
-        name="openai_compatible", label_ar="خدمة سحابية (واجهة OpenAI)",
+        name="openai_compatible", label_ar="خدمة سحابية بمفتاح الجهة",
         is_local=False,
         privacy_note="⚠ يُرسل نص التفريغ إلى خادم خارجي.")
 
@@ -1091,9 +1091,9 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
     """
 
     info = ProviderInfo(
-        name="azure_openai", label_ar="Azure OpenAI (اشتراك الجهة)",
+        name="azure_openai", label_ar="اشتراك الجهة السحابي",
         is_local=False,
-        privacy_note="⚠ يُرسل نص التفريغ إلى مورد Azure الخاص بالجهة.")
+        privacy_note="⚠ يُرسل نص التفريغ إلى مورد الجهة السحابي.")
 
     DEFAULT_API_VERSION = "2024-10-21"
 
@@ -1180,17 +1180,17 @@ ANTHROPIC_HAIKU_TEST_MODEL = "claude-haiku-5-5"
 #: خيارات «نموذج المعالجة» لمزوّد Anthropic المباشر: (قيمة rewrite.model، التسمية).
 #: الفارغ = الافتراضي Sonnet بلا أي تغيير سلوك.
 ANTHROPIC_MODEL_CHOICES = (
-    ("", "الافتراضي — Sonnet (الحالي)"),
-    (ANTHROPIC_HAIKU_TEST_MODEL, "Haiku — اختبار فقط على هذا الجهاز"),
+    ("", "الافتراضي (الحالي)"),
+    (ANTHROPIC_HAIKU_TEST_MODEL, "الأخف — اختبار فقط على هذا الجهاز"),
 )
 
 # المزوّدون المتاحون بالترتيب المعروض في الواجهة
 PROVIDER_CHOICES = (
     ("maeen_managed", "معين المُدار — بلا مفتاح (رصيد دقائق)"),
-    ("anthropic", "Claude API — أدق صياغة عربية"),
+    ("anthropic", "معالجة بالذكاء الاصطناعي بمفتاحك — أدق صياغة عربية"),
     ("ollama", "Ollama — نموذج محلي على جهازك"),
-    ("openai_compatible", "OpenAI أو Gemini أو مزوّد آخر (مفتاح الجهة)"),
-    ("azure_openai", "Azure OpenAI (اشتراك الجهة)"),
+    ("openai_compatible", "مزوّد آخر بمفتاح الجهة"),
+    ("azure_openai", "اشتراك الجهة السحابي"),
 )
 
 
@@ -1248,9 +1248,9 @@ class AnthropicProvider(LLMProvider):
     supports_vision = True
 
     info = ProviderInfo(
-        name="anthropic", label_ar="Claude API (Anthropic)", is_local=False,
+        name="anthropic", label_ar="معالجة بالذكاء الاصطناعي بمفتاحك", is_local=False,
         privacy_note="⚠ يُرسل نص التفريغ ونص الشاشة المقروء محليًا إلى "
-                     "خوادم Anthropic. الصور والصوت والفيديو لا تُرسل.")
+                     "خدمة المعالجة بالذكاء الاصطناعي. الصور والصوت والفيديو لا تُرسل.")
 
     WORKSPACE_ENV = "ANTHROPIC_WORKSPACE_ID"
 
@@ -1352,8 +1352,8 @@ class AnthropicProvider(LLMProvider):
                 # والمستخدم لا يعرف لماذا. الآن تتوقّف المهمّة برسالة،
                 # والتفريغ واللقطات محفوظة للاستئناف بعد الشحن.
                 raise ProviderBillingError(
-                    "نفد رصيد حساب Anthropic (Claude API).\n\n"
-                    "اشحن الرصيد من console.anthropic.com ← Plans & Billing، ثم "
+                    "نفد رصيد حساب المعالجة بالذكاء الاصطناعي.\n\n"
+                    "اشحن رصيد حسابك لدى مزوّد المعالجة، ثم "
                     "اضغط «ابدأ المعالجة» على الملف نفسه: يُستأنف من الصياغة "
                     "ويُستعمل التفريغ واللقطات المحفوظة.") from exc
             if exc.code == 401:
@@ -1361,7 +1361,7 @@ class AnthropicProvider(LLMProvider):
                 # منتهٍ يرفض بنفس الرمز — فنذكر الاحتمالين. وكل دفعة تالية
                 # تُرفض بالمفتاح نفسه، فتتوقّف المهمّة (1.22.1).
                 raise FatalProviderError(
-                    "رفضت Anthropic المفتاح (401).\n\n"
+                    "رُفض مفتاح المعالجة (401).\n\n"
                     "الأسباب المحتملة:\n"
                     "  • المفتاح غير صحيح أو نُسخ ناقصًا\n"
                     "  • انتهت صلاحيته (تحقق من عمود Expires في Console)\n"
@@ -1369,34 +1369,34 @@ class AnthropicProvider(LLMProvider):
                     "أنشئ مفتاحًا جديدًا وألصقه في حقل «مفتاح الوصول».") from exc
             if exc.code == 429:
                 raise RewriteUnavailableError(
-                    "تجاوزت حد الاستخدام لدى Anthropic (429). "
+                    "تجاوزت حد الاستخدام للمعالجة بالذكاء الاصطناعي (429). "
                     "انتظر قليلًا أو استخدم النموذج المحلي.",
                     retryable=True) from exc
             if exc.code >= 500:
                 raise RewriteUnavailableError(
-                    f"عطل مؤقت لدى Anthropic ({exc.code}).",
+                    f"عطل مؤقت في المعالجة بالذكاء الاصطناعي ({exc.code}).",
                     retryable=True) from exc
             if exc.code == 404:
                 raise RewriteUnavailableError(
                     f"النموذج «{self.model}» غير متاح لحسابك (404). "
-                    "جرّب claude-sonnet-5 أو غيّره من الإعدادات.") from exc
+                    "غيّر النموذج من الإعدادات.") from exc
             if exc.code == 400 and "workspace" in detail.lower():
                 # مفتاح مرتبط بهوية: يحتاج معرّف مساحة العمل صراحةً
                 raise RewriteUnavailableError(
                     "مفتاحك مرتبط بهوية (identity-linked)، ويحتاج معرّف "
                     "مساحة العمل.\n\n"
-                    "افتح Claude Console ← Settings ← Workspaces، وانسخ "
+                    "افتح لوحة حسابك لدى مزوّد المعالجة ← Settings ← Workspaces، وانسخ "
                     "معرّف مساحة العمل (يبدأ بـ wrkspc_)، وألصقه في حقل "
                     "«معرّف مساحة العمل».\n\n"
                     "أو أنشئ مفتاحًا تابعًا لمساحة عمل محددة بدل مفتاح "
                     "الهوية، فلا يحتاج المعرّف.") from exc
             raise RewriteUnavailableError(
-                f"رفضت Anthropic الطلب ({exc.code}).\n\n"
+                f"رُفض طلب المعالجة ({exc.code}).\n\n"
                 f"{_friendly_error(detail)}") from exc
         except urllib.error.URLError as exc:
             raise _connection_error(
                 self.info.label_ar, exc,
-                "تعذر الاتصال بـ Anthropic: "
+                "تعذر الاتصال بخدمة المعالجة بالذكاء الاصطناعي: "
                 + re.sub(r"https?://\S+", "[الخادم]", str(exc))) from exc
         except _NO_RESPONSE_ERRORS as exc:
             raise _no_response_error(self.info.label_ar, timeout, exc) from exc
@@ -1406,7 +1406,7 @@ class AnthropicProvider(LLMProvider):
     # ------------------------------------------------------------------
     # خطّافات للمزوّد المُدار (``MaeenManagedProvider``): الأصل لا يغيّر سلوكه.
     def _missing_key_message(self) -> str:
-        return (f"مفتاح Claude غير مضبوط. عيّن متغيّر البيئة {self.api_key_env}.\n"
+        return (f"مفتاح المعالجة غير مضبوط. عيّن متغيّر البيئة {self.api_key_env}.\n"
                 "في PowerShell:  setx ANTHROPIC_API_KEY \"sk-ant-...\"\n"
                 "ثم أعد فتح البرنامج.")
 
@@ -1483,7 +1483,7 @@ class AnthropicProvider(LLMProvider):
             # JSON مقطوع في منتصفه لا يُحلَّل — انظر ``ResponseTruncatedError``.
             limit = (data.get("usage") or {}).get("output_tokens", "?")
             raise ResponseTruncatedError(
-                f"قُطع ردّ Claude عند سقف الرموز ({limit} رمزًا).", partial=text)
+                f"قُطع ردّ المعالجة عند سقف الرموز ({limit} رمزًا).", partial=text)
         return text
 
 
@@ -1559,7 +1559,7 @@ class MaeenManagedProvider(AnthropicProvider):
 
     def _missing_key_message(self) -> str:
         return ("لا يوجد كود فعّال من باقة «مُدار». فعّل الكود من نافذة "
-                "التفعيل، أو اختر «Claude API» واستخدم مفتاحك.")
+                "التفعيل، أو اختر المعالجة بمفتاحك.")
 
     def _extra_headers(self, headers: dict | None = None) -> dict:
         import uuid
