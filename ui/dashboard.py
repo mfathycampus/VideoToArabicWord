@@ -39,7 +39,8 @@ ARABIC_MONTHS = ("يناير", "فبراير", "مارس", "أبريل", "ماي
 FORMAT_LABELS = {
     ".docx": "Word", ".html": "صفحة ويب", ".pdf": "PDF", ".pptx": "شرائح",
     ".srt": "ترجمة", ".scorm.zip": "SCORM", ".study.html": "دليل مذاكرة",
-    ".flashcards.csv": "بطاقات",
+    ".flashcards.csv": "بطاقات", ".chapters.txt": "فصول",
+    ".txt": "تفريغ نصي", ".md": "Markdown",
 }
 FEATURE_LABELS = {"rewrite": "صياغة بالذكاء الاصطناعي", "vision": "الوضع المرئي",
                   "study": "الحزمة التعليمية", "audio_only": "ملفات صوتية"}

@@ -89,7 +89,7 @@ def main() -> int:
              "(تستعمل مزوّد الحزمة التعليمية نفسه)")
     parser.add_argument(
         "--export", default=None, metavar="صيغ",
-        help="صيغ إضافية مفصولة بفواصل: html,pdf,pptx,chapters "
+        help="صيغ إضافية مفصولة بفواصل: html,pdf,pptx,chapters,txt,md,study,flashcards,infographic,scorm "
              "(‏pdf يحتاج LibreOffice، و‏pptx تحتاج python-pptx). "
              "استعمل --export none لتعطيلها كلّها")
     args = parser.parse_args()

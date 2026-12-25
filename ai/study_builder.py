@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence
 
@@ -119,6 +120,53 @@ def _batches(segments: Sequence[AudioSegment],
     return batches
 
 
+def _sample_batches(batches: List[List[AudioSegment]],
+                    config: StudyConfig) -> List[List[AudioSegment]]:
+    """دفعات موزّعة على كامل المدة بنفس عدد النداءات تقريبًا.
+
+    قرار محمد 2026-12-25 (معاينة موزّعة): الحلقة كانت تمشي من أول
+    الاجتماع وتتوقّف عند سقف الأسئلة، فبطاقات اجتماع 85 دقيقة غطّت
+    أول 31 دقيقة فقط. عدد الدفعات اللازم لبلوغ السقف معروف سلفًا
+    (السقف ÷ أسئلة الدفعة)، فتُختار الدفعات نفسها موزّعةً من أول
+    دفعة إلى آخر دفعة بدل أولها متتالية — التكلفة ثابتة والتغطية
+    تشمل البداية والوسط والنهاية. اجتماع قصير دفعاته دون اللازم
+    يُعالج كله كما كان.
+    """
+    per_batch = max(1, int(config.questions_per_batch or 1))
+    if config.max_questions and config.max_questions > 0:
+        needed = math.ceil(config.max_questions / per_batch)
+    else:
+        needed = len(batches)
+    if len(batches) <= needed:
+        return batches
+    if needed <= 1:
+        return batches[:1]
+    indices = sorted({round(i * (len(batches) - 1) / (needed - 1))
+                      for i in range(needed)})
+    logger.info(
+        f"الحزمة التعليمية: معاينة موزّعة — {len(indices)} دفعة من "
+        f"{len(batches)} على كامل المدة بنفس سقف النداءات.")
+    rest = [i for i in range(len(batches)) if i not in set(indices)]
+    return [batches[i] for i in indices + rest]
+
+
+def _cap_evenly(items: list, limit: int) -> list:
+    """سقفٌ يقتطع موزّعًا لا من الذيل: الأخير يبقى كما الأول.
+
+    القصّ ``[:limit]`` بعد الفرز الزمني كان سيحذف عناصر نهاية
+    الاجتماع وحدها — عكس التغطية الموزّعة التي بُنيت الدفعات لها.
+    """
+    if limit is None or limit < 0 or len(items) <= limit:
+        return items
+    if limit == 0:
+        return []
+    if limit == 1:
+        return items[:1]
+    indices = sorted({round(i * (len(items) - 1) / (limit - 1))
+                      for i in range(limit)})
+    return [items[i] for i in indices]
+
+
 def _render_batch(batch: Sequence[AudioSegment]) -> str:
     """المقاطع مرقّمة بأرقامها الحقيقية — هي مفتاح التتبّع كلّه."""
     return "\n".join(
@@ -154,7 +202,8 @@ class StudyBuilder:
             generated_by=f"ai:{config.provider}"
                          + (f"/{config.model}" if config.model else ""))
 
-        batches = _batches(transcript.segments, config.batch_chars)
+        batches = _sample_batches(
+            _batches(transcript.segments, config.batch_chars), config)
         if not batches:
             return pack
 
@@ -329,10 +378,12 @@ class StudyBuilder:
 
     def _apply_caps(self, pack: StudyPack) -> None:
         config = self.config
-        pack.objectives = pack.objectives[:config.max_objectives]
+        pack.objectives = _cap_evenly(pack.objectives,
+                                      config.max_objectives)
         pack.glossary = pack.glossary[:config.max_glossary]
-        pack.questions = pack.questions[:config.max_questions]
-        pack.flashcards = pack.flashcards[:config.max_flashcards]
+        pack.questions = _cap_evenly(pack.questions, config.max_questions)
+        pack.flashcards = _cap_evenly(pack.flashcards,
+                                      config.max_flashcards)
 
 
 # ---------------------------------------------------------------------
