@@ -1,3 +1,7 @@
+## 1.30.20 — إصدار تلقائي (2026-12-25)
+
+- Merge pull request #122 from mfathycampus/fix/plan-matrix-promise
+
 ## 1.30.19 — إصدار تلقائي (2026-12-25)
 
 - Merge pull request #120: كشف صوت واحد وإصلاحات كانفا الخمسة
