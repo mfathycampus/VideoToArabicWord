@@ -137,7 +137,8 @@ def test_rebuild_regenerates_every_format_without_stale_quarantine(tmp_path):
 
     assert result == job / "game.docx"
     assert not list(job.glob("stale-*")), "عُزلت المخرجات إلى stale-*"
-    assert not list(job.glob(".maeen-rebuild-*")), "بقي مجلد staging"
+    assert not list(job.glob(".r-*")), "بقي مجلد staging"
+    assert not list(job.glob(".maeen-rebuild-*"))
     for name in EXPECTED:
         path = job / name
         assert path.is_file() and path.stat().st_size > 0, name
@@ -189,6 +190,7 @@ def test_partial_export_failure_preserves_every_original(tmp_path,
     message = str(excinfo.value)
     assert "INFOGRAPHIC" in message and "لم تُمسّ" in message
     assert not list(job.glob("stale-*"))
+    assert not list(job.glob(".r-*"))
     assert not list(job.glob(".maeen-rebuild-*"))
     for name, content in before.items():
         assert (job / name).read_bytes() == content, name
@@ -223,3 +225,82 @@ def test_unknown_enabled_format_fails_honestly_and_preserves(tmp_path):
     for name, content in before.items():
         assert (job / name).read_bytes() == content, name
     assert not list(job.glob("stale-*"))
+
+
+def test_atomic_temp_name_is_short_and_hides_filename(tmp_path, monkeypatch):
+    """T-17 على v1.30.22: مؤقّت يكرّر الاسم العربي الطويل = Errno 2."""
+    import document.privacy as privacy
+
+    seen = {}
+    real_mkstemp = privacy.tempfile.mkstemp
+
+    def recording_mkstemp(*args, **kwargs):
+        seen.update(kwargs)
+        return real_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(privacy.tempfile, "mkstemp", recording_mkstemp)
+    long_name = "لعبة-العجلة-" * 8 + ".infographic.html"
+    target = tmp_path / long_name
+    privacy.atomic_write_text(target, "محتوى")
+    assert target.read_text(encoding="utf-8") == "محتوى"
+    # لا اسم ملف في البادئة، والمكوّن المؤقّت كله قصير ثابت.
+    assert long_name not in seen["prefix"]
+    assert len(seen["prefix"]) + 8 + len(seen["suffix"]) <= 16
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_rebuild_long_arabic_name_deep_path_windows_budget(tmp_path):
+    """مسار عميق + اسم عربي عند سقف 180 بايت: القديم يكسر MAX_PATH.
+
+    الحساب صريح لأن لينكس لا يفرض حدّ ويندوز: المسار النهائي نفسه
+    صالح (<259)، لكن staging القديم (27) + مؤقّت يكرّر الاسم كانا
+    يتجاوزانه — وهو فشل Errno 2 الحي مرتين على جهاز محمد. الجديد
+    يصيّر بجذع داخلي قصير ويعيد الاسم النهائي الطويل كما هو.
+    """
+    from core.pipeline_media import safe_output_stem
+    from document.privacy import sanitized_output_stem
+
+    parent = tmp_path
+    while len(str(parent / "job")) < 135:
+        parent = parent / "مهام"
+    parent.mkdir(parents=True)
+    job = _job(parent)
+    long_stem = ("لعبة-العجلة-الدليل-الكامل-لإنشاء-اللعبة-وتشغيلها-"
+                 "وحفظ-التقدم-") * 2
+    metadata = json.loads((job / "metadata.json").read_text(encoding="utf-8"))
+    metadata["filename"] = f"{long_stem}.mp4"
+    (job / "metadata.json").write_text(
+        json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
+    stem = safe_output_stem(sanitized_output_stem(long_stem, anonymize=True))
+    assert len(stem.encode("utf-8")) >= 170        # عند السقف فعلًا
+    suffixes = [".docx", ".html", ".infographic.html", ".txt", ".md",
+                ".srt", ".vtt"]
+    for name in EXPECTED:
+        (job / name).unlink(missing_ok=True)
+    for suffix in suffixes:
+        (job / f"{stem}{suffix}").write_bytes(b"OLD")
+
+    longest = f"{stem}.infographic.html"
+    final_len = len(str(job)) + 1 + len(longest)
+    old_temp_len = (len(str(job)) + 1 + len(".maeen-rebuild-") + 12 + 1
+                    + 1 + len(longest) + 1 + 8 + len(".part"))
+    assert final_len < 259, final_len              # النهائي صالح لويندوز
+    assert old_temp_len > 259, old_temp_len        # والقديم كان يكسره
+
+    result = _pipeline(tmp_path, formats=["html", "infographic",
+                                          "txt", "md"]).rebuild_document(job)
+
+    assert result == job / f"{stem}.docx"
+    for suffix in suffixes:
+        path = job / f"{stem}{suffix}"
+        assert path.is_file() and path.stat().st_size > 0, suffix
+        assert path.read_bytes() != b"OLD", suffix
+    assert "القسم 1" in (job / f"{stem}.infographic.html").read_text(
+        encoding="utf-8")
+    assert not list(job.glob(".r-*")), "بقي مجلد staging"
+    assert not list(job.glob("*.part")), "بقي ملف مؤقّت"
+    state = json.loads((job / "job_state.json").read_text(encoding="utf-8"))
+    assert state["status"] == "completed"
+    assert state["artifacts"]["document"]["filename"] == f"{stem}.docx"
+    assert state["artifacts"]["export_infographic_html"]["filename"] == \
+        f"{stem}.infographic.html"

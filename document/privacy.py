@@ -51,8 +51,14 @@ def disk_error_message(exc: OSError, path: Optional[Path] = None) -> str:
     if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
         return (f"لا صلاحية كتابة{where} — اختر مجلد إخراج آخر أو أصلح "
                 "صلاحيات المجلد ثم أعد التصدير؛ الملف السابق لم يُمسّ.")
-    if exc.errno == errno.ENAMETOOLONG:
-        return "اسم الملف طويل جدًّا — قصّر اسم المصدر ثم أعد التصدير."
+    if exc.errno == errno.ENAMETOOLONG or (
+            exc.errno == errno.ENOENT and path is not None
+            and len(str(path)) > 240):
+        # ويندوز يعيد ENOENT (Errno 2) عند تجاوز MAX_PATH لا
+        # ENAMETOOLONG؛ الرسالة يجب أن تسمّي طول المسار لا «أعد المحاولة».
+        return ("مسار المخرج طويل جدًّا على ويندوز — قصّر اسم المصدر أو "
+                "انقل مجلد الإخراج لمسار أقصر ثم أعد التصدير؛ الملف "
+                "السابق لم يُمسّ.")
     return (f"تعذّرت كتابة المخرج{where} — أعد المحاولة أو اختر مجلد "
             "إخراج آخر؛ الملف السابق لم يُمسّ.")
 
@@ -61,8 +67,14 @@ def _atomic_replace(path: Path, write: Callable[[Path], None]) -> Path:
     path = Path(path)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        # مؤقّت قصير ثابت لا يحمل اسم الملف: البادئة القديمة
+        # «.{path.name}.» كرّرت اسمًا عربيًا طويلًا (حتى 180 بايت
+        # للجذع + لاحقة الصيغة) فوق مجلد staging فتجاوز المسار حدّ
+        # ويندوز MAX_PATH وفشلت إعادة البناء بـErrno 2 (T-17 حيًّا
+        # 2026-12-25). الاسم القصير يحفظ الذرّية (نفس المجلد/القرص)
+        # ولا يسرّب اسم المستند في ملف مؤقّت.
         fd, tmp = tempfile.mkstemp(dir=str(path.parent),
-                                   prefix=f".{path.name}.", suffix=".part")
+                                   prefix=".m-", suffix=".part")
         os.close(fd)
     except OSError as exc:
         raise ExportWriteError(exc.errno, disk_error_message(exc, path)) \
