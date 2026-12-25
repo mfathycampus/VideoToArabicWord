@@ -799,7 +799,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.speakers_count_spin.setValue(int(self.config.speakers.count or 0))
         self.speakers_count_spin.setToolTip(
             "عدد المتحدّثين إن كنت تعرفه — أدقّ بكثير من التقدير في المكالمات\n"
-            "والنقاشات المتداخلة. «تلقائي» يقدّره من الصوت.")
+            "والنقاشات المتداخلة. «تلقائي» يقدّره من الصوت، ويكشف سريعًا إن\n"
+            "كان صوتًا واحدًا فيتخطّى التمييز الطويل. و«1» يتخطّاه فورًا.")
         self.speakers_count_spin.valueChanged.connect(
             lambda value: setattr(self.config.speakers, "count", int(value)))
         toggles.addWidget(self.speakers_count_spin, 1, 1)

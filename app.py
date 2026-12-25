@@ -173,7 +173,7 @@ def main() -> int:
     if "--diarize-check" in argv:
         from audio.diarization import engine_check
         return engine_check()
-    if "--diarize" in argv:
+    if "--diarize" in argv or "--diarize-probe" in argv:
         # عملية منفصلة لتمييز المتحدّثين — انظر ``audio/diarization``.
         from audio.diarization import cli
         return cli(argv)
