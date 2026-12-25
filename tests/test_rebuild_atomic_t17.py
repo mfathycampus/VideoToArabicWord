@@ -424,6 +424,9 @@ def test_rebuild_unprovable_figures_abort_and_preserve_originals(
 def test_rebuild_proven_sensitive_figure_still_withheld_alone(
         tmp_path):
     """حساسية مثبتة بفحص حقيقي: تُحجب وحدها ولا توقف البناء ولا تتسرب."""
+    import base64
+    import io
+    import re
     import zipfile
 
     job = _job(tmp_path)
@@ -435,8 +438,16 @@ def test_rebuild_proven_sensitive_figure_still_withheld_alone(
 
     _pipeline(tmp_path).rebuild_document(job)
 
+    # لوجو «معين» صورة مشروعة في الغلاف؛ الممنوع هو لقطة الاختبار
+    # الحساسة نفسها (800×450)، لا كل صورة في المخرج.
     with zipfile.ZipFile(job / "game.docx") as archive:
-        assert not [n for n in archive.namelist()
-                    if n.startswith("word/media/")]
-    assert "data:image" not in (job / "game.html").read_text(
-        encoding="utf-8")
+        sizes = [Image.open(io.BytesIO(archive.read(name))).size
+                 for name in archive.namelist()
+                 if name.startswith("word/media/")]
+    assert (800, 450) not in sizes
+    html = (job / "game.html").read_text(encoding="utf-8")
+    html_sizes = [
+        Image.open(io.BytesIO(base64.b64decode(data))).size
+        for data in re.findall(
+            r"data:image/[^;]+;base64,([A-Za-z0-9+/=]+)", html)]
+    assert (800, 450) not in html_sizes

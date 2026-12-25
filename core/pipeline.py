@@ -493,8 +493,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         if not (anonymize or withhold) or plan is None:
             return 0
         from config.schemas import KeyframeMetadata
+        from document.privacy import atomic_write_text as _atomic_write_text
         from document.privacy import (
-            atomic_write_text as _atomic_write_text,
             figure_is_safe,
             load_keyframe_manifest,
             safe_image_path,
