@@ -133,6 +133,16 @@ def meeting_grid_evidence(words: list[dict], text: str = "") -> dict:
         if not (reference and entry["height"]
                 and entry["height"] <= 0.85 * reference
                 and entry["height"] < 32)]
+    # أحرف بطاقة كبيرة فعلًا: أضعاف نص الواجهة. T-03 حيًّا على
+    # v1.30.22 (image3): بطاقة «HA» واحدة مقروءة ووجهان واضحان لم
+    # يلتقطهما YuNet على الدقة الكاملة، فمرّت الشبكة لأن العتبات
+    # اشترطت بطاقتين أو اسمين. بطاقة كبيرة واحدة مع أي واجهة اجتماع
+    # أو اسم بطاقة هي شبكة مشاركين fail-closed؛ حرفا عنوان شرح
+    # صغيران/بلا سياق اجتماع لا يحجبان لقطة نظيفة.
+    large_tile_initials = [
+        entry for entry in tile_initials
+        if entry["height"] >= 40
+        and (not reference or entry["height"] >= 2.0 * reference)]
     ui = {t.lower() for t in tokens} & _MEETING_UI
     from video.redact import looks_like_person_name
 
@@ -145,10 +155,13 @@ def meeting_grid_evidence(words: list[dict], text: str = "") -> dict:
         or (len(truncated) >= 1 and len(initials) >= 1)
         or (len(names) >= 2 and len(ui) >= 2)
         or (len(truncated) >= 1 and len(ui) >= 2)
+        or (len(large_tile_initials) >= 1
+            and (len(ui) >= 1 or len(names) >= 1))
     )
     return {"grid": grid, "truncated": len(truncated),
             "initials": len(initials),
             "tile_initials": len(tile_initials),
+            "large_tile_initials": len(large_tile_initials),
             "calculator_context": calculator,
             "meeting_ui": len(ui), "names": len(names)}
 
@@ -248,11 +261,48 @@ def detector_available() -> bool:
     return _detector() is not None
 
 
+def _detect_in_view(detector, view) -> list:
+    """صناديق وجوه خام في صورة/مقياس واحد بإحداثيات ذلك العرض."""
+    height, width = view.shape[:2]
+    detector.setInputSize((width, height))
+    _, faces = detector.detect(view)
+    return [face for face in faces] if faces is not None else []
+
+
+def _views(image):
+    """عروض كشف متعددة المقاييس: (صورة، إزاحة_x، إزاحة_y، معامل_إرجاع).
+
+    T-03 حيًّا على v1.30.22: وجهان واضحان في شبكة مشاركين على لقطة
+    1920 لم يلتقطهما YuNet بمرور واحد على الدقة الكاملة — وجه بطاقة
+    60–100px صغيرٌ نسبيًا في إطار كامل. التصغير يجعل الوجه أكبر
+    نسبيًا للنموذج، والتقطيع 2×2 بتداخل يقرّب كل بطاقة. الصناديق
+    تُرجع لإحداثيات الأصل وتُزال مكرراتها بالتداخل.
+    """
+    import cv2
+
+    height, width = image.shape[:2]
+    yield image, 0, 0, 1.0
+    for target in (1280, 800):
+        if width > target:
+            scale = target / width
+            resized = cv2.resize(
+                image, (target, max(1, int(height * scale))),
+                interpolation=cv2.INTER_AREA)
+            yield resized, 0, 0, 1.0 / scale
+    if width >= 1200 or height >= 900:
+        tile_w, tile_h = int(width * 0.62), int(height * 0.62)
+        for top in (0, height - tile_h):
+            for left in (0, width - tile_w):
+                yield image[top:top + tile_h, left:left + tile_w], \
+                    left, top, 1.0
+
+
 def detect_faces(image_path: Path) -> Optional[List[dict]]:
     """صناديق وجوه ``{left, top, width, height}`` أو ``None`` إن تعذّر الفحص.
 
     ``None`` ≠ «لا وجوه»: النموذج غائب أو الصورة غير مقروءة. المتصل
-    يقرّر؛ لا ادّعاء نظافة بلا فحص.
+    يقرّر؛ لا ادّعاء نظافة بلا فحص. الكشف متعدد المقاييس/التقطيع
+    (``_views``) لأن مرور الدقة الكاملة وحده فوّت وجهي شبكة حقيقيين.
     """
     detector = _detector()
     if detector is None:
@@ -266,18 +316,20 @@ def detect_faces(image_path: Path) -> Optional[List[dict]]:
         if image is None:
             return None
         height, width = image.shape[:2]
-        detector.setInputSize((width, height))
-        _, faces = detector.detect(image)
         boxes: List[dict] = []
-        for face in faces if faces is not None else []:
-            box = {"left": max(0, int(face[0])), "top": max(0, int(face[1])),
-                   "width": int(face[2]), "height": int(face[3])}
-            # وجه أصغر من 1.5٪ من عرض اللقطة غالبًا أيقونة/صورة داخل
-            # شريحة؛ بطاقة مشارك حقيقية أكبر من ذلك في شبكة اجتماع.
-            if box["width"] < max(16, width * 0.015):
-                continue
-            if not any(_overlaps(box, kept) for kept in boxes):
-                boxes.append(box)
+        for view, offset_x, offset_y, back in _views(image):
+            for face in _detect_in_view(detector, view):
+                box = {
+                    "left": max(0, int(offset_x + face[0] * back)),
+                    "top": max(0, int(offset_y + face[1] * back)),
+                    "width": int(face[2] * back),
+                    "height": int(face[3] * back)}
+                # وجه أصغر من 1.2٪ من عرض اللقطة غالبًا أيقونة/صورة
+                # داخل شريحة؛ بطاقة مشارك حقيقية أكبر من ذلك.
+                if box["width"] < max(14, width * 0.012):
+                    continue
+                if not any(_overlaps(box, kept) for kept in boxes):
+                    boxes.append(box)
         return boxes
     except Exception as exc:                            # noqa: BLE001
         logger.debug(f"تعذّر كشف الوجوه في {Path(image_path).name}: {exc}")
@@ -316,9 +368,10 @@ def expand_face_boxes(boxes: List[dict], factor: float = 0.18) -> List[dict]:
 def is_meeting_grid_faces(faces, image_width: int) -> bool:
     """وجها مشاركين كبيرين فأكثر = شبكة؛ وجوه صغيرة متعددة في شاشة
     شرح (قوالب/صور داخل تصميم كانفا) تُطمس فرادى وتبقى اللقطة —
-    حجبها كلّها أسقط 18/24 لقطة شرح (2026-12-25). بطاقة مشارك حقيقية
-    عادة ≥6٪ من عرض اللقطة."""
+    حجبها كلّها أسقط 18/24 لقطة شرح (2026-12-25). عتبة 6٪ فوّتت
+    وجهي شبكة ~90px على 1920 (4.7٪، T-03 v1.30.22) فخُفضت إلى 4٪؛
+    وجوه محتوى ~50px (2.6٪) تبقى تُطمس فرادى ولا تُحجب اللقطة."""
     if not faces or len(faces) < 2 or not image_width:
         return False
-    large = [f for f in faces if f["width"] >= 0.06 * image_width]
+    large = [f for f in faces if f["width"] >= 0.04 * image_width]
     return len(large) >= 2

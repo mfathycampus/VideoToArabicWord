@@ -377,6 +377,106 @@ def _is_name_line(words: List[str]) -> bool:
                for w in words)
 
 
+#: شريط انتحال/تمثيل مستخدم (PowerSchool: شريط أحمر علوي
+#: «Impersonating <اسم كامل>»). T-03 حيًّا على v1.30.22: الاسم كاملًا
+#: ظاهر في image11/12 وجزئيًا مقروء رغم صندوق في image13 — لا قاعدة
+#: كانت تعرف الشريط، والاسم خارج قوائم الأسماء الأولى فلا صندوق،
+#: وإن كُشف جزءٌ منه بقي بقيته. الشريط يُغطّى كله بعرض اللقطة دائمًا:
+#: الاسم قد لا يقرأه OCR أصلًا (أبيض على أحمر) فلا يُربط التغطية
+#: بموضع كلمات مقروءة.
+_IMPERSONATION = re.compile(
+    r"^(?:impersonat\w*|impersonation|انتحال|ينتحل|تمثيل\s+المستخدم)$",
+    re.I)
+
+
+def impersonation_banner_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
+    """منطقة شريط علوي كاملة العرض عند رصد وسم انتحال في أعلى اللقطة.
+
+    العرض قيمة حارسة كبيرة تُقصّ على عرض الصورة في ``blur_boxes`` —
+    ``find_name_boxes`` لا يعرف أبعاد الصورة، والاسم قد يمتد بعد آخر
+    كلمة قرأها OCR أو لا يُقرأ أصلًا.
+    """
+    words = [w for w in words if _token(w.get("text", ""))]
+    if not words:
+        return [], []
+    max_bottom = max(w["top"] + w["height"] for w in words)
+    boxes: list[dict] = []
+    names: list[str] = []
+    for word in words:
+        if not _IMPERSONATION.match(_token(word["text"])):
+            continue
+        # شريط علوي: في الربع الأعلى من المحتوى المقروء أو قرب القمة.
+        if word["top"] > max(160.0, 0.25 * max_bottom):
+            continue
+        height = max(14.0, float(word["height"]))
+        top = max(0.0, word["top"] - 1.1 * height)
+        boxes.append({
+            "text": "", "line": ("impersonation-banner", round(top)),
+            "left": 0.0, "top": top, "width": 100000.0,
+            "height": 3.4 * height})
+        centre = word["top"] + word["height"] / 2
+        for other in words:
+            if other is word:
+                continue
+            other_centre = other["top"] + other["height"] / 2
+            token = _token(other["text"])
+            if abs(other_centre - centre) <= height and _alpha_like(token):
+                names.append(token)
+    return boxes, names
+
+
+def red_top_banner_box(image_path: Path) -> dict | None:
+    """شريط أحمر مشبع ممتد بعرض اللقطة في أعلاها — يُغطّى كله.
+
+    طبقة بكسل مستقلة عن OCR: نص أبيض على أحمر قد لا يقرأه Tesseract
+    أصلًا فلا يصل وسم «Impersonating» إلى أي قاعدة نصية (T-03
+    v1.30.22). شريط عنوان أحمر في شرح نظيف يُغطّى شريطه فقط وتبقى
+    اللقطة بمحتواها — لا حجب للقطة كلها.
+    """
+    try:
+        from PIL import Image
+
+        with Image.open(image_path) as source:
+            image = source.convert("RGB")
+    except Exception:                                   # noqa: BLE001
+        return None
+    width, height = image.width, image.height
+    if width < 200 or height < 200:
+        return None
+    scan = min(height, int(height * 0.22))
+    step = max(1, width // 480)
+    pixels = image.load()
+    red_rows: list[bool] = []
+    for y in range(scan):
+        red = total = 0
+        for x in range(0, width, step):
+            r, g, b = pixels[x, y]
+            total += 1
+            if r >= 150 and r - g >= 80 and r - b >= 80:
+                red += 1
+        red_rows.append(total > 0 and red / total >= 0.62)
+    # أطول نطاق متصل من صفوف حمراء يبدأ في أعلى اللقطة.
+    best = None
+    y = 0
+    while y < scan:
+        if not red_rows[y]:
+            y += 1
+            continue
+        start = y
+        while y < scan and red_rows[y]:
+            y += 1
+        band = y - start
+        if 12 <= band <= max(48, int(height * 0.13)):
+            if best is None or band > best[1] - best[0]:
+                best = (start, y)
+    if best is None:
+        return None
+    top, bottom = best
+    return {"text": "", "line": ("red-top-banner", top),
+            "left": 0.0, "top": float(max(0, top - 2)),
+            "width": float(width), "height": float(bottom - top + 4)}
+
+
 def find_name_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
     """‏(كلمات تُموَّه، الأسماء النصّية) من كلمات OCR بإحداثياتها."""
     words = list(words)
@@ -474,6 +574,9 @@ def find_name_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
     names.extend(guard["name_tokens"])
     hide.extend(_soft_name_words(lines, hide, names))
     hide.extend(_labelled_next_lines(lines, hide, names))
+    banner_boxes, banner_names = impersonation_banner_boxes(words)
+    hide.extend(banner_boxes)
+    names.extend(banner_names)
     unique: dict[int, dict] = {}
     for word in hide:
         unique.setdefault(id(word), word)
@@ -1679,6 +1782,10 @@ def redact_keyframe(image_path: Path, words: list[dict], text: str, *,
     (‏``core/pipeline_media``) لا يجوز أن يَسِم صورةً «مموّهة» لم تُموَّه.
     """
     boxes, names = find_name_boxes(words)
+    # طبقة البكسل: شريط أحمر علوي يُغطّى ولو لم يقرأ OCR أي كلمة منه.
+    banner = red_top_banner_box(image_path)
+    if banner is not None:
+        boxes = boxes + [banner]
     if boxes:
         # الأفاتار ملاصق للاسم (يسارًا في LTR ويمينًا في RTL) يعرّف
         # بصاحبه ولو طُمس الاسم. المربع متمركز على سطر الاسم وينكمش
