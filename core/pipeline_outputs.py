@@ -622,6 +622,22 @@ class OutputsMixin:
                              or getattr(k, "redacted", False))]
         org_accepts = bool(getattr(getattr(self.config, "rewrite", None),
                                    "send_unredacted_images", False))
+        if (org_accepts and not unscanned
+                and getattr(document, "anonymize_names", False)
+                and any(not getattr(k, "redacted", False)
+                        for k in keyframes)):
+            # الاستثناء للمستند المحلي وحده ولا يمرّ صامتًا (الصور لا
+            # تخرج في أي حال) — كان الإعلان في فرع المؤلّف المرئي
+            # السحابي الذي أُلغي، فانتقل إلى هنا.
+            unredacted = [k for k in keyframes
+                          if not getattr(k, "redacted", False)]
+            self._plan_notes.append(
+                f"privacy: {len(unredacted)} لقطة لم تُموَّه فيها الأسماء "
+                "وبقيت في المستند بإعداد الجهة "
+                "(rewrite.send_unredacted_images) — راجع الصور قبل التوزيع")
+            logger.warning(
+                f"{len(unredacted)} لقطة غير مموّهة بقيت في المستند "
+                "بإعداد الجهة.")
         if guarded and unscanned and org_accepts:
             # الجهة قبلت صراحةً لقطاتٍ غير مموّهة: تبقى، ويُقال ذلك.
             self._plan_notes.append(
@@ -633,10 +649,10 @@ class OutputsMixin:
             # الحماية مفعّلة ولم تُقرأ اللقطات: لا يُفترض أنها آمنة. 1.20.1: كانت
             # تبقى في المستند المحلي مع تحذير — والمستند يُوزَّع، وشاشة الدخول
             # التي لم تُكشف أو الاسم الذي لم يُموَّه يُوزَّع معه. تُحجب الآن عن
-            # المستند والسحابة معًا، وتبقى في مجلد المهمة.
+            # المستند، وتبقى في مجلد المهمة. الصور لا تخرج أصلًا.
             self._plan_notes.append(
                 f"privacy: لم تُفحص {len(unscanned)} من {len(keyframes)} لقطة "
-                "(Tesseract غير متاح أو فشلت القراءة) فحُجبت عن المستند والسحابة — "
+                "(Tesseract غير متاح أو فشلت القراءة) فحُجبت عن المستند — "
                 "تبقى في مجلد المهمة. بعد إصلاح Tesseract شغّل «ابدأ المعالجة» على "
                 "الملف نفسه: يُعاد الفحص والخطة ويُستعمل التفريغ المحفوظ")
             logger.warning(f"{len(unscanned)} لقطة لم تمرّ بفحص الخصوصية — حُجبت.")
@@ -646,22 +662,20 @@ class OutputsMixin:
         failed = [k for k in keyframes if getattr(k, "redaction_failed", False)]
         if guarded and failed:
             # وُجد فيها ما يُطمس وفشل الطمس: الصورة كما هي تحمل الاسم أو
-            # الرقم. لا تُرسل ولا تدخل المستند (1.20.0).
+            # الرقم. لا تدخل المستند (1.20.0) — والصور لا تخرج أصلًا.
             self._plan_notes.append(
-                f"privacy: فشل طمس {len(failed)} لقطة فحُجبت عن السحابة "
-                "والمستند — تبقى في مجلد المهمة")
+                f"privacy: فشل طمس {len(failed)} لقطة فحُجبت عن المستند — تبقى في مجلد المهمة")
             keyframes = [k for k in keyframes
                          if not getattr(k, "redaction_failed", False)]
         inconclusive = [k for k in keyframes if getattr(k, "ocr_inconclusive", False)]
         if (guarded and inconclusive and not org_accepts
                 and getattr(document, "anonymize_names", False)):
             # 1.23.0: نجاح OCR بلا كلمة كان يُعدّ «فُحصت ونظيفة». مع إخفاء
-            # الأسماء لا يُوزَّع ما لم يُثبت خلوّه: تُحجب عن المستند والسحابة.
-            # (بلا إخفاء الأسماء تبقى محليًّا وتُستبعد عن السحابة فقط —
-            # ``_cloud_safe``: صورةٌ بلا نصّ مقروء غالبًا مخطّط أو صورة شخص.)
+            # الأسماء لا يُوزَّع ما لم يُثبت خلوّه: تُحجب عن المستند.
+            # (الصور لا تخرج أصلًا؛ بلا إخفاء الأسماء تبقى في المستند.)
             self._plan_notes.append(
                 f"privacy: {len(inconclusive)} لقطة لم يُقرأ فيها أي نصّ (فحصٌ غير "
-                "حاسم) فحُجبت عن المستند والسحابة مع إخفاء الأسماء — تبقى في مجلد "
+                "حاسم) فحُجبت عن المستند مع إخفاء الأسماء — تبقى في مجلد "
                 "المهمة؛ راجعها وفعّل rewrite.send_unredacted_images إن كانت آمنة")
             logger.warning(f"{len(inconclusive)} لقطة فحصها غير حاسم — حُجبت.")
             keyframes = [k for k in keyframes
@@ -680,22 +694,11 @@ class OutputsMixin:
              }.get(kind, kind)
             for k in withheld for kind in (getattr(k, "sensitive", None) or [])}))
         self._plan_notes.append(
-            f"privacy: حُجبت {len(withheld)} لقطة حساسة ({reasons}) عن السحابة "
-            f"والمستند ({stamps}) — تبقى في مجلد المهمة؛ أعدها بتعطيل "
+            f"privacy: حُجبت {len(withheld)} لقطة حساسة ({reasons}) عن المستند "
+            f"({stamps}) — تبقى في مجلد المهمة؛ أعدها بتعطيل "
             "document.withhold_sensitive_screens إن احتجتها")
         logger.info(f"حُجبت {len(withheld)} لقطة حساسة: {stamps}")
         return [k for k in keyframes if not getattr(k, "sensitive", None)]
-
-    def _cloud_safe(self, keyframes, provider, guarded: bool):
-        """اللقطات التي يجوز إرسالها إلى المزوّد: يُستبعد «غير الحاسم» عن السحابة.
-
-        ``ocr_inconclusive``: نجح OCR ولم يقرأ أي كلمة — ليس دليل نظافة. مزوّد
-        محلي أو قبولٌ صريح من الجهة (``rewrite.send_unredacted_images``) يُبقيها.
-        """
-        if (not guarded or provider.info.is_local
-                or getattr(self.config.rewrite, "send_unredacted_images", False)):
-            return list(keyframes)
-        return [k for k in keyframes if not getattr(k, "ocr_inconclusive", False)]
 
     def _build_plan(self, transcript, keyframes, video_path, metadata, emit,
                     images_dir=None, cancel_token=None) -> DocumentPlan:
@@ -704,8 +707,11 @@ class OutputsMixin:
         الترتيب من الأغنى إلى الأبسط، وكل فشل يسقط إلى التالي ولا يُفشل
         المهمة: المستند الخام أفضل من لا مستند.
 
-        1. المؤلّف المرئي (‏``ai/visual_author``): اللقطات صورًا + التفريغ.
-        2. الصياغة النصّية (‏``ai/rewriter``): التفريغ + نصّ الشاشة.
+        1. المؤلّف المرئي (‏``ai/visual_author``): اللقطات صورًا + التفريغ
+           — لنموذج محلي على الجهاز فقط؛ الصور لا تخرج أبدًا.
+        2. الصياغة النصّية (‏``ai/rewriter``): التفريغ + نصّ الشاشة
+           المقروء محليًا بـOCR — مسار كل مزوّد سحابي، وبلا كلام
+           يُبنى من نص الشاشة وحده.
         3. المخطّط الزمني: التفريغ كما هو بين اللقطات.
         """
         title = humanize_title(video_path.stem)
@@ -774,58 +780,22 @@ class OutputsMixin:
                      "المتابعة بالنص الخام")
                 provider = None
 
-            if (provider is not None and getattr(settings, "send_images", True)
+            if (provider is not None and not provider.info.is_local
+                    and getattr(settings, "send_images", False)):
+                # إعداد محفوظ من قبل قرار النص-فقط: لا يُحترم سحابيًا.
+                logger.info(
+                    "الصور لا تُرسل إلى مزوّد سحابي — قُرئت محليًا "
+                    "والصياغة من نص التفريغ ونص الشاشة فقط.")
+            if (provider is not None and provider.info.is_local
+                    and getattr(settings, "send_images", True)
                     and images_dir is not None):
                 from ai.visual_author import VisualAuthor, VisualAuthorConfig
 
-                unredacted = [k for k in keyframes if not getattr(k, "redacted", False)]
-                # 1.20.0: حجب شاشات الدخول وحده (بلا إخفاء أسماء) كان لا يمنع
-                # إرسال لقطاتٍ لم تُقرأ أصلًا — فشاشة الدخول التي لم يُكشف عنها
-                # تُرسل. لقطةٌ لم تُفحص لا يُفترض أنها آمنة.
-                unscanned = [k for k in keyframes
-                             if not (getattr(k, "privacy_scanned", False)
-                                     or getattr(k, "redacted", False))]
-                withhold = getattr(self.config.document,
-                                   "withhold_sensitive_screens", True)
-                blocked = (((anonymize and unredacted) or (withhold and unscanned))
-                           and not provider.info.is_local
-                           and not getattr(settings, "send_unredacted_images", False))
-                # 1.23.0: اللقطة التي لم يُقرأ فيها أي نصّ لا تُرسل إلى السحابة
-                # متى فُعّلت الحماية — تبقى في المستند المحلي (الصياغة النصّية
-                # والمخطّط الزمني يستعملانها كما كانت).
-                sent = self._cloud_safe(keyframes, provider,
-                                        guarded=bool(withhold or anonymize))
-                if blocked and VisualAuthor.usable(provider, keyframes):
-                    logger.warning(
-                        "حماية اللقطات مطلوبة ولم تُفحص/تُموَّه كلّها (Tesseract غير "
-                        "مثبَّت أو فشلت القراءة) — لن تُرسل اللقطات، والصياغة نصّية. "
-                        "ثبّت Tesseract، أو فعّل rewrite.send_unredacted_images.")
-                    self._plan_notes.append(
-                        "ai_visual: لقطاتٌ لم تُفحص أو لم تُموَّه فيها الأسماء فلم "
-                        "تُرسل — كُتب المستند بالصياغة النصّية")
-                    emit(Stage.MATCHING, 0.1,
-                         "لقطاتٌ لم تُفحص/تُموَّه — لن تُرسل؛ صياغة نصّية")
-                elif VisualAuthor.usable(provider, sent):
-                    if len(sent) < len(keyframes):
-                        dropped = len(keyframes) - len(sent)
-                        self._plan_notes.append(
-                            f"privacy: {dropped} لقطة لم يُقرأ فيها أي نصّ (فحصٌ غير "
-                            f"حاسم) فلم تُرسل إلى «{provider.info.label_ar}» — راجعها "
-                            "قبل التوزيع")
-                        logger.warning(f"{dropped} لقطة فحصها غير حاسم — لم تُرسل "
-                                       "إلى السحابة.")
-                    unprotected = [k for k in sent
-                                   if not getattr(k, "redacted", False)] if anonymize else []
-                    if unprotected and not provider.info.is_local:
-                        # 1.20.1: الاستثناء ``send_unredacted_images`` كان يمرّ
-                        # صامتًا. صار يُعلَن في المستند والسجلّ في كل مرّة.
-                        logger.warning(
-                            f"rewrite.send_unredacted_images مفعّل — تُرسل "
-                            f"{len(unprotected)} لقطة لم تُموَّه فيها الأسماء إلى "
-                            f"«{provider.info.label_ar}».")
-                        self._plan_notes.append(
-                            f"privacy: أُرسلت {len(unprotected)} لقطة دون تمويه "
-                            "الأسماء بإعداد الجهة (rewrite.send_unredacted_images)")
+                # محلي فقط (شرط الدخول أعلاه): اللقطات لا تغادر الجهاز،
+                # فلا حجب إرسال هنا — الحجب عن المستند نفسه تمّ في
+                # ``_withhold_sensitive`` قبل هذا الموضع.
+                sent = list(keyframes)
+                if VisualAuthor.usable(provider, sent):
                     emit(Stage.MATCHING, 0.1, "كتابة المستند من لقطات الشاشة والكلام…")
                     try:
                         author = VisualAuthor(provider, VisualAuthorConfig(
@@ -840,8 +810,9 @@ class OutputsMixin:
                             progress_callback=lambda f, m: emit(
                                 Stage.MATCHING, 0.1 + f * 0.8, m),
                             cancel_token=cancel_token)
-                        logger.info(f"كُتب المستند مرئيًّا عبر {plan.generated_by} "
-                                    f"({author.images_sent} لقطة أُرسلت)")
+                        logger.info(f"كُتب المستند مرئيًّا محليًّا عبر "
+                                    f"{plan.generated_by} "
+                                    f"({author.images_sent} لقطة قُرئت على الجهاز)")
                         return plan
                     except FatalProviderError:
                         raise               # لا نُكمل بنصّ خام بعد نفاد الرصيد
@@ -870,8 +841,38 @@ class OutputsMixin:
                             emit(Stage.MATCHING, 0.15,
                                  f"تعذّر الوضع المرئي ({reason[:100]}) — صياغة نصّية")
                 elif keyframes:
-                    logger.info(f"المزوّد «{provider.info.name}» لا يقرأ الصور — "
-                                "صياغة نصّية بلا لقطات.")
+                    logger.info(f"المزوّد المحلي «{provider.info.name}» لا يقرأ "
+                                "الصور — صياغة نصّية من التفريغ ونص الشاشة.")
+
+            # بلا كلام مسموع: نص الشاشة المقروء محليًا هو المصدر، فيُبنى
+            # منه تفريغٌ اصطناعي بزمن كل لقطة لتصوغه الصياغة النصية —
+            # كان هذا المسار حكرًا على المؤلّف المرئي السحابي قبل قرار
+            # النص-فقط، ولا يجوز أن يضيع تسجيل الشاشة الصامت معه.
+            rewrite_transcript = transcript
+            if provider is not None and not has_text:
+                from config.schemas import AudioSegment, TranscriptionResult
+
+                screen_segments = [
+                    AudioSegment(
+                        id=index + 1, start=kf.timestamp,
+                        end=kf.timestamp + 1.0,
+                        text_raw=(kf.ocr_text or "").strip(),
+                        text_clean=(kf.ocr_text or "").strip())
+                    for index, kf in enumerate(keyframes)
+                    if (kf.ocr_text or "").strip()]
+                if screen_segments:
+                    rewrite_transcript = TranscriptionResult(
+                        language=transcript.language or "ar",
+                        full_text_raw="\n".join(
+                            s.text_raw for s in screen_segments),
+                        full_text_clean="\n".join(
+                            s.text_clean for s in screen_segments),
+                        segments=screen_segments, words=[],
+                        engine={"name": "ocr-local"})
+                    has_text = True
+                    logger.info(
+                        "لا كلام مسموع — الصياغة النصية من نص الشاشة "
+                        f"المقروء محليًا ({len(screen_segments)} لقطة).")
 
             if provider is not None and has_text:
                 emit(Stage.MATCHING, 0.1, "إعادة صياغة النص…")
@@ -888,7 +889,7 @@ class OutputsMixin:
                                       glossary=self.config.whisper.glossary or "",
                                       anonymize_names=anonymize))
                     plan = rewriter.build_plan(
-                        transcript, keyframes, title, subtitle,
+                        rewrite_transcript, keyframes, title, subtitle,
                         lambda f, m: emit(Stage.MATCHING, 0.1 + f * 0.8, m),
                         cancel_token=cancel_token)
                     logger.info(f"أُعيدت الصياغة عبر {plan.generated_by}")

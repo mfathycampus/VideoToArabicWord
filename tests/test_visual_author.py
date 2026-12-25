@@ -218,26 +218,22 @@ def test_ollama_text_model_refuses_images():
     assert message["images"] == ["QUJD"] and message["content"] == "أ"
 
 
-def test_egress_counts_images(monkeypatch):
+def test_cloud_provider_rejects_images_before_network(monkeypatch):
+    """قرار النص-فقط: طلب يحمل صورة لمزوّد سحابي يُرفض قبل الشبكة."""
     from ai import providers
 
     providers.reset_egress()
-    provider = AnthropicProvider(api_key="k")
+    provider = AnthropicProvider(api_key="sk-test")
 
-    class Response:
-        def __enter__(self):
-            return self
+    def no_network(*_a, **_k):
+        raise AssertionError("فُتح اتصال رغم أن الطلب يحمل صورة")
 
-        def __exit__(self, *a):
-            return False
-
-        def read(self):
-            return b'{"content":[{"type":"text","text":"{}"}]}'
-
-    monkeypatch.setattr(providers, "_safe_urlopen",
-                        lambda *a, **k: Response())
-    provider.complete("s", [text_part("t"), image_part("QUJD"), image_part("QUJD")])
-    assert providers.egress_report()["images"] == 2
+    monkeypatch.setattr(providers, "_safe_urlopen", no_network)
+    with pytest.raises(RewriteUnavailableError, match="الصور لا تُرسل"):
+        provider.complete(
+            "s", [text_part("t"), image_part("QUJD"), image_part("QUJD")])
+    assert providers.egress_report()["images"] == 0
+    assert providers.egress_report()["sent"] is False
 
 
 def test_policy_can_block_images_only(tmp_path):
@@ -267,8 +263,8 @@ def test_anonymize_keeps_person_names_out_of_the_request(tmp_path):
     assert "لا تكتب اسم أي شخص" in text
 
 
-def test_pipeline_withholds_unredacted_images(tmp_path, monkeypatch):
-    """إخفاء الأسماء مطلوب واللقطات لم تُموَّه ⇒ لا تُرسل، والصياغة نصّية."""
+def test_pipeline_cloud_is_text_only_even_when_redacted(tmp_path, monkeypatch):
+    """سحابيًا لا تُرسل اللقطات أبدًا — مموّهة أو لا — والصياغة نصّية."""
     from ai import providers
     from config.settings import AppConfig
     from core.pipeline_outputs import OutputsMixin
@@ -298,13 +294,15 @@ def test_pipeline_withholds_unredacted_images(tmp_path, monkeypatch):
 
     for frame in frames:
         frame.redacted = True
-    fake2 = FakeVision([REPLY])
+        frame.privacy_scanned = True
+    fake2 = FakeVision([text_reply] * 5)
     fake2.info = fake.info
     monkeypatch.setattr(providers, "provider_from_settings", lambda s: fake2)
     plan = Host()._build_plan(
         _transcript([(1.0, "نص")]), frames, tmp_path / "ملف.mp4", Meta(),
         lambda *a: None, images_dir=tmp_path)
-    assert plan.generated_by.endswith("+vision")
+    assert not plan.generated_by.endswith("+vision")
+    assert all(isinstance(call[1], str) for call in fake2.calls)  # لا صور
 
 
 def test_focus_box_is_normalised():

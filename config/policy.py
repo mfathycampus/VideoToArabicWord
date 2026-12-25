@@ -63,9 +63,9 @@ class Policy:
     #: ``False`` يمنع كل مزوّد يُخرج النصّ من الجهاز، ويُسقط الاختيار
     #: إلى المحلّي. لا يوجد ``True`` مُفعِّل — انظر مقدّمة الوحدة.
     allow_cloud_ai: Optional[bool] = None
-    #: ``False`` يمنع إرسال لقطات الشاشة إلى مزوّد سحابي (الوضع المرئي)
-    #: ويُبقي إرسال النصّ إن سمح به ``allow_cloud_ai``. اللقطة قد تحمل ما
-    #: لا يحمله التفريغ: أسماء طلاب وأرقامًا ظاهرة على الشاشة.
+    #: ``False`` يمنع الوضع المرئي أصلًا. إرسال لقطات الشاشة إلى مزوّد
+    #: سحابي ممنوع دائمًا في الكود منذ قرار النص-فقط، فهذا الحقل
+    #: تشديدٌ إضافي من الجهة لا شرطٌ للمنع.
     allow_cloud_images: Optional[bool] = None
     #: يفرض مجلد الحفظ (مجلد مشترك مؤرشَف مثلًا).
     force_output_dir: Optional[str] = None
@@ -248,7 +248,7 @@ def apply(config, policy: Optional[Policy] = None) -> Policy:
         rewrite = getattr(config, "rewrite", None)
         if rewrite is not None and _is_cloud_settings(rewrite):
             if getattr(rewrite, "send_images", False):
-                logger.info("سياسة الجهاز تمنع إرسال لقطات الشاشة — الصياغة نصّية فقط.")
+                logger.info("سياسة الجهاز تمنع الوضع المرئي — الصياغة نصّية فقط.")
             rewrite.send_images = False
 
     recording = getattr(config, "recording", None)

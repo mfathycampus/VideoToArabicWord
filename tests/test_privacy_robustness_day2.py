@@ -105,7 +105,7 @@ def test_scrub_sensitive_text_common_formats():
 
 
 def test_cloud_scrubs_system_and_user_names():
-    from ai.providers import (ProviderInfo, complete_with_retry, image_part,
+    from ai.providers import (ProviderInfo, complete_with_retry,
                               text_part)
 
     class Fake:
@@ -119,8 +119,7 @@ def test_cloud_scrubs_system_and_user_names():
     fake = Fake()
     complete_with_retry(
         fake, f"مصطلحات: {NAME} sara@example.com",
-        [text_part(f"قال {NAME} وكلمة المرور hunter2secret"),
-         image_part("RkFLRQ==")])
+        [text_part(f"قال {NAME} وكلمة المرور hunter2secret")])
     blob = fake.seen[0] + fake.seen[1][0]["text"]
     assert NAME not in blob and "hunter2secret" not in blob
     assert "sara@example.com" not in blob

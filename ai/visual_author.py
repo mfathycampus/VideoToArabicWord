@@ -11,10 +11,13 @@ Feedback ← اختيار المدرسة. **في تسجيل الشاشة، ال�
 يكن لها مسار أصلًا: الصياغة ترفض «لا يوجد نص»، فيخرج المستند صورًا
 بتعليق «لقطة عند 00:00:04».
 
-**ما تفعله.** ترسل اللقطات المختارة **صورًا** إلى نموذج مرئي، كلّ لقطة
-مع الكلام المصاحب لها زمنيًّا، وتطلب دليلًا منظّمًا: أقسام، وخطوات
-إجرائية مرقّمة تسمّي الأزرار كما تظهر، وتعليقات تصف ما في كل لقطة،
-واستبعاد اللقطات المكرّرة وغير المتعلّقة **بإعلانٍ صريح**.
+**ما تفعله.** تمرّر اللقطات المختارة **صورًا** إلى نموذج مرئي **يعمل
+على الجهاز نفسه فقط** (قرار الخصوصية 2026-12-25: الصور لا تخرج؛
+للمزوّد السحابي يذهب النص وحده — تفريغ + نص OCR — عبر
+``ai/rewriter``)، كلّ لقطة مع الكلام المصاحب لها زمنيًّا، وتطلب
+دليلًا منظّمًا: أقسام، وخطوات إجرائية مرقّمة تسمّي الأزرار كما
+تظهر، وتعليقات تصف ما في كل لقطة، واستبعاد اللقطات المكرّرة وغير
+المتعلّقة **بإعلانٍ صريح**.
 
 الضمانات المفروضة برمجيًّا (لا بالموجّه وحده):
     * كل لقطة إمّا في المستند مرّة واحدة أو في ``figures_omitted`` —
@@ -607,7 +610,11 @@ class VisualAuthor:
     # ------------------------------------------------------------------
     @staticmethod
     def usable(provider: LLMProvider, keyframes: List[KeyframeMetadata]) -> bool:
-        return bool(keyframes) and bool(getattr(provider, "supports_vision", False))
+        # الصور لا تخرج: المؤلّف المرئي لنموذج محلي على الجهاز وحده.
+        return (bool(keyframes)
+                and bool(getattr(provider, "supports_vision", False))
+                and bool(getattr(getattr(provider, "info", None),
+                                 "is_local", False)))
 
     def build_plan(self, transcript: TranscriptionResult,
                    keyframes: List[KeyframeMetadata], images_dir: Path,
@@ -616,6 +623,11 @@ class VisualAuthor:
                    progress_callback: Optional[Callable[[float, str], None]] = None,
                    cancel_token=None,
                    ) -> DocumentPlan:
+        if not getattr(getattr(self.provider, "info", None),
+                       "is_local", False):
+            raise RewriteUnavailableError(
+                "المؤلّف المرئي محلي فقط — الصور لا تُرسل إلى مزوّد "
+                "سحابي؛ الصياغة النصية من التفريغ ونص OCR هي المسار.")
         if not keyframes:
             raise RewriteUnavailableError("لا لقطات للمؤلّف المرئي.")
         keyframes = sorted(keyframes, key=lambda k: k.timestamp)

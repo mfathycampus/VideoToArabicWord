@@ -591,19 +591,21 @@ const PRIVACY_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="ut
 <p class="note">معين تطبيق يعمل على جهازك. التفريغ الصوتي واستخراج اللقطات وتوليد المستند
 تجري محليًّا. ما يلي يخصّ ما يغادر جهازك حين تختار مزوّد الصياغة «معين المُدار».</p>
 <h2>ما الذي يُرسَل</h2>
-<ul><li>نص التفريغ والتعليمات اللازمة لصياغته.</li>
-<li>اللقطات المختارة من الشاشة فقط إن فعّلتَ «الوضع المرئي»، بعد قصّ لوحة المشاركين
-وتمويه الأسماء التي يكتشفها التطبيق. الفيديو والصوت الأصليان لا يُرسَلان أبدًا.</li></ul>
+<ul><li>نص التفريغ كاملًا ونص الشاشة المقروء محليًا من اللقطات (OCR)
+والتعليمات اللازمة للصياغة، بعد تنقية الأسرار وإخفاء الأسماء المعروفة
+وحجب شاشات الدخول والحساسة.</li>
+<li>الصور لا تُرسَل أبدًا: تُقرأ على جهازك ويُرسَل نصّها فقط، ويرفض
+الخادم أي طلب يحمل صورة. الفيديو والصوت الأصليان لا يُرسَلان أبدًا.</li></ul>
 <h2>إلى أين يذهب</h2>
-<p>يمرّ الطلب عبر خادم معين (على بنية Cloudflare) ثم إلى مزوّد النموذج Anthropic لتوليد
-الصياغة، ويعود الناتج إلى جهازك. ولا نخزّن نصّك ولا لقطاتك ولا الناتج على خادمنا.
-يعالجها Anthropic بحسب سياساته وشروطه المنشورة، ومنها مدة احتفاظ محدودة لأغراض السلامة.</p>
+<p>يمرّ النص عبر خادم معين ثم إلى مزوّد المعالجة بالذكاء الاصطناعي لتوليد
+الصياغة، ويعود الناتج إلى جهازك. سجلّ الاستهلاك عندنا وقتٌ وحجمٌ بلا محتوى،
+ويعالج مزوّد المعالجة النص بحسب سياساته وشروطه المنشورة.</p>
 <h2>ما الذي نحتفظ به</h2>
 <ul><li>كود التفعيل ومعرّف الجهاز المرتبط به وتواريخ التفعيل.</li>
 <li>سجلّ استهلاك مختصر: وقت كل طلب ومقدار الرصيد المخصوم (بلا أي محتوى).</li></ul>
 <h2>خياراتك</h2>
 <ul><li>لا تريد إرسال شيء؟ اختر مزوّدًا محليًّا (Ollama) أو عطّل «إعادة الصياغة»؛ يبقى كل شيء على جهازك.</li>
-<li>يمكنك تعطيل إرسال اللقطات من إعدادات التطبيق، فيُرسل النص وحده.</li>
+<li>الصور لا تُرسَل في أي إعداد؛ الذي قد يُرسَل بموافقتك هو النص وحده.</li>
 <li>تجنّب معالجة تسجيلات فيها بيانات شخصية حساسة لأطراف لم توافق على ذلك.</li></ul>
 <h2>التواصل</h2>
 <p>لأي طلب يخصّ بياناتك راسلنا عبر القناة التي اشتريت منها الكود.\${CONTACT}</p>
@@ -622,7 +624,7 @@ const TERMS_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 <li>الرصيد صالح ما دام الكود ساريًا، ويُرحَّل مع تجديد الاشتراك، وينتهي بانتهائه.</li>
 <li>الرصيد المستهلك لا يُسترد. ولا يُصرف نقدًا.</li></ul>
 <h2>الاستخدام المقبول</h2>
-<p>التزم بسياسة الاستخدام المقبول لدى Anthropic، ولا تعالج محتوى غير قانوني أو تنتهك به
+<p>التزم بسياسة الاستخدام المقبول لدى مزوّد المعالجة، ولا تعالج محتوى غير قانوني أو تنتهك به
 خصوصية الآخرين. لك أن تتحقق من موافقة المشاركين في تسجيلاتك.</p>
 <h2>التوفّر والمسؤولية</h2>
 <p>نبذل جهدنا لاستمرار الخدمة لكنها تُقدَّم كما هي ودون ضمان دقة الصياغة؛ راجع
@@ -1595,8 +1597,7 @@ function estimateInputUnits(body) {
     if (typeof content === "string") addText(content);
     else if (Array.isArray(content)) {
       for (const part of content) {
-        if (part && part.type === "image") inputTokens += 2000;
-        else addText(part && part.text);
+        addText(part && part.text);
       }
     }
   }
@@ -1605,8 +1606,9 @@ function estimateInputUnits(body) {
 const estimateUnits = (body, maxTokens) =>
   estimateInputUnits(body) + OUTPUT_WEIGHT * maxTokens;
 
-// كتل text/image فقط: document وtool_result وغيرها محتوى لا يعدّه التقدير
-// وخصمه الفعلي كبير. الصور base64 فقط (لا روابط يجلبها المزوّد بلا حساب).
+// كتل text فقط: قرار الخصوصية أن الصور لا تخرج من الجهاز، فيرفض
+// الخادم كتل image وdocument وtool_result وغيرها — حتى من نسخة
+// تطبيق قديمة ما زالت تحاول إرسال اللقطات.
 function validManagedContent(input) {
   const textBlock = (b) => b && typeof b === "object" && b.type === "text"
     && typeof b.text === "string";
@@ -1617,11 +1619,7 @@ function validManagedContent(input) {
     if (!["user", "assistant"].includes(message.role)) return false;
     if (typeof message.content === "string") return true;
     if (!Array.isArray(message.content) || !message.content.length) return false;
-    return message.content.every((part) => textBlock(part)
-      || (part && part.type === "image" && part.source
-          && part.source.type === "base64"
-          && typeof part.source.data === "string"
-          && /^image\/(jpeg|png|gif|webp)$/.test(part.source.media_type || "")));
+    return message.content.every((part) => textBlock(part));
   });
 }
 
@@ -1779,7 +1777,7 @@ async function managedMessages(request, env, ctx) {
   }
   if (!validManagedContent(input)) {
     return managedError(400, "invalid_request_error",
-      "محتوى غير مدعوم في الخدمة المُدارة: نصوص وصور فقط.");
+      "محتوى غير مدعوم في الخدمة المُدارة: النص فقط يُرسَل؛ الصور تُقرأ محليًا ولا تُرسَل. حدّث التطبيق.");
   }
   // قائمة بيضاء: لا أدوات ولا ميزات أخرى تُستهلك على حسابنا، والنموذج مفروض.
   const outgoing = { model: env.MANAGED_MODEL || "claude-sonnet-5" };
