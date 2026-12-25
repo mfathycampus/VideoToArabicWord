@@ -298,10 +298,14 @@ def test_pipeline_withholds_unredacted_images(tmp_path, monkeypatch):
 
     for frame in frames:
         frame.redacted = True
+    # الصور لا تعمل إلا بموافقة صريحة موثقة، لا بالافتراض القديم.
+    host = Host()
+    host.config.rewrite.send_images = True
+    host.config.rewrite.send_images_opt_in = True
     fake2 = FakeVision([REPLY])
     fake2.info = fake.info
     monkeypatch.setattr(providers, "provider_from_settings", lambda s: fake2)
-    plan = Host()._build_plan(
+    plan = host._build_plan(
         _transcript([(1.0, "نص")]), frames, tmp_path / "ملف.mp4", Meta(),
         lambda *a: None, images_dir=tmp_path)
     assert plan.generated_by.endswith("+vision")

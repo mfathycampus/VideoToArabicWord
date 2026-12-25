@@ -261,6 +261,7 @@ def _egress_config(**rewrite):
 
     config = AppConfig()
     config.rewrite.send_images = True
+    config.rewrite.send_images_opt_in = True
     config.document.anonymize_names = True
     for key, value in rewrite.items():
         setattr(config.rewrite, key, value)

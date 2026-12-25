@@ -488,14 +488,16 @@ class RewriteSettings(BaseModel):
     batch_chars: int = 3500
     make_outline: bool = True
     timeout_seconds: int = 180
-    #: الوضع المرئي: تُرسَل لقطات الشاشة المختارة مع التفريغ إلى نموذجٍ
-    #: يقرأ الصور، فيُكتب المستند من الشاشة والكلام معًا — دليلًا إجرائيًّا
-    #: بخطوات مرقّمة لتسجيل الشاشة. هو ما يجعل المخرج احترافيًّا على
-    #: تفريغٍ عامّيّ ناقص، والمسار الوحيد لتسجيلٍ بلا صوت. يعمل حين
-    #: يدعم المزوّد الصور (Claude، ‏OpenAI، نموذج Ollama مرئي)، وإلا
-    #: فالصياغة النصّية. ⚠ اللقطات تغادر الجهاز مع مزوّد سحابي — وتُموَّه
-    #: فيها الأسماء أوّلًا إن فُعّل ``document.anonymize_names``.
-    send_images: bool = True
+    #: الوضع المرئي اختياري صريح ومعطّل افتراضيًا (قرار خصوصية
+    #: 2026-12-25): الصوت والفيديو واللقطات تبقى على الجهاز، ويُرسل
+    #: للمعالجة بالذكاء الاصطناعي نص التفريغ ونص الشاشة المقروء محليًا
+    #: بـOCR فقط. لا تُرسل لقطة إلا إذا فعّل المستخدم الخيار بنفسه من
+    #: الواجهة (``send_images_opt_in``) بعد إفصاح صريح؛ قيمة ``True``
+    #: موروثة من افتراض قديم لا تُعد موافقة وتُلغى عند التحميل.
+    send_images: bool = False
+    #: إثبات أن تفعيل الوضع المرئي اختيار صريح بعد تغيير الافتراضي،
+    #: لا قيمة محفوظة من إصدار كان يفعّله تلقائيًا.
+    send_images_opt_in: bool = False
     #: سقف اللقطات في النداء الواحد؛ التسجيل الأطول يُقسَّم أجزاءً.
     #: كان 20 فقُطع ردّ Claude عند سقف الرموز على تسجيل حقيقي من 81
     #: دقيقة — انظر ``ai/visual_author.VisualAuthorConfig``.
@@ -508,6 +510,12 @@ class RewriteSettings(BaseModel):
     #: يُستعمل فيها تُعلن ذلك في تحذيرات المستند، ويذكره إشعار الموافقة.
     #: سياسة الجهاز ``allow_cloud_images: false`` تغلبه.
     send_unredacted_images: bool = False
+
+
+def send_images_opted_in(rewrite) -> bool:
+    """هل يجوز إرسال اللقطات؟ فقط بخيار صريح موثّق، لا بافتراض قديم."""
+    return bool(getattr(rewrite, "send_images", False)
+                and getattr(rewrite, "send_images_opt_in", False))
 
 
 class StudySettings(BaseModel):
@@ -583,6 +591,12 @@ def drop_superseded_defaults(data: dict) -> list[str]:
             if field in saved and saved[field] in old_values:
                 saved.pop(field)
                 dropped.append(f"{section}.{field}")
+    rewrite = data.get("rewrite")
+    if (isinstance(rewrite, dict) and rewrite.get("send_images")
+            and not rewrite.get("send_images_opt_in")):
+        # True كانت الافتراضي القديم، فلا دليل أنها موافقة صريحة.
+        rewrite["send_images"] = False
+        dropped.append("rewrite.send_images (بلا موافقة صريحة)")
     return dropped
 
 

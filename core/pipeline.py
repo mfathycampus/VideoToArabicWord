@@ -20,7 +20,7 @@ from config.schemas import (
     TranscriptionResult,
     VideoMetadata,
 )
-from config.settings import AppConfig, ClipRange
+from config.settings import AppConfig, ClipRange, send_images_opted_in
 from core.exceptions import (
     ArtifactMissingError,
     DocumentGenerationError,
@@ -157,7 +157,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         ويعلن ذلك؛ وتضييق المرشّحين قبله يُسقط الخطوات نفسها.
         """
         rewrite = self.config.rewrite
-        if not (rewrite.enabled and getattr(rewrite, "send_images", False)):
+        if not (rewrite.enabled and send_images_opted_in(rewrite)):
             return
         frames = self.config.frames
         self.config.frames = frames.model_copy(update={

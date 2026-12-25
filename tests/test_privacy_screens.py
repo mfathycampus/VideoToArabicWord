@@ -152,7 +152,7 @@ def test_old_keyframes_json_loads_without_the_new_fields():
 # ── رسالة الموافقة ───────────────────────────────────────────────────
 def _config(send_images=True, anonymize=True, withhold=True):
     return SimpleNamespace(
-        rewrite=SimpleNamespace(send_images=send_images),
+        rewrite=SimpleNamespace(send_images=send_images, send_images_opt_in=send_images),
         document=SimpleNamespace(anonymize_names=anonymize,
                                  withhold_sensitive_screens=withhold))
 
@@ -172,7 +172,7 @@ def test_consent_for_text_only_does_not_mention_screenshots():
     from utils.egress_notice import describe_egress
 
     text = describe_egress(_config(send_images=False), "Claude API")
-    assert "لقطات" not in text and "نصّ التفريغ" in text
+    assert "لقطات الشاشة المختارة" not in text and "ولا لقطات الشاشة" in text and "نصّ التفريغ" in text
 
 
 def test_consent_warns_when_images_go_unredacted_and_names_the_study_provider():

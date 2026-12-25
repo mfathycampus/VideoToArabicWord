@@ -122,6 +122,7 @@ def test_header_promise_matches_cloud_rewrite(window):
     window.config.rewrite.enabled = True
     window.config.rewrite.provider = "anthropic"
     window.config.rewrite.send_images = True
+    window.config.rewrite.send_images_opt_in = True
     window._refresh_privacy_header()
     assert "مزوّد سحابي" in window.privacy_header.text()
     assert "محلي بالكامل" not in window.windowTitle()

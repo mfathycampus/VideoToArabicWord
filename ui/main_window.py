@@ -38,7 +38,7 @@ from audio.model_manager import (
     estimate_processing_seconds,
 )
 from config.profiles import PROFILES, profile_choices
-from config.settings import GREEDY_SPEEDUP, AppConfig
+from config.settings import GREEDY_SPEEDUP, AppConfig, send_images_opted_in
 from core.pipeline import VideoToDocPipeline
 from ui import theme
 from ui.jobs_panel import JobsPanelMixin
@@ -667,16 +667,19 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         # الوضع المرئي: اللقطات صورًا مع الكلام — دليلٌ بخطوات مرقّمة.
         self.vision_check = QCheckBox(
-            "كتابة المستند من لقطات الشاشة والكلام معًا")
-        self.vision_check.setChecked(bool(getattr(self.config.rewrite, "send_images", True)))
+            "اختياري: إرسال لقطات الشاشة مع النص لكتابة المستند منهما")
+        self.vision_check.setChecked(send_images_opted_in(self.config.rewrite))
         self.vision_check.setToolTip(
-            "دليل مصوّر بخطوات: تُرسل اللقطات المختارة مع النص. "
+            "معطّل افتراضيًا: يبقى الصوت والفيديو واللقطات على جهازك، "
+            "ويُرسل النص ونص الشاشة المقروء محليًا فقط. فعّله بنفسك فقط "
+            "إن أردت إرسال اللقطات المختارة مع النص. "
             "يرى النموذج الشاشة نفسها فيسمّي القوائم والأزرار كما تظهر، ويعمل "
             "على تسجيلات بلا صوت. تُموَّه أسماء الأشخاص في اللقطات قبل "
             "إرسالها حين يكون «إخفاء الأسماء» مفعّلًا، ولا تُرسل لقطةٌ لم تُفحص "
             "— إلا إن فعّلت الجهة rewrite.send_unredacted_images.")
         def _vision_toggled(state) -> None:
             self.config.rewrite.send_images = self.vision_check.isChecked()
+            self.config.rewrite.send_images_opt_in = self.vision_check.isChecked()
             self._refresh_privacy_header()
         self.vision_check.stateChanged.connect(_vision_toggled)
         reason = self._policy_reason("allow_cloud_images")
@@ -1867,7 +1870,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         parts = []
         if labels["rewrite"]:
             parts.append("الصياغة" + (" ولقطات الشاشة"
-                                      if self.config.rewrite.send_images
+                                      if send_images_opted_in(self.config.rewrite)
                                       else ""))
         if labels["study"]:
             parts.append("الحزمة التعليمية")
@@ -1885,7 +1888,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             label.setToolTip(
                 "يُرسل نص التفريغ" +
                 (" واللقطات المختارة" if labels["rewrite"]
-                 and self.config.rewrite.send_images else "") +
+                 and send_images_opted_in(self.config.rewrite) else "") +
                 " بعد تنقية الأسرار. لا يُرسل الفيديو ولا الصوت.")
 
     def _build_logo_box(self) -> QGroupBox:

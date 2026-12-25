@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from config.settings import send_images_opted_in
+
 
 def describe_egress(config, rewrite_label: Optional[str] = None,
                     study_label: Optional[str] = None,
@@ -20,14 +22,14 @@ def describe_egress(config, rewrite_label: Optional[str] = None,
     """
     rewrite = config.rewrite
     document = config.document
-    images = bool(getattr(rewrite, "send_images", False))
+    images = send_images_opted_in(rewrite)
     anonymize = bool(getattr(document, "anonymize_names", False))
     withhold = bool(getattr(document, "withhold_sensitive_screens", True))
 
     lines = []
     if rewrite_label:
         lines += [f"سيُرسل إلى «{rewrite_label}»:",
-                  "• نصّ التفريغ كاملًا، لإعادة صياغته."]
+                  "• نصّ التفريغ كاملًا ونص الشاشة المقروء محليًا، لإعادة صياغته."]
     if images and rewrite_label:
         lines.append("• لقطات الشاشة المختارة (الوضع المرئي) مع النص.")
         if anonymize:
@@ -52,7 +54,7 @@ def describe_egress(config, rewrite_label: Optional[str] = None,
         + ("، وتُحذف الأسماء المعروفة عند تفعيل إخفاء الأسماء."
            if anonymize else "؛ وإخفاء الأسماء معطّل حاليًا."))
     lines.append("")
-    lines.append("لا يُرسل الفيديو ولا الصوت.")
+    lines.append("لا يُرسل الفيديو ولا الصوت" + ("." if images else " ولا لقطات الشاشة."))
     override = bool(getattr(rewrite, "send_unredacted_images", False))
     # 1.23.0: الجملة كانت تَعِد بأن صور المستند مطموسة كلّها ولو فُعّل الاستثناء
     # الذي حذّرت منه قبل سطرين — وعدٌ يناقض التحذير.
@@ -114,7 +116,7 @@ def egress_fingerprint(config, labels: dict) -> str:
     rewrite = config.rewrite
     payload = {
         "labels": labels,
-        "images": bool(getattr(rewrite, "send_images", False)),
+        "images": send_images_opted_in(rewrite),
         "unredacted": bool(getattr(rewrite, "send_unredacted_images", False)),
         "anonymize": bool(getattr(config.document, "anonymize_names", False)),
     }
