@@ -237,12 +237,14 @@ def test_grid_frame_blocked_by_export_figure_gate(tmp_path):
     """لقطة الشبكة المحجوبة لا تخرج في أي صيغة عبر بوابة اللقطات."""
     import hashlib
 
+    from config.schemas import REDACTION_ALGORITHM_VERSION
     from document.privacy import figure_is_safe
 
     path = tmp_path / "grid.jpg"
     path.write_bytes(b"fake-jpeg-bytes")
     entry = {"filename": "grid.jpg", "privacy_scanned": True,
              "redacted": True, "sensitive": ["meeting_grid"],
+             "redaction_algorithm": REDACTION_ALGORITHM_VERSION,
              "checksum": hashlib.sha256(b"fake-jpeg-bytes").hexdigest()[:16]}
     assert figure_is_safe(entry, path, anonymize=True, withhold=True) is False
     entry["sensitive"] = []

@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from config.schemas import REDACTION_ALGORITHM_VERSION
+
 from ai.providers import (
     AnthropicProvider,
     AzureOpenAIProvider,
@@ -124,6 +126,7 @@ def test_silent_recording_cloud_plan_from_ocr_text_only(tmp_path, monkeypatch):
         frame.ocr_text = text
         frame.redacted = True
         frame.privacy_scanned = True
+        frame.redaction_algorithm = REDACTION_ALGORITHM_VERSION
     reply = {"title": "قسم", "summary": "",
              "paragraphs": ["فقرة من نص الشاشة."],
              "steps": ["اضغط Admin."]}

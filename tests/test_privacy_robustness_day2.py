@@ -11,7 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest
 from PIL import Image
 
-from config.schemas import (AudioSegment, DocumentBlock, DocumentPlan,
+from config.schemas import (REDACTION_ALGORITHM_VERSION, AudioSegment,
+                            DocumentBlock, DocumentPlan,
                             DocumentSection, StudyPack, Flashcard,
                             GlossaryTerm, TranscriptionResult, VideoMetadata)
 from config.settings import AppConfig, DocumentConfig
@@ -218,7 +219,8 @@ def _job(tmp_path, tag, keyframes="missing", fig="original.jpg"):
                      image.read_bytes()).hexdigest()[:16],
                  "redacted": True, "sensitive": [],
                  "privacy_scanned": True, "redaction_failed": False,
-                 "ocr_inconclusive": False}
+                 "ocr_inconclusive": False,
+                 "redaction_algorithm": REDACTION_ALGORITHM_VERSION}
         (job / "keyframes.json").write_text(json.dumps(
             {"schema_version": "1.3", "keyframes": [entry]},
             ensure_ascii=False), encoding="utf-8")
@@ -418,7 +420,8 @@ def test_resume_swapped_keyframe_not_trusted(tmp_path):
         checksum=hashlib.sha256(
             (job_dir / "keyframes" / "0001.jpg").read_bytes()
         ).hexdigest()[:16],
-        redacted=True, privacy_scanned=True, ocr_text="حفظ")
+        redacted=True, privacy_scanned=True, ocr_text="حفظ",
+        redaction_algorithm=REDACTION_ALGORITHM_VERSION)
     job.save_artifact("keyframes", "keyframes.json", json.dumps(
         {"schema_version": "1.3", "keyframes": [meta.model_dump()]},
         ensure_ascii=False), processing_fingerprint=fingerprint)

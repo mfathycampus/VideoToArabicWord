@@ -16,6 +16,7 @@ from audio.engines.base import ASREngine
 from audio.model_manager import ModelManager
 from config.profiles import apply_profile
 from config.schemas import (
+    REDACTION_ALGORITHM_VERSION,
     DocumentPlan,
     TranscriptionCheckpoint,
     TranscriptionResult,
@@ -54,7 +55,11 @@ ProgressFn = Callable[[float, str], None]
 #: تُرفع عند تغيير ما تُنتجه المرحلة بالإعداد نفسه، فلا يُعاد استعمال
 #: مخرجٍ قديم عند الاستئناف. 1.14.1: قصّ منصّة الاجتماع وتمويه الأسماء
 #: المقصوصة (اللقطات)، والتعافي من ردود النموذج المقطوعة (الخطة).
-KEYFRAMES_ALGORITHM = "3.0.0"   # حرّاس التمويه تغيّروا (وجوه/شبكة/جداول): لقطات مخبأة بفحص أقدم تُعاد لا تُستعمل (T-03)
+# نسخة مرحلة اللقطات هي نسخة خوارزمية التمويه نفسها بمصدر واحد:
+# رفعها يُبطل بصمة المرحلة (إعادة استخراج من الفيديو عند المعالجة
+# الكاملة) ويُبطل إثبات البيان عند إعادة البناء/التصدير معًا، فلا
+# ينفصل المساران كما حدث حين غيّر PR #129 الحرّاس بلا رفع نسخة.
+KEYFRAMES_ALGORITHM = REDACTION_ALGORITHM_VERSION
 MATCHING_ALGORITHM = "2.0.0"    # تدقيق اليوم 2: ترتيب خطوات/لقطات
 
 # أقل مساحة حرة مطلوبة قبل بدء المهمة — تعيش مع ``_validate_input``
@@ -511,9 +516,15 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             return 0
 
         def _legitimately_withheld(entry) -> bool:
-            return bool(entry and entry.get("privacy_scanned") and (
-                entry.get("sensitive")
-                or entry.get("redaction_failed")))
+            # الحجب المثبت يُصدَّق فقط بختم الخوارزمية الحالية: حجب
+            # قديم قد يكون إيجابية كاذبة أصلحها حارس اليوم (خطوة
+            # Seven في حاسبة T-15 حُجبت «شبكة اجتماع») فيُعاد فحصها
+            # لتحسم من جديد، لا تُحبس للأبد بعلامة أمس.
+            return bool(entry and entry.get("privacy_scanned")
+                        and str(entry.get("redaction_algorithm") or "")
+                        == REDACTION_ALGORITHM_VERSION and (
+                            entry.get("sensitive")
+                            or entry.get("redaction_failed")))
 
         manifest = load_keyframe_manifest(job_dir)
         entries = dict(manifest or {})
@@ -1160,7 +1171,10 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                         image.read_bytes()).hexdigest()[:16],
                     "redacted": True, "sensitive": [],
                     "privacy_scanned": True, "redaction_failed": False,
-                    "ocr_inconclusive": False})
+                    "ocr_inconclusive": False,
+                    # نُسخت بعد بوابة الخوارزمية الحالية في مهامها
+                    # (collect_images) فختمها الحالي صادق.
+                    "redaction_algorithm": REDACTION_ALGORITHM_VERSION})
         atomic_write_text(merge_dir / "keyframes.json", json.dumps(
             {"schema_version": "1.3", "keyframes": derived_entries},
             ensure_ascii=False, indent=2))

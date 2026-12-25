@@ -641,9 +641,15 @@ class OutputsMixin:
         document = self.config.document
         guarded = (getattr(document, "withhold_sensitive_screens", True)
                    or getattr(document, "anonymize_names", False))
+        from config.schemas import REDACTION_ALGORITHM_VERSION
+
+        # فحص خوارزمية أقدم لا يُحتسب فحصًا: أعلام أمس قد تخفي تسربًا
+        # يلتقطه حارس اليوم، فتُعامل اللقطة غير مفحوصة fail-closed.
         unscanned = [k for k in keyframes
-                     if not (getattr(k, "privacy_scanned", False)
-                             or getattr(k, "redacted", False))]
+                     if not ((getattr(k, "privacy_scanned", False)
+                              or getattr(k, "redacted", False))
+                             and getattr(k, "redaction_algorithm", "")
+                             == REDACTION_ALGORITHM_VERSION)]
         org_accepts = bool(getattr(getattr(self.config, "rewrite", None),
                                    "send_unredacted_images", False))
         if (org_accepts and not unscanned
@@ -680,9 +686,7 @@ class OutputsMixin:
                 "تبقى في مجلد المهمة. بعد إصلاح Tesseract شغّل «ابدأ المعالجة» على "
                 "الملف نفسه: يُعاد الفحص والخطة ويُستعمل التفريغ المحفوظ")
             logger.warning(f"{len(unscanned)} لقطة لم تمرّ بفحص الخصوصية — حُجبت.")
-            keyframes = [k for k in keyframes
-                         if getattr(k, "privacy_scanned", False)
-                         or getattr(k, "redacted", False)]
+            keyframes = [k for k in keyframes if k not in unscanned]
         failed = [k for k in keyframes if getattr(k, "redaction_failed", False)]
         if guarded and failed:
             # وُجد فيها ما يُطمس وفشل الطمس: الصورة كما هي تحمل الاسم أو

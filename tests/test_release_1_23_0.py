@@ -18,7 +18,10 @@ from ai.providers import ProviderInfo
 
 # ── 1. الحالة الثلاثية لفحص اللقطة ───────────────────────────────────
 def _frame(image_id, **flags):
-    from config.schemas import KeyframeMetadata
+    from config.schemas import REDACTION_ALGORITHM_VERSION, KeyframeMetadata
+    if flags.get("privacy_scanned") or flags.get("redacted"):
+        flags.setdefault("redaction_algorithm",
+                         REDACTION_ALGORITHM_VERSION)
     return KeyframeMetadata(image_id=image_id, timestamp=10.0 * image_id,
                             filename=f"{image_id:04d}.jpg", scene_id=image_id,
                             change_score=0.5, width=10, height=10,
@@ -140,8 +143,11 @@ def _vision_plan(tmp_path, monkeypatch, *, is_local, inconclusive_ids):
     from tests.test_visual_author import REPLY, FakeVision, _frames, _transcript
 
     frames = _frames(tmp_path, 3)
+    from config.schemas import REDACTION_ALGORITHM_VERSION
+
     for frame in frames:
         frame.privacy_scanned = True
+        frame.redaction_algorithm = REDACTION_ALGORITHM_VERSION
         frame.ocr_inconclusive = frame.image_id in inconclusive_ids
     fake = FakeVision([REPLY] + [{"title": "قسم", "summary": "",
                                   "paragraphs": ["فقرة."]}] * 5)
