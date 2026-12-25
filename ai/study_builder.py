@@ -316,6 +316,8 @@ class StudyBuilder:
             try:
                 parsed = _extract_json(self._ask(batch, RETRY_MAX_TOKENS, _CONCISE))
             except Exception as exc:              # noqa: BLE001
+                if type(exc).__name__ == "PipelineCancelledError":
+                    raise
                 logger.warning(f"فشلت إعادة محاولة الدفعة {index}: {exc}")
         return [parsed] if isinstance(parsed, dict) else []
 

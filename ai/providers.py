@@ -126,6 +126,21 @@ class ResponseTruncatedError(RewriteUnavailableError):
         self.partial = partial
 
 
+class DuplicateChargeError(RewriteUnavailableError):
+    """الخادم المُدار: هذا المفتاح اكتمل وخُصم من قبل (409).
+
+    لا خصم إضافي وقع الآن، لكن نتيجة النداء الأصلي لا تُحفظ على
+    الخادم فلا يمكن إعادتها. يُميَّز عن بقية الأخطاء كي يوسم سجلّ
+    الحفظ المحلي الدفعة «مفقودة النتيجة» ويسقط المستدعي لبديله
+    المحلي لتلك الدفعة وحدها، بدل إعادة إرسالها في كل استئناف.
+    """
+
+    duplicate_charge = True
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, retryable=False)
+
+
 # ---------------------------------------------------------------------
 # حفظ الردود التي تعذّر استعمالها — للتشخيص بعد التشغيل
 # ---------------------------------------------------------------------
@@ -218,12 +233,17 @@ _CANCEL_TOKEN: _contextvars.ContextVar = _contextvars.ContextVar(
 #: لا تُعدّ خروجًا قبل أن يغادر شيء فعلًا (ADR-020).
 _PENDING_EGRESS: _contextvars.ContextVar = _contextvars.ContextVar(
     "maeen_pending_egress", default=None)
-#: مفتاح منع تكرار النداء المنطقي الواحد: يُولَّد مرة في
+#: مفتاح منع تكرار النداء المنطقي الواحد: يضعه
 #: ``complete_with_retry`` ويبقى ثابتًا عبر إعاداته، فيتعرف الخادم
-#: المُدار على إعادةٍ بعد انقطاع فلا يخصم مرتين (بند 49). نداءان
-#: منطقيان مختلفان — ولو بنصّ متماثل — لهما مفتاحان مختلفان.
+#: المُدار على إعادةٍ بعد انقطاع فلا يخصم مرتين (بند 49). داخل مهمة
+#: يُشتقّ حتميًا من هويتها وبصمة الطلب (``ai.checkpoint``) فيصمد
+#: لقتل العملية وانقطاع الكهرباء؛ خارج مهمة (اختبار مزوّد) UUID.
 _IDEMPOTENCY_KEY: _contextvars.ContextVar = _contextvars.ContextVar(
     "maeen_idempotency_key", default=None)
+#: سجلّ حفظ نداءات المهمة الجارية — يضبطه الـ pipeline لكل مهمة.
+#: ``None`` = نداء خارج مهمة: لا حفظ محلي ولا مفتاح حتمي.
+_CHECKPOINT_STORE: _contextvars.ContextVar = _contextvars.ContextVar(
+    "maeen_ai_checkpoint_store", default=None)
 #: كود صاحب الطلب الجاري في هذا السياق (لا على كائن المزوّد، فقد
 #: يُشارك بين خيوط) — به تُنسب ترويسة الرصيد لصاحبها.
 _REQUEST_CODE: _contextvars.ContextVar = _contextvars.ContextVar(
@@ -257,6 +277,36 @@ def _check_cancel(token=None) -> None:
     token = token or _CANCEL_TOKEN.get()
     if token is not None:
         token.raise_if_cancelled()
+
+
+def _wait_if_paused(token=None) -> None:
+    """الإيقاف المؤقت يغطي مراحل الذكاء الاصطناعي أيضًا.
+
+    كان ``wait_if_paused`` يُستدعى في التفريغ والمشاهد واللقطات فقط،
+    فإيقافٌ أثناء الصياغة/الحزمة/الترجمة/المؤلّف المرئي لم يوقف
+    شيئًا واستمرّ الخصم دفعةً بعد دفعة. النداء الجاري أصلًا على
+    الشبكة لا يمكن سحبه — قد يُخصم مرة واحدة وتُحفظ نتيجته محليًا —
+    لكن لا نداء جديدًا يغادر بعد الإيقاف حتى الاستئناف. الإلغاء
+    أثناء الانتظار يحرّر الخيط ويرفع ``PipelineCancelledError``.
+    """
+    token = token or _CANCEL_TOKEN.get()
+    wait = getattr(token, "wait_if_paused", None)
+    if wait is not None:
+        wait()
+    _check_cancel(token)
+
+
+def set_ai_checkpoint_store(store):
+    """يضبط سجلّ حفظ المهمة الجارية؛ يعيد رمز الاستعادة السابق."""
+    return _CHECKPOINT_STORE.set(store)
+
+
+def reset_ai_checkpoint_store(token) -> None:
+    _CHECKPOINT_STORE.reset(token)
+
+
+def current_ai_checkpoint_store():
+    return _CHECKPOINT_STORE.get()
 
 
 def reset_egress() -> None:
@@ -546,8 +596,10 @@ def complete_with_retry(provider: "LLMProvider", system_prompt: str,
     """
     import hashlib
     import time
+    import uuid
 
-    _check_cancel(cancel_token)
+    # إيقاف مؤقت قائم = لا نداء جديد يغادر ولا خصم جديد حتى الاستئناف.
+    _wait_if_paused(cancel_token)
     # تنقية حتمية عند حدود الشبكة: أسماء/بريد/هاتف/هوية/أسرار لا تغادر
     # الجهاز ولو نطقها الشارح. تعليمة النموذج وحدها لا تمنع الخروج.
     # system أيضًا: القوالب ثابتة اليوم لكن المسرد قد يُحقن فيها غدًا.
@@ -583,19 +635,96 @@ def complete_with_retry(provider: "LLMProvider", system_prompt: str,
             "content_sha256": hashlib.sha256(
                 blob.encode("utf-8")).hexdigest()})
 
-    import uuid
+    # نقطة الحفظ المحلية لكل دفعة: مفتاح حتمي من هوية المهمة وبصمة
+    # الطلب المنقّى، ثابت عبر قتل العملية وانقطاع الكهرباء/الشبكة.
+    # نتيجة محفوظة = لا إرسال ولا خصم؛ نيّة محفوظة بلا نتيجة = إعادة
+    # بالمفتاح نفسه فيحسم الخادم بلا خصم ثانٍ. خارج مهمة (لا سجلّ)
+    # يبقى المفتاح UUID لكل نداء كما كان.
+    store = _CHECKPOINT_STORE.get()
+    fingerprint = ""
+    key = uuid.uuid4().hex
+    if store is not None:
+        from ai.checkpoint import request_fingerprint
 
-    # مفتاح واحد لكل نداء منطقي: الإعادة بعد انقطاعٍ قد يكون الخادم
-    # خصم فيه فعلًا تحمل المفتاح نفسه فيرفضه الخادم بلا خصم ثانٍ.
-    token = _IDEMPOTENCY_KEY.set(uuid.uuid4().hex)
+        fingerprint = request_fingerprint(
+            getattr(provider.info, "name", ""),
+            getattr(provider, "model", "") or "",
+            system_prompt, user_prompt, max_tokens)
+        key = store.key_for(fingerprint)
+        record = store.load(key)
+        if record is not None:
+            status = record.get("status")
+            if status == "done":
+                logger.info(
+                    "دفعة ذكاء اصطناعي محفوظة محليًا — استئناف بلا إرسال "
+                    "ولا خصم.")
+                return str(record.get("result") or "")
+            if status == "truncated":
+                raise ResponseTruncatedError(
+                    "ردٌّ مقطوع عند سقف الرموز (محفوظ محليًا من تشغيل "
+                    "سابق — بلا إعادة إرسال ولا خصم).",
+                    partial=str(record.get("result") or ""))
+            if status == "lost":
+                raise DuplicateChargeError(
+                    str(record.get("reason") or
+                        "هذا الطلب اكتمل وخُصم من قبل ونتيجته غير "
+                        "محفوظة — لم يُخصم شيء إضافي."))
+            if status == "pending":
+                # ذاكرة منع التكرار على الخادم يوم واحد (وآخر 50
+                # مفتاحًا): نيّة أقدم من ذلك قد يكون الخادم نسي
+                # مفتاحها، وإعادة إرسالها قد تخصم ثانية إن كانت
+                # خُصمت أصلًا. صفر خصم مضاعف أولى من نتيجة دفعة
+                # واحدة: تُوسم مفقودة ويسقط المستدعي لبديله المحلي.
+                age = time.time() - float(record.get("at") or 0)
+                if age > 20 * 3600:
+                    reason = (
+                        "دفعة انقطعت قبل أكثر من 20 ساعة ونتيجتها "
+                        "غير محفوظة محليًا، وذاكرة منع التكرار على "
+                        "الخادم قد لا تعرف مفتاحها بعد — لم تُعد "
+                        "إرسالها حتى لا تُخصم مرتين.")
+                    store.mark_lost(key, fingerprint, reason)
+                    raise DuplicateChargeError(reason)
+        try:
+            store.mark_pending(key, fingerprint)
+        except OSError as exc:
+            # إرسال بلا شاهد محلي = نافذة خصم مضاعف عند الانقطاع.
+            # الوقوف قبل الخصم أرخص من دفعة تُدفع مرتين.
+            raise RewriteUnavailableError(
+                f"تعذّر حفظ نقطة استئناف الدفعة محليًا ({exc}) — "
+                "لم يُرسل الطلب ولم يُخصم شيء. تحقق من مساحة القرص "
+                "ثم أعد المعالجة.", retryable=False) from exc
+
+    token = _IDEMPOTENCY_KEY.set(key)
     try:
         last: Optional[BaseException] = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            _check_cancel(cancel_token)
+            _wait_if_paused(cancel_token)
             try:
-                return provider.complete(system_prompt, user_prompt,
-                                         max_tokens=max_tokens, timeout=timeout)
-            except RewriteUnavailableError as exc:
+                result = provider.complete(
+                    system_prompt, user_prompt,
+                    max_tokens=max_tokens, timeout=timeout)
+            except ResponseTruncatedError as exc:
+                # ردٌّ مقطوع دُفع ثمنه: يُحفظ قبل أي شيء ليعيد
+                # المستدعي بسقف أعلى دون إعادة دفع هذا النداء.
+                if store is not None:
+                    try:
+                        store.mark_done(key, fingerprint, exc.partial,
+                                        truncated=True)
+                    except OSError as save_exc:
+                        logger.warning(
+                            f"تعذّر حفظ الرد المقطوع محليًا: {save_exc}")
+                _check_cancel(cancel_token)
+                raise
+            except BaseException as exc:
+                if getattr(exc, "duplicate_charge", False) \
+                        and store is not None:
+                    store.mark_lost(key, fingerprint, str(exc))
+                # إلغاء وقع أثناء HTTP: لا إعادة محاولة ولا دفعة تالية
+                # ولو كان الخطأ عابرًا — السجلّ pending والمفتاح نفسه
+                # عند الاستئناف، فلا خصم مضاعف.
+                _check_cancel(cancel_token)
+                if not isinstance(exc, RewriteUnavailableError):
+                    raise
                 last = exc
                 if not getattr(exc, "retryable", False):
                     raise
@@ -606,11 +735,25 @@ def complete_with_retry(provider: "LLMProvider", system_prompt: str,
                     f"خطأ عابر من المزوّد ({exc}) — "
                     f"إعادة المحاولة {attempt}/{MAX_ATTEMPTS - 1} "
                     f"بعد {delay:.0f} ثانية.")
-                # نوم الإعادة يستجيب للإلغاء بدل حبسه حتى انتهائه.
+                # نوم الإعادة يستجيب للإيقاف والإلغاء بدل حبسهما.
                 deadline = time.monotonic() + delay
                 while time.monotonic() < deadline:
-                    _check_cancel(cancel_token)
+                    _wait_if_paused(cancel_token)
                     time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+            else:
+                # عاد HTTP: النتيجة المدفوعة تُحفظ محليًا أولًا، ثم
+                # فحص الإلغاء — إلغاء أثناء النداء لا يرمي ما دُفع
+                # ثمنه ولا يفتح دفعة تالية.
+                if store is not None:
+                    try:
+                        store.mark_done(key, fingerprint, result)
+                    except OSError as save_exc:
+                        logger.warning(
+                            f"تعذّر حفظ نتيجة الدفعة محليًا: {save_exc} — "
+                            "النتيجة تُستعمل الآن، وإعادة التشغيل بعد "
+                            "انقطاع تحمل المفتاح نفسه فلا خصم ثانٍ.")
+                _check_cancel(cancel_token)
+                return result
         raise last  # type: ignore[misc]
     finally:
         _IDEMPOTENCY_KEY.reset(token)
@@ -1406,6 +1549,10 @@ class MaeenManagedProvider(AnthropicProvider):
         # 400 يبقى للمعالجة العامة. الرصيد (402) لا يُعاد بلا شحن.
         if code == 400:
             return None
+        if code == 409:
+            # مفتاح منع تكرار اكتمل وخُصم (أو انقطع بعد حجز تقديره):
+            # لا خصم إضافي الآن، والنتيجة لا تُحفظ على الخادم.
+            return DuplicateChargeError(_friendly_error(detail))
         if code == 402:
             # الخطة المجانية: النفاد لا يوقف المهمة عند الواجهة؛ الرسالة
             # تدعو للمتابعة بالمعالجة المحلية حتى تاريخ التجديد.

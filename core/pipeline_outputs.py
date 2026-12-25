@@ -846,6 +846,8 @@ class OutputsMixin:
                     except FatalProviderError:
                         raise               # لا نُكمل بنصّ خام بعد نفاد الرصيد
                     except Exception as exc:
+                        if type(exc).__name__ == "PipelineCancelledError":
+                            raise           # إلغاء المستخدم لا سقوط لبديل
                         reason = str(exc).strip() or type(exc).__name__
                         if getattr(exc, "provider_unreachable", False):
                             # مصافحة TLS قاطعة: الصياغة النصية بنفس المزوّد
@@ -902,6 +904,8 @@ class OutputsMixin:
                 except FatalProviderError:
                     raise
                 except Exception as exc:
+                    if type(exc).__name__ == "PipelineCancelledError":
+                        raise               # إلغاء المستخدم لا سقوط لبديل
                     # السبب يُعرض في الواجهة لا في السجلّ وحده: المستخدم
                     # الذي يرى «تعذّرت» بلا سبب لا يستطيع فعل شيء، والمستخدم
                     # الذي يرى «مفتاح غير صالح» يُصلحها في دقيقة.
