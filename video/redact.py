@@ -184,7 +184,7 @@ _AR_LABELS = {"الاسم", "اسم", "المعلم", "المعلمة", "الط�
 #: ``_NAME_WORD`` ولا قوائم الأسماء — تسربت بها أسماء جدول ومحادثة كاملة
 #: في إعادة فحص اليوم 2 رغم أن OCR قرأها صحيحة.
 _BIDI_MARKS = re.compile(r"[‎‏‪-‮⁦-⁩﻿]")
-_TOKEN_STRIP = ".,:;()[]!|«»<>\"'‘’“”`،؛؟"
+_TOKEN_STRIP = ".,:;()[]!|«»<>\"'‘’“”`،؛؟-–—"
 
 
 def strip_bidi(text: str) -> str:
@@ -425,56 +425,281 @@ def impersonation_banner_boxes(words: Iterable[dict]) -> tuple[list[dict], list[
     return boxes, names
 
 
-def red_top_banner_box(image_path: Path) -> dict | None:
-    """شريط أحمر مشبع ممتد بعرض اللقطة في أعلاها — يُغطّى كله.
-
-    طبقة بكسل مستقلة عن OCR: نص أبيض على أحمر قد لا يقرأه Tesseract
-    أصلًا فلا يصل وسم «Impersonating» إلى أي قاعدة نصية (T-03
-    v1.30.22). شريط عنوان أحمر في شرح نظيف يُغطّى شريطه فقط وتبقى
-    اللقطة بمحتواها — لا حجب للقطة كلها.
-    """
+def _load_rgb(image_path: Path):
     try:
         from PIL import Image
 
         with Image.open(image_path) as source:
-            image = source.convert("RGB")
+            return source.convert("RGB")
     except Exception:                                   # noqa: BLE001
         return None
+
+
+def _maroonish(pixel) -> bool:
+    """أحمر/عنابي شريط هوية: من الأحمر المشبع إلى العنابي الداكن.
+
+    T-03 حيًّا على v1.30.26: الشريط الحقيقي قطعة عنابية داكنة
+    (‏r≈96,g≈36,b≈70) في وسط شريط أزرق، لا شريطًا أحمر فاتحًا بعرض
+    اللقطة كما افترضت العينة الاصطناعية الأولى — فشرطا ``r>=150``
+    و62٪ من الصف لم يتحققا أبدًا وبقي الاسم الأبيض ظاهرًا كاملًا.
+    شرط ``b>=g-10`` يفصل العنابي/الأحمر عن البرتقالي والبني.
+    """
+    r, g, b = pixel
+    return (r >= 65 and r - g >= 28 and r - b >= 12
+            and g <= 135 and b >= g - 10)
+
+
+def _red_banner_box_in(image) -> dict | None:
     width, height = image.width, image.height
     if width < 200 or height < 200:
         return None
-    scan = min(height, int(height * 0.22))
+    scan = min(height, max(48, int(height * 0.14)))
+    step = max(1, width // 640)
+    pixels = image.load()
+    gap = max(10, int(width * 0.012))       # ضربات حروف بيضاء تقطع القطعة
+    # عناقيد قطع أفقية عبر الصفوف: [left, right, top, bottom, rows]
+    clusters: list[list[int]] = []
+    for y in range(scan):
+        runs: list[list[int]] = []
+        x = 0
+        while x < width:
+            if not _maroonish(pixels[x, y]):
+                x += step
+                continue
+            start = last = x
+            x += step
+            while x < width and x - last <= gap:
+                if _maroonish(pixels[x, y]):
+                    last = x
+                x += step
+            runs.append([start, last])
+        for left, right in runs:
+            if right - left < width * 0.13:
+                continue                    # شارة إشعار حمراء صغيرة مثلًا
+            for cluster in clusters:
+                # صفوف النص الأبيض نفسه تقطع القطعة أفقيًا فتختفي
+                # الصفوف الوسطى من العنقود (T-03 v1.30.26: بقي شريطان
+                # فوق النص وتحته بلا أبيض فيهما) — فجوة صفوف بقدر
+                # ارتفاع سطر لا تفصل عنقودًا واحدًا.
+                if (y - cluster[3] <= max(10, int(height * 0.02))
+                        and left <= cluster[1] + gap
+                        and right >= cluster[0] - gap):
+                    cluster[0] = min(cluster[0], left)
+                    cluster[1] = max(cluster[1], right)
+                    cluster[3] = y
+                    cluster[4] += 1
+                    break
+            else:
+                clusters.append([left, right, y, y, 1])
+    best = None
+    for left, right, top, bottom, rows in clusters:
+        band = bottom - top + 1
+        if rows < 10 or not 10 <= band <= max(52, int(height * 0.10)):
+            continue
+        if top > max(10, int(height * 0.08)):
+            continue                        # قطعة في متن الصفحة لا شريط
+        seg_width = right - left + 1
+        if seg_width < width * 0.62:
+            # قطعة جزئية: لا تُغطّى إلا بدليل نص فاتح داخلها (اسم أبيض
+            # على عنابي) — قطعة لون زخرفية بلا نص ليست هوية.
+            # النص «الأبيض» الحقيقي على العنابي خافت بنفسجي بعد ضغط
+            # JPEG وتصغير اللقطة (أقصى قناة دنيا 177 في T-03
+            # v1.30.26) — عتبة أبيض نقي 175 أسقطته كله.
+            white = total = 0
+            for yy in range(top, bottom + 1, 2):
+                for xx in range(left, right + 1, step):
+                    total += 1
+                    r, g, b = pixels[xx, yy]
+                    if (min(r, g, b) >= 105
+                            and 0.299 * r + 0.587 * g + 0.114 * b >= 135):
+                        white += 1
+            if not total or white / total < 0.006:
+                continue
+        score = seg_width * rows
+        if best is None or score > best[0]:
+            best = (score, left, right, top, bottom)
+    if best is None:
+        return None
+    _score, left, right, top, bottom = best
+    if right - left + 1 >= width * 0.9:
+        box_left, box_width = 0.0, float(width)
+    else:
+        pad = max(8, int(width * 0.012))
+        box_left = float(max(0, left - pad))
+        box_width = float(min(width, right + pad) - box_left)
+    # تعبئة بلون الشريط المجاور للقطعة لا لونها: رقعة عنابية فارغة
+    # تبقى «شريطًا» بصريًا وتُبقي بكسلات عنابية تُقرأ تسربًا عند
+    # إعادة الفحص البكسلي.
+    neighbour = pixels[max(0, left - 40), (top + bottom) // 2]
+    fill = neighbour if not _maroonish(neighbour) else (38, 42, 52)
+    return {"text": "", "line": ("red-top-banner", top),
+            "left": box_left, "top": float(max(0, top - 2)),
+            "width": box_width, "height": float(bottom - top + 5),
+            "fill": fill}
+
+
+def red_top_banner_box(image_path: Path) -> dict | None:
+    """شريط/قطعة أحمر-عنابي في أعلى اللقطة — تُغطّى كلها.
+
+    طبقة بكسل مستقلة عن OCR: نص أبيض على عنابي قد لا يقرأه Tesseract
+    أصلًا فلا يصل وسم «Impersonating» إلى أي قاعدة نصية (T-03
+    v1.30.22 ثم v1.30.26 بقطعة عنابية جزئية وسط شريط أزرق). شريط
+    عنوان أحمر في شرح نظيف يُغطّى شريطه فقط وتبقى اللقطة بمحتواها —
+    لا حجب للقطة كلها.
+    """
+    image = _load_rgb(image_path)
+    return _red_banner_box_in(image) if image is not None else None
+
+
+def _top_bar_account_boxes(image, banner: dict | None) -> list[dict]:
+    """منطقة شارة الحساب في طرف الشريط العلوي الداكن — تُغطّى دائمًا.
+
+    T-03 v1.30.26: أحرف أولى بيضاء داخل دائرة حساب في أقصى يمين
+    الشريط الأزرق بقيت ظاهرة؛ OCR يفوتها (صغيرة بيضاء على أزرق) ولا
+    قاعدة كانت تعرف موضعها. طرف شريط تطبيق علوي داكن/مشبع هو موضع
+    حساب/إشعارات لا محتوى تعليمي، فتغطيته fail-closed أرخص من تسرب
+    هوية — والمحتوى أسفل الشريط لا يُمسّ. مع قطعة انتحال عنابية
+    يُغطّى الطرفان (شارة الحساب قد تكون يسارًا في واجهة RTL).
+    """
+    width, height = image.width, image.height
+    if width < 200 or height < 200:
+        return []
     step = max(1, width // 480)
     pixels = image.load()
-    red_rows: list[bool] = []
-    for y in range(scan):
-        red = total = 0
+    bar_bottom = 0
+    for y in range(min(height, max(40, int(height * 0.10)))):
+        dark = total = 0
         for x in range(0, width, step):
             r, g, b = pixels[x, y]
             total += 1
-            if r >= 150 and r - g >= 80 and r - b >= 80:
-                red += 1
-        red_rows.append(total > 0 and red / total >= 0.62)
-    # أطول نطاق متصل من صفوف حمراء يبدأ في أعلى اللقطة.
-    best = None
-    y = 0
-    while y < scan:
-        if not red_rows[y]:
-            y += 1
-            continue
-        start = y
-        while y < scan and red_rows[y]:
-            y += 1
-        band = y - start
-        if 12 <= band <= max(48, int(height * 0.13)):
-            if best is None or band > best[1] - best[0]:
-                best = (start, y)
-    if best is None:
+            if 0.299 * r + 0.587 * g + 0.114 * b <= 178:
+                dark += 1
+        if total and dark / total >= 0.80:
+            bar_bottom = y + 1
+        elif bar_bottom:
+            break
+    if banner is not None:
+        bar_bottom = max(bar_bottom,
+                         int(banner["top"] + banner["height"]))
+    if bar_bottom < 16:
+        return []
+    zone = max(52, int(width * 0.055))
+    fill = pixels[width // 4, max(0, bar_bottom // 2)]
+    if _maroonish(fill):
+        fill = (38, 42, 52)
+    # إزاحة داخلية بقدر هامش الطمس حتى لا تتجاوز الرقعة الشريط.
+    inset = 6
+    boxes = [{"text": "", "line": ("top-bar-account", 0),
+              "left": float(width - zone), "top": float(inset),
+              "width": float(zone - inset),
+              "height": float(max(10, bar_bottom - inset)),
+              "fill": fill}]
+    if banner is not None:
+        boxes.append({"text": "", "line": ("top-bar-account-left", 0),
+                      "left": float(inset), "top": float(inset),
+                      "width": float(zone - inset),
+                      "height": float(max(10, bar_bottom - inset)),
+                      "fill": fill})
+    return boxes
+
+
+#: مؤشرات نظام/حاسبة بشكل أحرف كنية — ليست هوية شخص.
+_NOT_AVATAR_INITIALS = {"EN", "AR", "AM", "PM", "MC", "MR", "MS", "CE"}
+
+
+def _avatar_initials_boxes(image, words: Iterable[dict]) -> list[dict]:
+    """أحرف أولى داخل قرص أفاتار (شبكة مشاركين/شارة حساب) تُطمس.
+
+    T-03 v1.30.26: قرص وردي بأحرف كبيرة في شبكة مشاركين بقي ظاهرًا
+    بعد إعادة البناء — الوجوه والأسماء أسفل الأقراص طُمست في مرور
+    سابق فانهار دليل «شبكة» السياقي، وطمس الأحرف كان مشروطًا بوجود
+    وجه مكتشف في المرور نفسه. الدليل هنا هندسي/بكسلي لا سياقي:
+    حلقة منتظمة اللون حول الأحرف (حشوة القرص) وزوايا خارج القرص
+    بلون مختلف بوضوح. اختصار عنوان شريحة على خلفية واحدة لا قرص
+    حوله فلا يُمسّ، وأزرار حاسبة مستثناة بسياقها.
+    """
+    import math
+
+    width, height = image.width, image.height
+    words = list(words or [])
+    tokens = [_token(w.get("text", "")) for w in words]
+    try:
+        from video.faces import _calculator_context
+
+        calculator = _calculator_context(tokens)
+    except Exception:                                   # noqa: BLE001
+        calculator = False
+    pixels = image.load()
+
+    def sample(x: float, y: float):
+        if 0 <= x < width and 0 <= y < height:
+            return pixels[int(x), int(y)]
         return None
-    top, bottom = best
-    return {"text": "", "line": ("red-top-banner", top),
-            "left": 0.0, "top": float(max(0, top - 2)),
-            "width": float(width), "height": float(bottom - top + 4)}
+
+    def distance(a, b) -> float:
+        return sum((int(a[i]) - int(b[i])) ** 2 for i in range(3)) ** 0.5
+
+    boxes: list[dict] = []
+    for word, token in zip(words, tokens):
+        if token in _NOT_AVATAR_INITIALS and (
+                calculator or token in {"EN", "AR", "AM", "PM"}):
+            continue
+        if not re.fullmatch(r"[A-Z]{2,3}", token):
+            if not (re.fullmatch(r"[A-Z]", token)
+                    and float(word.get("height") or 0) >= 36):
+                continue
+        h = float(word.get("height") or 0)
+        w = float(word.get("width") or 0)
+        if h < 12 or w <= 0:
+            continue
+        cx = float(word["left"]) + w / 2
+        cy = float(word["top"]) + h / 2
+        # شارة حساب في الشريط العلوي: موضعها وحده دليل كافٍ ولو فشل
+        # فحص القرص (حشوة زرقاء قريبة من لون الشريط).
+        in_top_bar = cy <= max(44.0, height * 0.075) and (
+            cx <= width * 0.18 or cx >= width * 0.82)
+        ring_radius = 1.45 * h if h >= 28 else 1.15 * h
+        ring = [sample(cx + ring_radius * math.cos(a),
+                       cy + ring_radius * math.sin(a))
+                for a in (i * math.pi / 12 for i in range(24))]
+        ring = [px for px in ring if px is not None]
+        disc = False
+        fill = None
+        if len(ring) >= 16:
+            median = tuple(sorted(px[ch] for px in ring)[len(ring) // 2]
+                           for ch in range(3))
+            uniform = sum(1 for px in ring
+                          if distance(px, median) <= 48) / len(ring)
+            corner_at = 2.3 * h if h >= 28 else 1.9 * h
+            corners = [sample(cx + dx * corner_at, cy + dy * corner_at)
+                       for dx in (-1, 1) for dy in (-1, 1)]
+            corners = [px for px in corners if px is not None]
+            outside = sum(1 for px in corners
+                          if distance(px, median) > 52)
+            disc = uniform >= 0.70 and outside >= min(3, len(corners))
+            if corners:
+                # تعبئة بلون ما حول القرص (خلفية شبكة/شريط) لا حشوته.
+                fill = tuple(sorted(px[ch] for px in corners)
+                             [len(corners) // 2] for ch in range(3))
+        if not disc and not in_top_bar:
+            continue
+        half = max(2.0 * h, w * 0.95)
+        box = {
+            "text": "", "line": ("avatar-initials", round(cy)),
+            "left": max(0.0, cx - half), "top": max(0.0, cy - half),
+            "width": min(float(width), cx + half) - max(0.0, cx - half),
+            "height": min(float(height), cy + half) - max(0.0, cy - half)}
+        if fill is not None:
+            box["fill"] = fill
+        boxes.append(box)
+    return boxes
+
+
+def avatar_initials_boxes(image_path: Path,
+                          words: Iterable[dict]) -> list[dict]:
+    """صناديق أقراص أفاتار بأحرف أولى — انظر ``_avatar_initials_boxes``."""
+    image = _load_rgb(image_path)
+    return _avatar_initials_boxes(image, words) if image is not None else []
 
 
 def find_name_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
@@ -1689,7 +1914,12 @@ def blur_boxes(image_path: Path, boxes: list[dict], pad: int = 3) -> bool:
                 ring.append(original.getpixel((left - 2, y)))
             if right + 1 < image.width:
                 ring.append(original.getpixel((right + 1, y)))
-        if ring:
+        if box.get("fill"):
+            # لون خلفية معروف من الكاشف (شريط أزرق/قطعة عنابية): وسيط
+            # المحيط هنا يخلط أبيض المحتوى أسفل الشريط فيخرج رقعة
+            # بيضاء قبيحة فوق شريط داكن (T-03 v1.30.26).
+            fill = tuple(int(c) for c in box["fill"][:3])
+        elif ring:
             fill = tuple(sorted(px[ch] for px in ring)[len(ring) // 2]
                          for ch in range(3))
         else:
@@ -1782,10 +2012,17 @@ def redact_keyframe(image_path: Path, words: list[dict], text: str, *,
     (‏``core/pipeline_media``) لا يجوز أن يَسِم صورةً «مموّهة» لم تُموَّه.
     """
     boxes, names = find_name_boxes(words)
-    # طبقة البكسل: شريط أحمر علوي يُغطّى ولو لم يقرأ OCR أي كلمة منه.
-    banner = red_top_banner_box(image_path)
-    if banner is not None:
-        boxes = boxes + [banner]
+    # طبقة البكسل: قطعة عنابية علوية تُغطّى ولو لم يقرأ OCR أي كلمة
+    # منها، ومعها شارة حساب طرف الشريط وأقراص أفاتار بأحرف أولى —
+    # هوية لا تعتمد على قراءة OCR ولا على سياق انهار بطمس سابق
+    # (T-03 v1.30.26: اسم الشريط وأحرف الشبكة والحساب معًا).
+    image = _load_rgb(image_path)
+    if image is not None:
+        banner = _red_banner_box_in(image)
+        if banner is not None:
+            boxes = boxes + [banner]
+        boxes = boxes + _top_bar_account_boxes(image, banner)
+        boxes = boxes + _avatar_initials_boxes(image, words)
     if boxes:
         # الأفاتار ملاصق للاسم (يسارًا في LTR ويمينًا في RTL) يعرّف
         # بصاحبه ولو طُمس الاسم. المربع متمركز على سطر الاسم وينكمش
