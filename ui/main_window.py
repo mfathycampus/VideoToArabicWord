@@ -2282,6 +2282,18 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         if self.transcript_only_check.isChecked():
             # بلا تحليل بصري ولا بناء مستند
             seconds *= 0.9
+        elif measured is None:
+            # التقدير العام كان زمن التفريغ وحده، فقال ~15 دقيقة لعمل
+            # أخذ 46 (كانفا 2026-12-25): تمييز المتحدثين وحده ~0.65×
+            # مدة الفيديو على المعالج، واللقطات/OCR/الصياغة فوقها.
+            # سرعة الجهاز المقاسة زمن مهمة كامل فلا تُضاعف.
+            overhead = 0.15
+            speakers = getattr(self.config, "speakers", None)
+            if speakers is not None and speakers.enabled \
+                    and int(speakers.count or 0) != 1 and not on_gpu:
+                overhead += 0.65
+            seconds += duration * overhead
+            basis += " — شاملًا التمييز واللقطات والصياغة"
         self._set_estimate(
             f"سيُعالَج {humanize_duration(duration)}{clip_note} — "
             f"المعالجة على {device} تستغرق ~{humanize_duration(seconds)}{basis}")
@@ -2522,10 +2534,13 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         if self.cancel_token.is_paused():
             self.cancel_token.resume()
             self.pause_button.setText("إيقاف مؤقت")
+            self.status_label.setText("استُؤنفت المعالجة…")
             self.append_log("استُؤنفت المعالجة.")
         else:
             self.cancel_token.pause()
-            self.pause_button.setText("استئناف")
+            self.pause_button.setText("▶ استئناف")
+            self.status_label.setText(
+                "⏸ موقوف مؤقتًا — التقدم محفوظ، اضغط «استئناف» للمتابعة")
             self.append_log("أُوقفت المعالجة مؤقتًا.")
 
     def cancel(self) -> None:
@@ -2536,7 +2551,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
     # ------------------------------------------------------------------
     def on_progress(self, percent: float, message: str) -> None:
         self.progress.setValue(int(percent))
-        self.status_label.setText(message)
+        if self.cancel_token is not None and self.cancel_token.is_paused():
+            # لا يمحو تقدّمٌ متأخر حالةَ الإيقاف الظاهرة (كانفا 2026-12-25).
+            self.status_label.setText(
+                f"⏸ موقوف مؤقتًا عند {int(percent)}٪ — {message}")
+        else:
+            self.status_label.setText(message)
 
     def on_warned(self, notes: list) -> None:
         self._job_warnings = [str(n).split(": ", 1)[-1] for n in notes]

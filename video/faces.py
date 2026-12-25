@@ -223,17 +223,31 @@ def _overlaps(a: dict, b: dict) -> bool:
     return x * y > 0.5 * smaller
 
 
-def expand_face_boxes(boxes: List[dict], factor: float = 0.45) -> List[dict]:
-    """توسيع صندوق الوجه: الكاشف يقصّ على الملامح، والشعر والذقن وأحرف
-    الاسم تحت البطاقة تعرّف بصاحبها ولو طُمست العينان."""
+def expand_face_boxes(boxes: List[dict], factor: float = 0.18) -> List[dict]:
+    """توسيع صندوق الوجه باعتدال: الكاشف يقصّ على الملامح، فيلزم هامش
+    للشعر والذقن، لكن 45٪ كل جهة (كانفا 2026-12-25) غطّت محتوى الشرح
+    في 5/6 لقطات. 18٪ أفقيًا و15٪ فوق و28٪ تحت (الذقن/الاسم) تُخفي
+    الهوية بنحو نصف المساحة السابقة."""
     expanded = []
     for box in boxes:
         pad_x = int(box["width"] * factor)
-        pad_y = int(box["height"] * factor)
+        pad_top = int(box["height"] * 0.15)
+        pad_bottom = int(box["height"] * 0.28)
         expanded.append({
             "left": max(0, box["left"] - pad_x),
-            "top": max(0, box["top"] - pad_y),
+            "top": max(0, box["top"] - pad_top),
             "width": box["width"] + 2 * pad_x,
-            "height": box["height"] + 2 * pad_y,
+            "height": box["height"] + pad_top + pad_bottom,
         })
     return expanded
+
+
+def is_meeting_grid_faces(faces, image_width: int) -> bool:
+    """وجها مشاركين كبيرين فأكثر = شبكة؛ وجوه صغيرة متعددة في شاشة
+    شرح (قوالب/صور داخل تصميم كانفا) تُطمس فرادى وتبقى اللقطة —
+    حجبها كلّها أسقط 18/24 لقطة شرح (2026-12-25). بطاقة مشارك حقيقية
+    عادة ≥6٪ من عرض اللقطة."""
+    if not faces or len(faces) < 2 or not image_width:
+        return False
+    large = [f for f in faces if f["width"] >= 0.06 * image_width]
+    return len(large) >= 2

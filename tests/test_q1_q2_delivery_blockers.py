@@ -257,3 +257,30 @@ def test_blank_screen_has_no_faces(tmp_path):
     path = tmp_path / "blank.png"
     Image.new("RGB", (640, 360), (255, 255, 255)).save(path)
     assert detect_faces(path) == []
+
+
+def test_small_faces_in_tutorial_screen_blurred_not_withheld(tmp_path, monkeypatch):
+    """كانفا 2026-12-25: وجوه صغيرة في قوالب الشرح حجبت 18/24 لقطة."""
+    from PIL import Image
+
+    import video.faces as faces
+    from core.pipeline_media import MediaStagesMixin
+
+    path = tmp_path / "shot.png"
+    Image.new("RGB", (1280, 720), (240, 240, 240)).save(path)
+    small = {"left": 100, "top": 80, "width": 40, "height": 40}
+    monkeypatch.setattr(
+        faces, "detect_faces",
+        lambda p: [small, dict(small, left=300), dict(small, left=500)])
+    kf = _keyframe()
+    ok, blurred = MediaStagesMixin._guard_faces(kf, path, [], "")
+    assert ok is True and blurred == 3 and kf.sensitive == []
+
+
+def test_face_box_expansion_is_moderate():
+    from video.faces import expand_face_boxes
+
+    (box,) = expand_face_boxes(
+        [{"left": 100, "top": 100, "width": 100, "height": 100}])
+    assert box["width"] <= 140 and box["height"] <= 150
+    assert box["left"] >= 80 and box["top"] >= 80

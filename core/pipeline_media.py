@@ -411,12 +411,20 @@ class MediaStagesMixin:
             MEETING_GRID,
             detect_faces,
             expand_face_boxes,
+            is_meeting_grid_faces,
             meeting_grid_evidence,
         )
 
         evidence = meeting_grid_evidence(words, str(text))
         faces = detect_faces(path)
-        if evidence["grid"] or (faces is not None and len(faces) >= 2):
+        image_width = 0
+        try:
+            from PIL import Image
+            with Image.open(path) as _img:
+                image_width = _img.width
+        except Exception:                           # noqa: BLE001
+            image_width = int(getattr(kf, "width", 0) or 0)
+        if evidence["grid"] or is_meeting_grid_faces(faces, image_width):
             if MEETING_GRID not in kf.sensitive:
                 kf.sensitive = list(kf.sensitive) + [MEETING_GRID]
             logger.info(
