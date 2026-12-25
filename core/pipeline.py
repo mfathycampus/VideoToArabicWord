@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import time
 from pathlib import Path
@@ -648,11 +649,40 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                     + "؛ ".join(problems))
 
             # ---- التوليد الكامل في staging ----
-            staging = dest_dir / f".maeen-rebuild-{uuid.uuid4().hex[:12]}"
-            staging.mkdir(parents=True)
+            # T-17 حيًّا على v1.30.22: staging بطول 27 حرفًا + مؤقّت
+            # يكرّر اسم الملف العربي الطويل تجاوزا حدّ ويندوز MAX_PATH
+            # ففشلت الكتابة بـErrno 2 وبقيت المخرجات القديمة (الذرّية
+            # صمدت، الإنتاج لا). staging الآن 11 حرفًا، والمؤقّتات
+            # قصيرة (document.privacy)، وإن اقترب أطول مسار مُصيَّر
+            # من الحدّ صُيّر بجذع داخلي قصير «m» ثم أُعيدت الأسماء
+            # النهائية عند الاستبدال — فلا يطول أي مسار وسيط عن
+            # المسار النهائي نفسه.
+            for _attempt in range(20):
+                staging = dest_dir / f".r-{uuid.uuid4().hex[:8]}"
+                try:
+                    staging.mkdir(parents=True)
+                    break
+                except FileExistsError:
+                    staging = None
+            if staging is None:
+                raise DocumentGenerationError(
+                    "تعذّرت إعادة البناء: تعذّر إنشاء مجلد عمل مؤقّت "
+                    "بجوار المخرجات — لم تُمسّ أي مخرجات قائمة.")
+            longest_name = max(
+                [target.name]
+                + [f"{stem}{suffix}" for suffix in
+                   self._REBUILD_FORMAT_SUFFIXES.values()]
+                + [f"{stem}.infographic.png", f"{stem}.srt",
+                   f"{stem}.vtt"], key=len)
+            projected = (len(os.path.abspath(dest_dir)) + 1
+                         + len(staging.name) + 1 + len(longest_name))
+            short_staged_stem = projected > 240
+            staged_target_name = (
+                f"m{target.suffix}" if short_staged_stem else target.name)
             generator = DocumentGenerator(self.config.document)
             main_staged = self._generate_document(
-                plan, metadata, job_dir / "keyframes", staging / target.name,
+                plan, metadata, job_dir / "keyframes",
+                staging / staged_target_name,
                 generator=generator)
             main_staged = Path(main_staged)
             if not main_staged.is_file() or main_staged.stat().st_size == 0:
@@ -678,14 +708,20 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 export_formats.remove("pdf")
                 required.discard("pdf")
             report: dict = {}
+            try:
+                # مسار مصدر طويل/منقول: is_file قد ترمي OSError طولًا
+                # بدل False؛ غياب المصدر لا يوقف إعادة البناء.
+                source_media = (Path(metadata.path)
+                                if Path(metadata.path).is_file() else None)
+            except (OSError, ValueError):
+                source_media = None
             self._write_exports(
                 plan, metadata, job_dir / "keyframes", main_staged, None,
                 docx_path=(main_staged
                            if main_staged.suffix.lower() == ".docx"
                            else None),
                 transcript=transcript,
-                source_media=(Path(metadata.path)
-                              if Path(metadata.path).is_file() else None),
+                source_media=source_media,
                 study_pack=study_pack,
                 formats_override=export_formats, strict_report=report)
 
@@ -733,8 +769,12 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
 
             # ---- الاستبدال مع تراجع كامل عند أي فشل ----
             committed = self._commit_rebuilt_outputs(
-                staging, staged_files, dest_dir)
-            final = dest_dir / main_staged.name
+                staging, staged_files, dest_dir,
+                staged_stem=staged_stem if short_staged_stem else None,
+                final_stem=stem if short_staged_stem else None)
+            final = dest_dir / (
+                f"{stem}{main_staged.name[len(staged_stem):]}"
+                if short_staged_stem else main_staged.name)
             try:
                 self._update_job_state_after_rebuild(
                     job_dir, metadata, committed, final)
@@ -768,37 +808,53 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
 
     @staticmethod
     def _commit_rebuilt_outputs(staging: Path, staged_files: List[Path],
-                                dest_dir: Path) -> Dict[str, Path]:
+                                dest_dir: Path,
+                                staged_stem: Optional[str] = None,
+                                final_stem: Optional[str] = None
+                                ) -> Dict[str, Path]:
         """يستبدل المخرجات بالبدائل المكتملة، ويتراجع كليًا عند الفشل.
 
         الأصول القائمة تُنقل أولًا إلى نسخة احتياطية داخل staging
         (نفس القرص)؛ فشل نقل أيٍّ منها — كملف مقفول في Word — يوقف
         العملية قبل استبدال أي ملف ويعيد ما نُقل. فشل أثناء إدخال
         الجدد يحذف ما دخل ويعيد الأصول كلها.
+
+        أسماء النسخ الاحتياطية مرقّمة قصيرة (``.b/0``…) لا أسماء
+        المخرجات الطويلة، و``staged_stem``/``final_stem`` يعيدان
+        الجذع الداخلي القصير إلى الاسم النهائي عند الاستبدال فقط
+        (T-17: لا مسار وسيط أطول من النهائي على ويندوز).
         """
-        backup_dir = staging / ".backup"
+
+        def dest_name(staged: Path) -> str:
+            if staged_stem and final_stem \
+                    and staged.name.startswith(staged_stem):
+                return final_stem + staged.name[len(staged_stem):]
+            return staged.name
+
+        backup_dir = staging / ".b"
         backup_dir.mkdir(exist_ok=True)
-        backed_up: List[Path] = []
+        backed_up: List = []          # (dest, backup) بترتيب النقل
         committed: Dict[str, Path] = {}
         try:
-            for staged in staged_files:
-                dest = dest_dir / staged.name
+            for index, staged in enumerate(staged_files):
+                dest = dest_dir / dest_name(staged)
                 if dest.exists():
                     if not dest.is_file() or dest.is_symlink():
                         raise DocumentGenerationError(
                             f"تعذّرت إعادة البناء: «{dest.name}» ليس ملفًا "
                             "عاديًا — لم تُمسّ المخرجات القائمة.")
-                    dest.replace(backup_dir / staged.name)
-                    backed_up.append(dest)
+                    backup = backup_dir / str(index)
+                    dest.replace(backup)
+                    backed_up.append((dest, backup))
             for staged in staged_files:
-                dest = dest_dir / staged.name
+                name = dest_name(staged)
+                dest = dest_dir / name
                 staged.replace(dest)
-                committed[staged.name] = dest
+                committed[name] = dest
         except BaseException as exc:
             for dest in committed.values():
                 dest.unlink(missing_ok=True)
-            for dest in backed_up:
-                backup = backup_dir / dest.name
+            for dest, backup in backed_up:
                 if backup.exists() and not dest.exists():
                     backup.replace(dest)
             if isinstance(exc, DocumentGenerationError):
