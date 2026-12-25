@@ -56,25 +56,83 @@ _MEETING_UI = {
 }
 
 
-def _tokens(words: list[dict], text: str) -> List[str]:
-    tokens = [str(w.get("text", "")).strip("،,;:|()[]{}") for w in words or []]
-    tokens = [t for t in tokens if t]
-    if not tokens and text:
-        tokens = [t.strip("،,;:|()[]{}") for t in text.split()]
-    return [t for t in tokens if t]
+def _entries(words: list[dict], text: str) -> List[dict]:
+    """كلمات OCR مع هندستها إن وُجدت — الحجم جزء من الدليل لا زخرفة."""
+    entries = []
+    for word in words or []:
+        token = str(word.get("text", "")).strip("،,;:|()[]{}")
+        if token:
+            entries.append({"text": token,
+                            "height": float(word.get("height") or 0)})
+    if not entries and text:
+        entries = [{"text": token.strip("،,;:|()[]{}"), "height": 0.0}
+                   for token in text.split()]
+        entries = [entry for entry in entries if entry["text"]]
+    return entries
+
+
+#: أزرار ذاكرة/مسح الحاسبة: حرفان كبيران كأحرف الكنية شكلًا، لكنها
+#: واجهة لا أشخاص. T-15 حيًّا 2026-12-25 على v1.30.22: حاسبة مكبّرة
+#: حُجبت لقطاتها الخمس كلها «شبكة اجتماع» لأن MC/MR/MS/CE بلغت عتبة
+#: الأحرف (≥2) وحدها. الاستبعاد سياقي لا قائمة بيضاء عمياء: لا تُستبعد
+#: إلا حين يجتمع ما لا يجتمع في بطاقات مشاركين — أزرار ذاكرة متعددة
+#: مع M+/M- أو شبكة أرقام/عمليات أو عنوان الحاسبة نفسه. مشارك أحرفه
+#: «MC» وحده في اجتماع يبقى دليلًا كما كان.
+_CALCULATOR_MEMORY = {"MC", "MR", "MS"}
+_CALCULATOR_BUTTONS = _CALCULATOR_MEMORY | {"CE"}
+_CALCULATOR_TITLES = {"calculator", "الحاسبة"}
+
+
+def _calculator_context(tokens: List[str]) -> bool:
+    upper = [token.upper().replace("−", "-").replace("–", "-")
+             for token in tokens]
+    memory = _CALCULATOR_MEMORY & set(upper)
+    operators = {"M+", "M-"} & set(upper)
+    digits = [token for token in upper
+              if token.isdigit() or token in {"+", "-", "=", "%", ".", "÷", "×"}]
+    titled = bool(_CALCULATOR_TITLES & {token.lower() for token in tokens})
+    return bool(
+        (len(memory) >= 2 and operators)
+        or len(memory) >= 3
+        or (len(memory) >= 2 and "CE" in upper and len(digits) >= 4)
+        or (len(memory) >= 1 and "CE" in upper and len(digits) >= 8)
+        or (titled and memory)
+    )
 
 
 def meeting_grid_evidence(words: list[dict], text: str = "") -> dict:
     """دليل شبكة مشاركين من كلمات OCR — ``{"grid": bool, ...}``.
 
-    العتبات: اسمان مقصوصان فأكثر، أو ثلاثة أحرف كنية فأكثر، أو
-    (اسم مقصوص + حرفا كنية)، أو اسما شخص معروفان مع كلمتي واجهة
+    العتبات: اسمان مقصوصان فأكثر، أو أحرفا كنية كبطاقة فأكثر، أو
+    (اسم مقصوص + أحرف كنية)، أو اسما شخص معروفان مع كلمتي واجهة
     اجتماع. اسم مقصوص واحد قد يكون قائمة أسماء عادية يموّهها
     ``redact``؛ التعدّد هو علامة الشبكة.
+
+    «كبطاقة» شرط هندسي: أحرف الكنية على بطاقة بلا صورة أكبر بوضوح من
+    نص الواجهة حولها، بينما اختصار زر صغير (أصغر من وسيط كلمات
+    الواجهة) ليس بطاقة. بلا هندسة/مرجع يبقى الحكم محافظًا كما كان.
     """
-    tokens = _tokens(words, text)
+    entries = _entries(words, text)
+    tokens = [entry["text"] for entry in entries]
     truncated = [t for t in tokens if _TRUNCATED_TILE.match(t)]
-    initials = [t for t in tokens if _INITIALS.match(t)]
+    calculator = _calculator_context(tokens)
+    initials = [entry for entry in entries
+                if _INITIALS.match(entry["text"])
+                and not (calculator
+                         and entry["text"] in _CALCULATOR_BUTTONS)]
+    # مرجع حجم الواجهة: وسيط ارتفاع الكلمات الحرفية الطويلة (عناوين
+    # وأسماء بطاقات وأزرار اجتماع) — أحرف البطاقة تتجاوزه بكثير.
+    reference_heights = sorted(
+        entry["height"] for entry in entries
+        if entry["height"] > 0 and len(entry["text"]) >= 3
+        and any(char.isalpha() for char in entry["text"]))
+    reference = (reference_heights[len(reference_heights) // 2]
+                 if reference_heights else 0.0)
+    tile_initials = [
+        entry for entry in initials
+        if not (reference and entry["height"]
+                and entry["height"] <= 0.85 * reference
+                and entry["height"] < 32)]
     ui = {t.lower() for t in tokens} & _MEETING_UI
     from video.redact import looks_like_person_name
 
@@ -83,14 +141,16 @@ def meeting_grid_evidence(words: list[dict], text: str = "") -> dict:
     # العتبات القديمة (3 أحرف) اشترطت دليلًا أكمل مما يقرأه OCR فعلًا.
     grid = (
         len(truncated) >= 2
-        or len(initials) >= 2
+        or len(tile_initials) >= 2
         or (len(truncated) >= 1 and len(initials) >= 1)
         or (len(names) >= 2 and len(ui) >= 2)
         or (len(truncated) >= 1 and len(ui) >= 2)
     )
     return {"grid": grid, "truncated": len(truncated),
-            "initials": len(initials), "meeting_ui": len(ui),
-            "names": len(names)}
+            "initials": len(initials),
+            "tile_initials": len(tile_initials),
+            "calculator_context": calculator,
+            "meeting_ui": len(ui), "names": len(names)}
 
 
 #: نموذج YuNet المرفق (OpenCV Zoo، رخصة MIT، 232KB). OpenCV 5 حذف

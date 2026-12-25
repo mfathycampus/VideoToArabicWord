@@ -9,8 +9,10 @@
 2. ``video.redact.redact_keyframe(strict=True)`` — أسماء وأفاتار ملاصق.
 3. ``video.sensitive.find_sensitive_boxes`` + ``find_qr_boxes`` —
    هوية/جوال/بريد/IBAN/روابط/QR/قيمة سرّية ظاهرة.
-4. وجوه ``video.faces``: وجه واحد يُطمس موسّعًا، وجهان فأكثر أو شبكة
-   اجتماع تُحجب الصورة كلها.
+4. وجوه ``video.faces`` بالحكم نفسه في مسار الفيديو: وجه/وجوه صغيرة
+   داخل محتوى تُطمس موسّعة وتبقى اللقطة، ووجهان كبيران كبطاقات
+   مشاركين أو وجه مع أحرف كنية/اسم بطاقة مقصوص أو شبكة اجتماع
+   تُحجب الصورة كلها.
 5. ``video.redact.student_table_guard`` — جدول أسماء تعذّر إثبات
    تغطيته يُحجب كله.
 
@@ -187,7 +189,11 @@ class ShotRedactor:
     # ------------------------------------------------------------ التسلسل
     def _sequence(self, path: Path, text: str, words: List[dict],
                   names: List[str]) -> ShotOutcome:
-        from video.faces import expand_face_boxes, meeting_grid_evidence
+        from video.faces import (
+            expand_face_boxes,
+            is_meeting_grid_faces,
+            meeting_grid_evidence,
+        )
         from video.redact import blur_boxes, redact_keyframe, student_table_guard
         from video.sensitive import find_qr_boxes, find_sensitive_boxes
 
@@ -215,13 +221,33 @@ class ShotRedactor:
                 raise _Withhold("sensitive_blur_failed")
             names.extend(tokens)
 
-        # 4) الوجوه وشبكة الاجتماع.
+        # 4) الوجوه وشبكة الاجتماع — الحكم نفسه في
+        # core/pipeline_media._guard_faces حتى لا يختلف المساران:
+        # T-15 على v1.30.22 حجب أي وجهين مهما صغرا، ومرّر وجهًا مع
+        # أحرف كنية بعد طمس الوجه وحده فبقيت الأحرف تعرّف بصاحبها.
         evidence = meeting_grid_evidence(words, str(text))
         faces = self._detect_faces(path)
         if faces is None:
             # غير معروف ≠ لا وجوه. في سجّلني: حجب، لا مرور صامت.
             raise _Withhold("face_detector_unavailable")
-        if evidence.get("grid") or len(faces) >= 2:
+        image_width = 0
+        try:
+            from PIL import Image
+
+            with Image.open(path) as image:
+                image_width = image.width
+        except Exception:                       # noqa: BLE001
+            image_width = 0
+        tile_with_face = bool(faces) and (
+            evidence.get("initials", 0) >= 1
+            or evidence.get("truncated", 0) >= 1)
+        if (evidence.get("grid") or tile_with_face
+                or is_meeting_grid_faces(faces, image_width)):
+            # أعداد فقط في السجل — لا نص مكتشف — حتى يُشخَّص الحجب
+            # التالي من سببه لا من تخمين (حاسبة أم اجتماع أم كاشف).
+            logger.info(
+                "سجّلني: حُجبت لقطة شبكة اجتماع "
+                f"(دليل {evidence}، وجوه {len(faces)}).")
             raise _Withhold("meeting_grid")
         face_count = 0
         if faces:
