@@ -157,29 +157,32 @@ def _config(send_images=True, anonymize=True, withhold=True):
                                  withhold_sensitive_screens=withhold))
 
 
-def test_consent_no_longer_claims_images_are_never_sent():
-    """كانت: «الفيديو والصوت والصور لا تُرسل إطلاقًا» — ثم أُرسلت 87 لقطة."""
+def test_consent_says_text_only_and_images_never_sent():
+    """قرار النص-فقط: الصور تُقرأ محليًا ويُرسل نصّها فقط."""
     from utils.egress_notice import describe_egress
 
     text = describe_egress(_config(), "Claude API")
-    assert "لقطات الشاشة" in text
-    assert "الصور لا تُرسل" not in text
-    assert "شاشات تسجيل الدخول لا تُرسل" in text
-    assert "لا يُرسل الفيديو ولا الصوت" in text
+    assert "نصّ الشاشة المقروء محليًا" in text
+    assert "لا يُرسل الفيديو ولا الصوت ولا صور الشاشة" in text
+    assert "شاشات تسجيل الدخول والحساسة محجوبة" in text
 
 
-def test_consent_for_text_only_does_not_mention_screenshots():
+def test_consent_text_only_even_with_saved_send_images_setting():
+    """إعداد محفوظ قديم send_images=True لا يغيّر النطاق: نص فقط."""
     from utils.egress_notice import describe_egress
 
-    text = describe_egress(_config(send_images=False), "Claude API")
-    assert "لقطات" not in text and "نصّ التفريغ" in text
+    for saved in (True, False):
+        text = describe_egress(_config(send_images=saved), "Claude API")
+        assert "نصّ التفريغ" in text
+        assert "لقطات الشاشة المختارة" not in text
+        assert "صور الشاشة" in text  # في جملة «لا تُرسل» الصريحة
 
 
-def test_consent_warns_when_images_go_unredacted_and_names_the_study_provider():
+def test_consent_warns_anonymize_off_and_names_the_study_provider():
     from utils.egress_notice import describe_egress
 
     text = describe_egress(_config(anonymize=False), "Claude API", "OpenAI")
-    assert "دون طمس" in text
+    assert "إخفاء الأسماء معطّل" in text
     assert "«OpenAI»" in text and "الحزمة التعليمية" in text
 
 

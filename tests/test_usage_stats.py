@@ -32,6 +32,8 @@ def test_record_job_appends_one_line_with_config_features(tmp_path):
     config = AppConfig()
     config.rewrite.enabled = True
     config.rewrite.send_images = True
+    config.rewrite.provider = "ollama"       # المرئي محلي فقط
+    config.rewrite.base_url = "http://127.0.0.1:11434"
     stats.record_job(config, job_dir, "completed", 600.0, directory=tmp_path / "s")
     lines = (tmp_path / "s" / stats.LEDGER_FILENAME).read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1

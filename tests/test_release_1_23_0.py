@@ -143,7 +143,8 @@ def _vision_plan(tmp_path, monkeypatch, *, is_local, inconclusive_ids):
     for frame in frames:
         frame.privacy_scanned = True
         frame.ocr_inconclusive = frame.image_id in inconclusive_ids
-    fake = FakeVision([REPLY])
+    fake = FakeVision([REPLY] + [{"title": "قسم", "summary": "",
+                                  "paragraphs": ["فقرة."]}] * 5)
     fake.info = ProviderInfo(name="anthropic", label_ar="Claude", is_local=is_local,
                              privacy_note="")
     monkeypatch.setattr(providers, "provider_from_settings", lambda s: fake)
@@ -168,11 +169,11 @@ def _vision_plan(tmp_path, monkeypatch, *, is_local, inconclusive_ids):
     return host, images
 
 
-def test_inconclusive_frames_never_reach_a_cloud_provider(tmp_path, monkeypatch):
+def test_no_frames_reach_a_cloud_provider(tmp_path, monkeypatch):
+    """قرار النص-فقط: صفر صورة سحابيًا، لا «غير الحاسم» وحده."""
     host, images = _vision_plan(tmp_path, monkeypatch, is_local=False,
                                 inconclusive_ids={2})
-    assert images == 2
-    assert any("فحصٌ غير" in n and "Claude" in n for n in host._plan_notes)
+    assert images == 0
 
 
 def test_local_provider_still_sees_inconclusive_frames(tmp_path, monkeypatch):

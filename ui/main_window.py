@@ -665,16 +665,16 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         timeout_row.addStretch(1)
         rewrite_layout.addLayout(timeout_row)
 
-        # الوضع المرئي: اللقطات صورًا مع الكلام — دليلٌ بخطوات مرقّمة.
+        # الوضع المرئي المحلي: اللقطات صورًا لنموذج على الجهاز وحده.
+        # الصور لا تخرج أبدًا؛ للسحابة يذهب نص التفريغ ونص OCR فقط.
         self.vision_check = QCheckBox(
-            "كتابة المستند من لقطات الشاشة والكلام معًا")
+            "كتابة المستند من لقطات الشاشة والكلام معًا (محليًا فقط)")
         self.vision_check.setChecked(bool(getattr(self.config.rewrite, "send_images", True)))
         self.vision_check.setToolTip(
-            "دليل مصوّر بخطوات: تُرسل اللقطات المختارة مع النص. "
-            "يرى النموذج الشاشة نفسها فيسمّي القوائم والأزرار كما تظهر، ويعمل "
-            "على تسجيلات بلا صوت. تُموَّه أسماء الأشخاص في اللقطات قبل "
-            "إرسالها حين يكون «إخفاء الأسماء» مفعّلًا، ولا تُرسل لقطةٌ لم تُفحص "
-            "— إلا إن فعّلت الجهة rewrite.send_unredacted_images.")
+            "يعمل مع نموذج مرئي على جهازك نفسه (مثل Ollama محلي): يرى "
+            "الشاشة فيسمّي القوائم والأزرار كما تظهر. الصور لا تُرسل إلى "
+            "أي مزوّد سحابي أبدًا — عند المعالجة السحابية تُقرأ اللقطات "
+            "محليًا ويُرسل نصّها (OCR) مع نص التفريغ فقط.")
         def _vision_toggled(state) -> None:
             self.config.rewrite.send_images = self.vision_check.isChecked()
             self._refresh_privacy_header()
@@ -1862,8 +1862,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
     def _refresh_privacy_header(self) -> None:
         """الوعد في الشريط العلوي يطابق ما يحدث فعلًا.
 
-        كان ثابتًا «المعالجة على جهازك بالكامل» وعنوان النافذة «محلي
-        بالكامل» — والوضع المرئي يرسل لقطات الشاشة إلى مزوّدٍ سحابي.
+        النص وحده قد يخرج لمزوّد سحابي عند تفعيل المعالجة؛ الصوت
+        والفيديو والصور لا تخرج أبدًا، والشريط يقول ذلك كما هو.
         """
         label = getattr(self, "privacy_header", None)
         if label is None:
@@ -1872,9 +1872,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         labels = cloud_egress_labels(self.config)
         parts = []
         if labels["rewrite"]:
-            parts.append("الصياغة" + (" ولقطات الشاشة"
-                                      if self.config.rewrite.send_images
-                                      else ""))
+            parts.append("نص الصياغة")
         if labels["study"]:
             parts.append("الحزمة التعليمية")
         if labels["translation"]:
@@ -1889,10 +1887,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             label.setText("التفريغ على جهازك · " + " و".join(parts)
                           + " إلى مزوّد سحابي")
             label.setToolTip(
-                "يُرسل نص التفريغ" +
-                (" واللقطات المختارة" if labels["rewrite"]
-                 and self.config.rewrite.send_images else "") +
-                " بعد تنقية الأسرار. لا يُرسل الفيديو ولا الصوت.")
+                "يُرسل نص التفريغ ونص الشاشة المقروء محليًا بعد تنقية "
+                "الأسرار. لا يُرسل الفيديو ولا الصوت ولا صور الشاشة.")
 
     def _build_logo_box(self) -> QGroupBox:
         """شعار المخرجات: Word وPDF وصفحة الويب والشرائح — اختيارٌ واحد.

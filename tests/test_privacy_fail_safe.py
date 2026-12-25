@@ -158,13 +158,16 @@ def test_withhold_only_does_not_send_unscanned_images(tmp_path, monkeypatch):
 
     for frame in frames:
         frame.privacy_scanned = True
-    fake2 = FakeVision([REPLY])
+    # حتى بعد الفحص: سحابيًا لا صور أبدًا، الصياغة نصّية.
+    fake2 = FakeVision([{"title": "قسم", "summary": "",
+                         "paragraphs": ["فقرة."]}] * 5)
     fake2.info = fake.info
     monkeypatch.setattr(providers, "provider_from_settings", lambda s: fake2)
     plan = Host()._build_plan(_transcript([(1.0, "نص")]), frames,
                               tmp_path / "ملف.mp4", Meta(), lambda *a: None,
                               images_dir=tmp_path)
-    assert plan.generated_by.endswith("+vision")
+    assert not plan.generated_by.endswith("+vision")
+    assert all(isinstance(call[1], str) for call in fake2.calls)
 
 
 
@@ -211,7 +214,7 @@ def test_low_confidence_login_words_still_count():
     assert classify_screen(_privacy_text("", words)) == ["login"]
 
 
-def test_override_is_announced_when_images_are_sent(tmp_path, monkeypatch):
+def test_override_keeps_unredacted_in_document_but_never_sends(tmp_path, monkeypatch):
     from ai import providers
     from config.settings import AppConfig
     from core.pipeline_outputs import OutputsMixin
@@ -220,7 +223,8 @@ def test_override_is_announced_when_images_are_sent(tmp_path, monkeypatch):
     frames = _frames(tmp_path, 2)
     for frame in frames:
         frame.privacy_scanned = True                   # فُحصت ولم تُموَّه
-    fake = FakeVision([REPLY])
+    fake = FakeVision([{"title": "قسم", "summary": "",
+                        "paragraphs": ["فقرة."]}] * 5)
     fake.info = ProviderInfo(name="anthropic", label_ar="Claude", is_local=False,
                              privacy_note="")
     monkeypatch.setattr(providers, "provider_from_settings", lambda s: fake)
@@ -238,5 +242,6 @@ def test_override_is_announced_when_images_are_sent(tmp_path, monkeypatch):
     host = Host()
     plan = host._build_plan(_transcript([(1.0, "نص")]), frames, tmp_path / "ملف.mp4",
                             Meta(), lambda *a: None, images_dir=tmp_path)
-    assert plan.generated_by.endswith("+vision")
-    assert any("دون تمويه" in n for n in host._plan_notes)
+    assert not plan.generated_by.endswith("+vision")
+    assert all(isinstance(call[1], str) for call in fake.calls)  # لا صور
+    assert any("send_unredacted_images" in n for n in host._plan_notes)

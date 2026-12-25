@@ -153,11 +153,16 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         """مرشّحو لقطات أوسع حين يختار نموذجٌ مرئيّ ما يدخل المستند.
 
         قيود الاختيار الصارمة (تشابه 0.93) صُمّمت لمستندٍ يطبع كل لقطة
-        مختارة. حين يكتب المستندَ المؤلّفُ المرئي، هو من يستبعد المكرّر
-        ويعلن ذلك؛ وتضييق المرشّحين قبله يُسقط الخطوات نفسها.
+        مختارة. حين يكتب المستندَ المؤلّفُ المرئي المحلي، هو من يستبعد
+        المكرّر ويعلن ذلك؛ وتضييق المرشّحين قبله يُسقط الخطوات نفسها.
+        للمزوّد السحابي لا توسيع: الصور لا تخرج، وكل لقطة مختارة تدخل
+        المستند المحلي كما هي.
         """
+        from ai.providers import settings_is_local
+
         rewrite = self.config.rewrite
-        if not (rewrite.enabled and getattr(rewrite, "send_images", False)):
+        if not (rewrite.enabled and getattr(rewrite, "send_images", False)
+                and settings_is_local(rewrite)):
             return
         frames = self.config.frames
         self.config.frames = frames.model_copy(update={
@@ -210,7 +215,12 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                     self.config.scene_detection.model_dump(mode="json"),
                 Stage.KEYFRAMES: {
                     "frames": self.config.frames.model_dump(mode="json"),
-                    "redact": self._images_may_leave(),
+                    # البصمة القديمة بمعناها القديم لقبول الكاش مرة واحدة.
+                    "redact": bool(
+                        self.config.rewrite.enabled
+                        and getattr(self.config.rewrite, "send_images", False)
+                        and getattr(self.config.document,
+                                    "anonymize_names", False)),
                     "anonymize_names": getattr(
                         self.config.document, "anonymize_names", False),
                     "withhold_sensitive": getattr(
@@ -243,7 +253,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 self.config.scene_detection.model_dump(mode="json"),
             Stage.KEYFRAMES: {
                 "frames": self.config.frames.model_dump(mode="json"),
-                "redact": self._images_may_leave(),
+                "redact": self._screen_text_needed(),
                 "anonymize_names": getattr(
                     self.config.document, "anonymize_names", False),
                 "withhold_sensitive": getattr(

@@ -1,9 +1,11 @@
 """نصّ الموافقة قبل التشغيل — مبنيٌّ من الإعداد الفعلي لا مكتوبٌ ثابتًا.
 
-رُصد (1.16.3): رسالة «تأكيد الإرسال إلى خدمة خارجية» تقول «الفيديو والصوت
-والصور لا تُرسل إطلاقًا»، والوضع المرئي مفعّل افتراضيًّا يرسل اللقطات. في
-تسجيلٍ حقيقي وافق المستخدم على تلك الرسالة ثم أُرسلت 87 لقطة شاشة.
-الرسالة كُتبت قبل الوضع المرئي ولم تُحدَّث معه — فصارت هنا دالّةً تُختبر.
+قرار الخصوصية (2026-12-25): الصوت والفيديو والصور لا تخرج من الجهاز؛
+الذي قد يخرج للمعالجة بالذكاء الاصطناعي هو النص وحده — نص التفريغ
+ونص الشاشة المقروء محليًا بـOCR. كان الوضع المرئي يرسل اللقطات
+افتراضيًا، فأُلغي إرسالها سحابيًا في الكود (حارس حدود شبكة في
+``ai.providers.reject_cloud_images`` وخادم المُدار يرفض كتل الصور)،
+وهذه الرسالة تقول ذلك صراحةً وتُختبر.
 """
 from __future__ import annotations
 
@@ -20,59 +22,56 @@ def describe_egress(config, rewrite_label: Optional[str] = None,
     """
     rewrite = config.rewrite
     document = config.document
-    images = bool(getattr(rewrite, "send_images", False))
     anonymize = bool(getattr(document, "anonymize_names", False))
     withhold = bool(getattr(document, "withhold_sensitive_screens", True))
 
     lines = []
     if rewrite_label:
         lines += [f"سيُرسل إلى «{rewrite_label}»:",
-                  "• نصّ التفريغ كاملًا، لإعادة صياغته."]
-    if images and rewrite_label:
-        lines.append("• لقطات الشاشة المختارة (الوضع المرئي) مع النص.")
-        if anonymize:
-            lines.append("  تُطمس فيها قبل الإرسال: أسماء الأشخاص والبريد، وصفوف "
-                         "أرقام الهوية، ومسارات الملفات، وما بعد اسم الموقع في "
-                         "الروابط. والطمس تقديري وقد يفوته شيء.")
-        else:
-            lines.append("  دون طمس — «إخفاء الأسماء» معطّل.")
+                  "• نصّ التفريغ كاملًا، لإعادة صياغته.",
+                  "• نصّ الشاشة المقروء محليًا من اللقطات (OCR)، "
+                  "ليفهم النموذج ما ظهر على الشاشة."]
         if withhold:
-            lines.append("  شاشات تسجيل الدخول لا تُرسل ولا تدخل المستند.")
+            lines.append("  شاشات تسجيل الدخول والحساسة محجوبة: لا يدخل "
+                         "نصّها ولا صورتها المستند ولا الإرسال.")
         if getattr(rewrite, "send_unredacted_images", False):
-            # 1.22.3: الاستثناء كان يُذكر في موافقة «معين المُدار» وحدها.
-            lines.append("  ⚠ إعداد جهتك (send_unredacted_images) مفعّل: اللقطات التي "
-                         "لم تُفحص أو لم تُطمس تُرسل كما هي وتبقى في المستند.")
+            lines.append("  ⚠ إعداد جهتك (send_unredacted_images) مفعّل: "
+                         "لقطات لم تُفحص أو لم تُطمس قد تبقى في المستند "
+                         "المحلي — لكن الصور لا تُرسل في أي حال.")
     if study_label:
-        lines.append(f"• نصّ التفريغ إلى «{study_label}» لبناء الحزمة التعليمية.")
+        lines.append(f"• نصّ التفريغ ونصّ الشاشة المقروء محليًا إلى "
+                     f"«{study_label}» لبناء الحزمة التعليمية.")
     if translation_label:
         lines.append(
             f"• بطاقات الترجمة النصية إلى «{translation_label}» لترجمتها.")
     lines.append(
         "تُنقّى الأسرار من النص قبل الإرسال دائمًا"
-        + ("، وتُحذف الأسماء المعروفة عند تفعيل إخفاء الأسماء."
+        + ("، وتُحذف الأسماء المعروفة عند تفعيل إخفاء الأسماء. "
+           "التنقية تقديرية وقد يفوتها شيء."
            if anonymize else "؛ وإخفاء الأسماء معطّل حاليًا."))
     lines.append("")
-    lines.append("لا يُرسل الفيديو ولا الصوت.")
+    lines.append("لا يُرسل الفيديو ولا الصوت ولا صور الشاشة — الصور "
+                 "تُقرأ على جهازك ويُرسل نصّها فقط.")
     override = bool(getattr(rewrite, "send_unredacted_images", False))
-    # 1.23.0: الجملة كانت تَعِد بأن صور المستند مطموسة كلّها ولو فُعّل الاستثناء
-    # الذي حذّرت منه قبل سطرين — وعدٌ يناقض التحذير.
-    if rewrite_label and images and anonymize and not override:
+    if anonymize and not override:
         tail = "، والصور في المستند هي النسخ المطموسة نفسها."
-    elif rewrite_label and images and anonymize:
+    elif anonymize:
         tail = ("، وقد يضمّ المستند لقطاتٍ لم تُفحص أو لم تُطمس بإعداد جهتك — "
                 "راجعها قبل التوزيع.")
     else:
         tail = "."
-    lines.append("النص الخام يبقى على جهازك" + tail)
-    if rewrite_label and images:
-        lines.append("لإرسال النص وحده: ألغِ «كتابة المستند من لقطات الشاشة».")
+    lines.append("النص الخام واللقطات تبقى على جهازك" + tail)
     lines.append("")
     lines.append("هل توافق؟")
     return "\n".join(lines)
 
 
 def _settings_label(settings) -> Optional[str]:
-    """اسم الوجهة إن كانت سحابية (Ollama البعيد سحابي)، وإلا None."""
+    """اسم الوجهة إن كانت سحابية (البعيد سحابي)، وإلا None للمحلي."""
+    from ai.providers import settings_is_local
+
+    if settings_is_local(settings):
+        return None
     provider = str(getattr(settings, "provider", "") or "")
     if provider == "maeen_managed":
         return "معين المُدار"
@@ -80,9 +79,7 @@ def _settings_label(settings) -> Optional[str]:
         from urllib.parse import urlsplit
         host = (urlsplit(str(getattr(settings, "base_url", "") or ""))
                 .hostname or "").lower()
-        if host in ("", "localhost", "127.0.0.1", "::1"):
-            return None
-        return f"Ollama بعيد ({host})"
+        return f"Ollama بعيد ({host})" if host else "Ollama بعيد"
     return provider or None
 
 
@@ -108,13 +105,18 @@ def cloud_egress_labels(config) -> dict:
 
 
 def egress_fingerprint(config, labels: dict) -> str:
-    """بصمة نطاق الموافقة: تتغير بتغير وجهة أو نوع بيانات فيُعاد السؤال."""
+    """بصمة نطاق الموافقة: تتغير بتغير وجهة أو نوع بيانات فيُعاد السؤال.
+
+    ``images`` صارت ``False`` دائمًا للسحابة بعد قرار النص-فقط، فمن
+    وافق قديمًا على إرسال لقطات يُسأل من جديد على النطاق الأضيق.
+    """
     import hashlib
     import json
     rewrite = config.rewrite
     payload = {
         "labels": labels,
-        "images": bool(getattr(rewrite, "send_images", False)),
+        "images": False,
+        "screen_text": True,
         "unredacted": bool(getattr(rewrite, "send_unredacted_images", False)),
         "anonymize": bool(getattr(config.document, "anonymize_names", False)),
     }
