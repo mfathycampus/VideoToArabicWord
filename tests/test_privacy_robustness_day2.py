@@ -15,6 +15,7 @@ from config.schemas import (AudioSegment, DocumentBlock, DocumentPlan,
                             DocumentSection, StudyPack, Flashcard,
                             GlossaryTerm, TranscriptionResult, VideoMetadata)
 from config.settings import AppConfig, DocumentConfig
+from core.exceptions import DocumentGenerationError
 from document.exporters import ExportContext, write_exports
 from document.privacy import atomic_write_text
 from utils.cancellation import CancellationToken
@@ -225,16 +226,29 @@ def _job(tmp_path, tag, keyframes="missing", fig="original.jpg"):
 
 
 @pytest.mark.parametrize("keyframes", ["missing", "unsafe", "corrupt"])
-def test_rebuild_fail_closed_without_safe_manifest(tmp_path, keyframes):
+def test_rebuild_fail_closed_without_safe_manifest(
+        tmp_path, keyframes, monkeypatch):
+    # عقد PR #130: بلا إثبات فحص تُعاد إعادة فحص اللقطة قبل البوابة؛
+    # وإن تعذّر الإثبات (هنا فحص لا يثبت شيئًا، كما عند غياب
+    # Tesseract) تتوقف إعادة البناء صراحة قبل لمس أي مخرج — لا
+    # نجاح صامت بمخرجات بلا صور، ولا تمرير للقطة غير مفحوصة.
+    # تثبيت الفحص بمحاكاة يجعل الحكم مستقلًا عن توفر Tesseract على
+    # منصة CI (كان ينجح على Ubuntu ويفشل على Windows).
+    from core.pipeline import VideoToDocPipeline
+
+    monkeypatch.setattr(
+        VideoToDocPipeline, "_run_ocr",
+        lambda self, keyframes_, images_dir, cancel_token, emit: None)
     job = _job(tmp_path, "job", keyframes)
     original = (job / "keyframes" / "original.jpg").read_bytes()
-    out = _pipeline(tmp_path).rebuild_document(job)
-    assert not _contains(out, original)
-    assert not _contains(out, MARK)
-    assert not _contains(out, NAME)
-    srt = next(job.glob("*.srt"))
-    assert NAME not in srt.read_text(encoding="utf-8")
-    assert "05551234567" not in srt.read_text(encoding="utf-8")
+    with pytest.raises(DocumentGenerationError) as excinfo:
+        _pipeline(tmp_path).rebuild_document(job)
+    assert "لم تُمسّ المخرجات القائمة" in str(excinfo.value)
+    assert "إثبات فحص" in str(excinfo.value)
+    # لا مخرج جديد أُنشئ، واللقطة الأصلية كما هي على القرص.
+    assert not list(job.glob("*.docx"))
+    assert not list(job.glob("*.srt"))
+    assert (job / "keyframes" / "original.jpg").read_bytes() == original
 
 
 def test_rebuild_safe_figure_stripped_of_exif(tmp_path):

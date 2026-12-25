@@ -304,3 +304,150 @@ def test_rebuild_long_arabic_name_deep_path_windows_budget(tmp_path):
     assert state["artifacts"]["document"]["filename"] == f"{stem}.docx"
     assert state["artifacts"]["export_infographic_html"]["filename"] == \
         f"{stem}.infographic.html"
+
+
+# ---------------------------------------------------------------------
+# v1.30.23 حيًّا (2026-12-25 19:29): إعادة بناء لعبة العجلة نجحت
+# كتابةً وأسقطت كل اللقطات — docx ‏2,787,638→47,772 بصفر صورة،
+# وhtml/pptx/pdf/scorm كذلك — واستبدلت مخرجات غنية بالصور بنسخ
+# بلا صور بصمت. السبب: بوابة إعادة البناء تحجب جماعيًّا عند غياب
+# إثبات الفحص (بيان قديم/مفقود/بصمة غير مطابقة) بينما التوليد
+# الأصلي لا يحجب جماعيًّا عند غياب البيان. العقد الآن: إعادة فحص
+# اللقطات لبناء الإثبات قبل البوابة، وإن تعذّر الإثبات توقّف صريح
+# يحفظ المخرجات القائمة حرفيًّا — لا نسخ بلا صور فوق نسخ بالصور.
+# ---------------------------------------------------------------------
+
+def _fake_scan(self, keyframes, images_dir, cancel_token, emit):
+    """محاكاة فحص OCR ناجح: أعلام + بصمة بايتات ما بعد الفحص.
+
+    الفحص الحقيقي (_run_ocr) يحتاج Tesseract؛ ما يُختبر هنا عقد
+    إعادة البناء: طلب الفحص قبل البوابة، حفظ بيانه، وبقاء الصور
+    في كل صيغة — لا جودة OCR نفسها (لها اختباراتها).
+    """
+    for kf in keyframes:
+        kf.privacy_scanned = True
+        kf.redacted = True
+        kf.redaction_failed = False
+        kf.ocr_inconclusive = False
+        kf.sensitive = []
+        kf.checksum = hashlib.sha256(
+            (Path(images_dir) / kf.filename).read_bytes()
+        ).hexdigest()[:16]
+
+
+def _assert_images_everywhere(job: Path) -> None:
+    import zipfile
+
+    with zipfile.ZipFile(job / "game.docx") as archive:
+        assert [n for n in archive.namelist()
+                if n.startswith("word/media/")], "docx بلا صور"
+    assert "data:image" in (job / "game.html").read_text(
+        encoding="utf-8"), "html بلا صور"
+    with zipfile.ZipFile(job / "game.pptx") as archive:
+        assert [n for n in archive.namelist()
+                if n.startswith("ppt/media/")], "pptx بلا صور"
+    with zipfile.ZipFile(job / "game.scorm.zip") as archive:
+        assert [n for n in archive.namelist()
+                if n.startswith("media/")], "scorm بلا صور"
+    assert "data:image" in (job / "game.infographic.html").read_text(
+        encoding="utf-8"), "إنفوجرافيك بلا صور"
+
+
+def test_rebuild_legacy_manifest_without_proof_rescans_and_keeps_images(
+        tmp_path, monkeypatch):
+    """بيان مهمة قديمة: لا أعلام فحص ولا بصمة — كان يحجب الكل."""
+    job = _job(tmp_path)
+    payload = json.loads((job / "keyframes.json").read_text(
+        encoding="utf-8"))
+    for entry in payload["keyframes"]:
+        for key in ("checksum", "redacted", "privacy_scanned",
+                    "redaction_failed", "ocr_inconclusive", "sensitive"):
+            entry.pop(key, None)
+    (job / "keyframes.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    from core.pipeline import VideoToDocPipeline
+
+    monkeypatch.setattr(VideoToDocPipeline, "_run_ocr", _fake_scan)
+    result = _pipeline(tmp_path).rebuild_document(job)
+
+    assert result == job / "game.docx"
+    _assert_images_everywhere(job)
+    # الإثبات الجديد محفوظ في البيان لبناء لاحق بلا إعادة فحص.
+    saved = json.loads((job / "keyframes.json").read_text(
+        encoding="utf-8"))["keyframes"][0]
+    assert saved["privacy_scanned"] and saved["redacted"]
+    assert saved["checksum"]
+
+
+def test_rebuild_missing_manifest_rescans_and_keeps_images(
+        tmp_path, monkeypatch):
+    """لا بيان أصلًا: التوليد الأصلي أخرج الصور، وإعادة البناء كانت تمحوها."""
+    job = _job(tmp_path)
+    (job / "keyframes.json").unlink()
+
+    from core.pipeline import VideoToDocPipeline
+
+    monkeypatch.setattr(VideoToDocPipeline, "_run_ocr", _fake_scan)
+    _pipeline(tmp_path).rebuild_document(job)
+
+    _assert_images_everywhere(job)
+    assert (job / "keyframes.json").is_file()
+
+
+def test_rebuild_unprovable_figures_abort_and_preserve_originals(
+        tmp_path, monkeypatch):
+    """تعذّر الفحص (لا Tesseract): إيقاف صريح، والأصول كما هي حرفيًّا."""
+    job = _job(tmp_path)
+    (job / "keyframes.json").unlink()
+    before = {name: (job / name).read_bytes() for name in EXPECTED}
+    state_before = (job / "job_state.json").read_bytes()
+
+    from core.pipeline import VideoToDocPipeline
+
+    # فحص لا يثبت شيئًا — كما يحدث عند غياب Tesseract.
+    monkeypatch.setattr(
+        VideoToDocPipeline, "_run_ocr",
+        lambda self, keyframes, images_dir, cancel_token, emit: None)
+    with pytest.raises(DocumentGenerationError) as excinfo:
+        _pipeline(tmp_path).rebuild_document(job)
+
+    assert "لم تُمسّ المخرجات القائمة" in str(excinfo.value)
+    assert "إثبات فحص" in str(excinfo.value)
+    for name, content in before.items():
+        assert (job / name).read_bytes() == content, name
+    assert (job / "job_state.json").read_bytes() == state_before
+    assert not list(job.glob(".r-*")), "بقي مجلد staging"
+    assert not list(job.glob("stale-*"))
+
+
+def test_rebuild_proven_sensitive_figure_still_withheld_alone(
+        tmp_path):
+    """حساسية مثبتة بفحص حقيقي: تُحجب وحدها ولا توقف البناء ولا تتسرب."""
+    import base64
+    import io
+    import re
+    import zipfile
+
+    job = _job(tmp_path)
+    payload = json.loads((job / "keyframes.json").read_text(
+        encoding="utf-8"))
+    payload["keyframes"][0]["sensitive"] = ["login"]
+    (job / "keyframes.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    _pipeline(tmp_path).rebuild_document(job)
+
+    # لوجو «معين» صورة مشروعة في الغلاف؛ الممنوع هو لقطة الاختبار
+    # الحساسة نفسها (800×450)، لا كل صورة في المخرج.
+    with zipfile.ZipFile(job / "game.docx") as archive:
+        sizes = [Image.open(io.BytesIO(archive.read(name))).size
+                 for name in archive.namelist()
+                 if name.startswith("word/media/")]
+    assert (800, 450) not in sizes
+    html = (job / "game.html").read_text(encoding="utf-8")
+    html_sizes = [
+        Image.open(io.BytesIO(base64.b64decode(data))).size
+        for data in re.findall(
+            r"data:image/[^;]+;base64,([A-Za-z0-9+/=]+)", html)]
+    assert (800, 450) not in html_sizes
