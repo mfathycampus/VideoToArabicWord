@@ -62,10 +62,15 @@ def _entries(words: list[dict], text: str) -> List[dict]:
     for word in words or []:
         token = str(word.get("text", "")).strip("،,;:|()[]{}")
         if token:
-            entries.append({"text": token,
-                            "height": float(word.get("height") or 0)})
+            entries.append({
+                "text": token,
+                "height": float(word.get("height") or 0),
+                "left": float(word.get("left") or 0),
+                "top": float(word.get("top") or 0),
+                "width": float(word.get("width") or 0)})
     if not entries and text:
-        entries = [{"text": token.strip("،,;:|()[]{}"), "height": 0.0}
+        entries = [{"text": token.strip("،,;:|()[]{}"), "height": 0.0,
+                    "left": 0.0, "top": 0.0, "width": 0.0}
                    for token in text.split()]
         entries = [entry for entry in entries if entry["text"]]
     return entries
@@ -81,6 +86,8 @@ def _entries(words: list[dict], text: str) -> List[dict]:
 _CALCULATOR_MEMORY = {"MC", "MR", "MS"}
 _CALCULATOR_BUTTONS = _CALCULATOR_MEMORY | {"CE"}
 _CALCULATOR_TITLES = {"calculator", "الحاسبة"}
+#: مؤشرات نظام لا أشخاص: لغة الإدخال وفترة الساعة في شريط المهام.
+_OS_INDICATOR_INITIALS = {"EN", "AR", "AM", "PM"}
 
 
 def _calculator_context(tokens: List[str]) -> bool:
@@ -97,6 +104,12 @@ def _calculator_context(tokens: List[str]) -> bool:
         or (len(memory) >= 2 and "CE" in upper and len(digits) >= 4)
         or (len(memory) >= 1 and "CE" in upper and len(digits) >= 8)
         or (titled and memory)
+        # قصّ خطوة «Seven» في T-15 (v1.30.25): صف الذاكرة خارج القصّ
+        # أو غير مقروء فبقي CE وحده أحرفَ كنية وحُجبت الخطوة شبكةَ
+        # اجتماع. شبكة أرقام/عمليات كثيفة مع CE لا تكون بطاقات
+        # مشاركين أبدًا — الأرقام المنفردة بهذا العدد توقيع حاسبة.
+        or ("CE" in upper and len(digits) >= 8)
+        or (len(digits) >= 12 and ("=" in upper or "%" in upper))
     )
 
 
@@ -118,6 +131,12 @@ def meeting_grid_evidence(words: list[dict], text: str = "") -> dict:
     calculator = _calculator_context(tokens)
     initials = [entry for entry in entries
                 if _INITIALS.match(entry["text"])
+                # مؤشرات نظام التشغيل (لغة لوحة المفاتيح/الساعة) أحرف
+                # كبيرة منفردة في كل لقطة ويندوز تقريبًا؛ عدّها أحرف
+                # كنية مع وجه أفاتار صغير حجب خطوة حاسبة نظيفة
+                # «شبكة اجتماع» (T-15). مشارك أحرفه EN/AM وحده لا
+                # يُثبت شبكة أصلًا، وبقية الأدلة قائمة إن كانت شبكة.
+                and entry["text"] not in _OS_INDICATOR_INITIALS
                 and not (calculator
                          and entry["text"] in _CALCULATOR_BUTTONS)]
     # مرجع حجم الواجهة: وسيط ارتفاع الكلمات الحرفية الطويلة (عناوين
@@ -163,7 +182,16 @@ def meeting_grid_evidence(words: list[dict], text: str = "") -> dict:
             "tile_initials": len(tile_initials),
             "large_tile_initials": len(large_tile_initials),
             "calculator_context": calculator,
-            "meeting_ui": len(ui), "names": len(names)}
+            "meeting_ui": len(ui), "names": len(names),
+            # صناديق الأحرف بهندسة OCR: وجه + أحرف بلا دليل شبكة
+            # يُطمسان معًا وتبقى اللقطة، بدل حجبها كلها (T-15 Seven)
+            # أو تمرير الأحرف تعرّف بصاحبها بعد طمس الوجه وحده.
+            "initials_boxes": [
+                {"left": int(entry["left"]), "top": int(entry["top"]),
+                 "width": int(entry["width"]),
+                 "height": int(entry["height"])}
+                for entry in tile_initials
+                if entry["width"] > 0 and entry["height"] > 0]}
 
 
 #: نموذج YuNet المرفق (OpenCV Zoo، رخصة MIT، 232KB). OpenCV 5 حذف
@@ -282,6 +310,12 @@ def _views(image):
 
     height, width = image.shape[:2]
     yield image, 0, 0, 1.0
+    # تكبير: وجه أفاتار صغير (~20px في شريط/زاوية، T-15 لقطة 1 على
+    # v1.30.25 بقي ظاهرًا) دون حدّ التقاط النموذج بالحجم المطلق؛
+    # تكبير الإطار 2× يجعله بحجم وجه بطاقة. سقف العرض يحفظ الأداء.
+    if width <= 2000:
+        yield cv2.resize(image, (width * 2, height * 2),
+                         interpolation=cv2.INTER_CUBIC), 0, 0, 0.5
     for target in (1280, 800):
         if width > target:
             scale = target / width
@@ -324,9 +358,10 @@ def detect_faces(image_path: Path) -> Optional[List[dict]]:
                     "top": max(0, int(offset_y + face[1] * back)),
                     "width": int(face[2] * back),
                     "height": int(face[3] * back)}
-                # وجه أصغر من 1.2٪ من عرض اللقطة غالبًا أيقونة/صورة
-                # داخل شريحة؛ بطاقة مشارك حقيقية أكبر من ذلك.
-                if box["width"] < max(14, width * 0.012):
+                # وجه أفاتار ~20px على 1920 (1٪) هوية صاحب الجهاز
+                # لا أيقونة: حدّ 1.2٪ السابق أسقطه فبقي ظاهرًا
+                # (T-15). ما دون 10px ضوضاء كاشف لا وجه يُقرأ.
+                if box["width"] < max(10, width * 0.005):
                     continue
                 if not any(_overlaps(box, kept) for kept in boxes):
                     boxes.append(box)
@@ -344,6 +379,22 @@ def _overlaps(a: dict, b: dict) -> bool:
             - max(a["top"], b["top"]))
     smaller = min(a["width"] * a["height"], b["width"] * b["height"]) or 1
     return x * y > 0.5 * smaller
+
+
+def expand_initials_boxes(boxes: List[dict]) -> List[dict]:
+    """توسيع صندوق أحرف كنية قبل الطمس: صندوق OCR يقصّ على الحروف
+    نفسها، فهامش سخي (40٪/6px حدًّا أدنى) يمنع بقاء حافة حرف مقروءة."""
+    expanded = []
+    for box in boxes or []:
+        pad_x = max(6, int(box["width"] * 0.4))
+        pad_y = max(6, int(box["height"] * 0.4))
+        expanded.append({
+            "left": max(0, box["left"] - pad_x),
+            "top": max(0, box["top"] - pad_y),
+            "width": box["width"] + 2 * pad_x,
+            "height": box["height"] + 2 * pad_y,
+        })
+    return expanded
 
 
 def expand_face_boxes(boxes: List[dict], factor: float = 0.18) -> List[dict]:

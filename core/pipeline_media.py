@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from config.schemas import (
+    REDACTION_ALGORITHM_VERSION,
     KeyframeMetadata,
 )
 from config.settings import ClipRange
@@ -327,8 +328,13 @@ class MediaStagesMixin:
                 # لم تُفحص. تُفحص الآن بدل أن يُعاد استعمالها كما هي.
                 anonymize = getattr(self.config.document,
                                     "anonymize_names", False)
+                # ختم خوارزمية أقدم/غائب = لم تُفحص بحرّاس اليوم ولو
+                # قالت أعلامها عكس ذلك: تُعاد قراءتها وتمويهها في
+                # مكانها (ما بقي ظاهرًا من تسرب أمس يلتقطه اليوم).
                 unscanned = [k for k in keyframes
                              if not k.privacy_scanned
+                             or k.redaction_algorithm
+                             != REDACTION_ALGORITHM_VERSION
                              or (anonymize and not k.redacted)]
                 if unscanned and (self._privacy_scan_required()
                                   or self._screen_text_needed()):
@@ -411,6 +417,7 @@ class MediaStagesMixin:
             MEETING_GRID,
             detect_faces,
             expand_face_boxes,
+            expand_initials_boxes,
             is_meeting_grid_faces,
             meeting_grid_evidence,
         )
@@ -436,11 +443,24 @@ class MediaStagesMixin:
                 image_width = _img.width
         except Exception:                           # noqa: BLE001
             image_width = int(getattr(kf, "width", 0) or 0)
-        # وجه واحد + أحرف كنية/اسم بطاقة مقصوص = بطاقة مشارك لا مقدّم:
-        # طمس الوجه وحده يترك الأحرف تعرّف بصاحبها (تسرب image3).
-        tile_with_face = bool(faces) and (
-            evidence["initials"] >= 1 or evidence["truncated"] >= 1)
-        if evidence["grid"] or tile_with_face or is_meeting_grid_faces(faces, image_width):
+        # وجه + اسم بطاقة مقصوص = بطاقة مشارك: تُحجب (طمس الوجه وحده
+        # يترك الاسم، تسرب image3). أما وجه أفاتار + أحرف منفردة بلا
+        # دليل شبكة (حاسبة Seven في T-15: CE/EN مع أفاتار) فحجب
+        # اللقطة كلها إيجابية كاذبة: تُطمس الأحرف بصناديقها مع الوجه
+        # وتبقى اللقطة؛ أحرف بلا صندوق هندسي لا تُطمس فتُحجب.
+        initials_boxes = evidence.get("initials_boxes") or []
+        # وجه بحجم بطاقة مشارك (≥4٪ من العرض) مع أحرف = بطاقة تُحجب؛
+        # أفاتار صغير مع أحرف واجهة يُطمس معها وتبقى اللقطة (Seven).
+        large_face = bool(faces) and (
+            not image_width
+            or any(f["width"] >= 0.04 * image_width for f in faces))
+        unlocatable_initials = bool(faces) and (
+            evidence["truncated"] >= 1
+            or evidence["large_tile_initials"] >= 1
+            or (large_face and evidence["tile_initials"] >= 1)
+            or (evidence["tile_initials"] >= 1 and not initials_boxes))
+        if (evidence["grid"] or unlocatable_initials
+                or is_meeting_grid_faces(faces, image_width)):
             if MEETING_GRID not in kf.sensitive:
                 kf.sensitive = list(kf.sensitive) + [MEETING_GRID]
             logger.info(
@@ -451,7 +471,9 @@ class MediaStagesMixin:
             from video.redact import blur_boxes
 
             try:
-                if blur_boxes(path, expand_face_boxes(faces)):
+                boxes = expand_face_boxes(faces) + \
+                    expand_initials_boxes(initials_boxes)
+                if blur_boxes(path, boxes):
                     return True, len(faces)
             except Exception as exc:                    # noqa: BLE001
                 logger.warning(f"تعذّر طمس وجه في {path.name}: {exc}")
@@ -493,6 +515,7 @@ class MediaStagesMixin:
             # تُضبط قبل القراءة، و``redacted`` بعد طمسٍ فشل، فتُعدّ اللقطة آمنة.
             kf.privacy_scanned = kf.redacted = kf.redaction_failed = False
             kf.ocr_inconclusive = False
+            kf.redaction_algorithm = ""
             if getattr(self.config.document, "anonymize_names", False):
                 from video.ocr import extract_text_and_words
                 from video.redact import blur_boxes, redact_keyframe
@@ -621,9 +644,13 @@ class MediaStagesMixin:
                     kf.checksum = hashlib.sha256(
                         (images_dir / kf.filename).read_bytes()
                     ).hexdigest()[:16]
+                    # الختم مع البصمة بعد اكتمال الفحص والطمس: إثبات
+                    # أن بايتات اليوم مرّت بحرّاس هذه النسخة بالذات.
+                    kf.redaction_algorithm = REDACTION_ALGORITHM_VERSION
                 except OSError:
                     kf.privacy_scanned = False
                     kf.redacted = False
+                    kf.redaction_algorithm = ""
         logins = [k for k in keyframes if "login" in k.sensitive]
         if logins:
             logger.info("شاشات دخول: " + "، ".join(

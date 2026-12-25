@@ -191,6 +191,7 @@ class ShotRedactor:
                   names: List[str]) -> ShotOutcome:
         from video.faces import (
             expand_face_boxes,
+            expand_initials_boxes,
             is_meeting_grid_faces,
             meeting_grid_evidence,
         )
@@ -238,10 +239,20 @@ class ShotRedactor:
                 image_width = image.width
         except Exception:                       # noqa: BLE001
             image_width = 0
-        tile_with_face = bool(faces) and (
-            evidence.get("initials", 0) >= 1
-            or evidence.get("truncated", 0) >= 1)
-        if (evidence.get("grid") or tile_with_face
+        # الحكم نفسه في _guard_faces: اسم مقصوص مع وجه = بطاقة تُحجب؛
+        # أحرف منفردة بصناديق (CE/EN حاسبة Seven) تُطمس مع الوجه
+        # وتبقى اللقطة؛ أحرف بلا صندوق لا تُطمس فتُحجب fail-closed.
+        initials_boxes = evidence.get("initials_boxes") or []
+        large_face = bool(faces) and (
+            not image_width
+            or any(f["width"] >= 0.04 * image_width for f in faces))
+        unlocatable_initials = bool(faces) and (
+            evidence.get("truncated", 0) >= 1
+            or evidence.get("large_tile_initials", 0) >= 1
+            or (large_face and evidence.get("tile_initials", 0) >= 1)
+            or (evidence.get("tile_initials", 0) >= 1
+                and not initials_boxes))
+        if (evidence.get("grid") or unlocatable_initials
                 or is_meeting_grid_faces(faces, image_width)):
             # أعداد فقط في السجل — لا نص مكتشف — حتى يُشخَّص الحجب
             # التالي من سببه لا من تخمين (حاسبة أم اجتماع أم كاشف).
@@ -252,7 +263,9 @@ class ShotRedactor:
         face_count = 0
         if faces:
             try:
-                blurred = blur_boxes(path, expand_face_boxes(faces))
+                blurred = blur_boxes(
+                    path, expand_face_boxes(faces)
+                    + expand_initials_boxes(initials_boxes))
             except Exception as exc:            # noqa: BLE001
                 raise _Withhold("face_blur_failed") from exc
             if not blurred:

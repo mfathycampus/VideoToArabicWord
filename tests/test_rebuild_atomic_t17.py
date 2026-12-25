@@ -21,6 +21,7 @@ import pytest
 from PIL import Image
 
 from config.schemas import (
+    REDACTION_ALGORITHM_VERSION,
     AudioSegment,
     DocumentBlock,
     DocumentPlan,
@@ -53,7 +54,8 @@ def _job(tmp_path: Path, *, state: str = "mismatch") -> Path:
              "selection_reason": "x", "ocr_text": "حفظ",
              "checksum": hashlib.sha256(image.read_bytes()).hexdigest()[:16],
              "redacted": True, "sensitive": [], "privacy_scanned": True,
-             "redaction_failed": False, "ocr_inconclusive": False}
+             "redaction_failed": False, "ocr_inconclusive": False,
+             "redaction_algorithm": REDACTION_ALGORITHM_VERSION}
     (job / "keyframes.json").write_text(json.dumps(
         {"schema_version": "1.3", "keyframes": [entry]},
         ensure_ascii=False), encoding="utf-8")
@@ -330,6 +332,7 @@ def _fake_scan(self, keyframes, images_dir, cancel_token, emit):
         kf.redaction_failed = False
         kf.ocr_inconclusive = False
         kf.sensitive = []
+        kf.redaction_algorithm = REDACTION_ALGORITHM_VERSION
         kf.checksum = hashlib.sha256(
             (Path(images_dir) / kf.filename).read_bytes()
         ).hexdigest()[:16]

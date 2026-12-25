@@ -27,6 +27,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
+from config.schemas import REDACTION_ALGORITHM_VERSION
 from utils.logger import logger
 
 
@@ -240,6 +241,12 @@ def figure_is_safe(entry: Optional[dict], image_path: Optional[Path], *,
     if entry.get("sensitive") or entry.get("redaction_failed"):
         return False
     if not entry.get("privacy_scanned"):
+        return False
+    # إثبات خوارزمية أقدم باطل ولو صدقت أعلامه وبصمته: البايتات نفسها
+    # التي «مُوّهت» أمس قد تحمل وجهًا/اسمًا فوّته حارس الأمس ويلتقطه
+    # حارس اليوم (T-03 على v1.30.25). الغياب = قديم قبل الختم = باطل.
+    if str(entry.get("redaction_algorithm") or "") \
+            != REDACTION_ALGORITHM_VERSION:
         return False
     if anonymize and not entry.get("redacted"):
         return False

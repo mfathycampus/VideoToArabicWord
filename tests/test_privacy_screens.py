@@ -11,6 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
 
+from config.schemas import REDACTION_ALGORITHM_VERSION
+
 from video.sensitive import (classify_screen, find_sensitive_boxes,
                              is_identifier, scrub_screen_text)
 
@@ -109,7 +111,8 @@ def _keyframe(image_id, sensitive=()):
                             filename=f"{image_id}.jpg", scene_id=image_id,
                             change_score=0.5, width=10, height=10,
                             selection_reason="stable_frame",
-                            sensitive=list(sensitive), privacy_scanned=True)
+                            sensitive=list(sensitive), privacy_scanned=True,
+                            redaction_algorithm=REDACTION_ALGORITHM_VERSION)
 
 
 def _outputs(withhold=True):
