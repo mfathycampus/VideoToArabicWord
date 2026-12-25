@@ -474,6 +474,118 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         "infographic": ".infographic.html", "scorm": ".scorm.zip",
     }
 
+    def _repair_keyframe_manifest_for_rebuild(
+            self, plan, job_dir: Path, *, anonymize: bool,
+            withhold: bool) -> int:
+        """يبني إثبات فحص اللقطات قبل بوابة إعادة البناء — أو يعدّ العاجز.
+
+        يعيد عدد لقطات الخطة التي بقيت بلا إثبات صالح لسبب غير
+        حساسية مثبتة (ملف مفقود، بيان غائب/مكرّر/قديم بلا أعلام،
+        بصمة غير مطابقة، فحص غير حاسم). اللقطة الحساسة المثبتة
+        (``sensitive``/``redaction_failed`` بعد فحص حقيقي) ليست
+        عجزًا: تحجبها البوابة وحدها ويستمر البناء ببقية اللقطات.
+
+        الإصلاح إعادة فحص فعلية بـ``_run_ocr`` (OCR محلي + تمويه
+        أسماء/وجوه + بصمة بايتات ما بعد التمويه) لا تصديق أعلام
+        قديمة ولا فتح fail-open: لقطة بُدّلت بالأصل تُموَّه من جديد
+        قبل أن تمرّ، ولقطة لم تُفحص أصلًا تُفحص الآن.
+        """
+        if not (anonymize or withhold) or plan is None:
+            return 0
+        from config.schemas import KeyframeMetadata
+        from document.privacy import (
+            atomic_write_text as _atomic_write_text,
+            figure_is_safe,
+            load_keyframe_manifest,
+            safe_image_path,
+        )
+
+        images_dir = job_dir / "keyframes"
+        figures: dict = {}
+        for section in plan.sections:
+            for block in section.blocks:
+                if block.kind == "figure" and block.image_filename:
+                    figures.setdefault(
+                        Path(block.image_filename).name, block)
+        if not figures:
+            return 0
+
+        def _legitimately_withheld(entry) -> bool:
+            return bool(entry and entry.get("privacy_scanned") and (
+                entry.get("sensitive")
+                or entry.get("redaction_failed")))
+
+        manifest = load_keyframe_manifest(job_dir)
+        entries = dict(manifest or {})
+        unsafe = []
+        missing = 0
+        for name in figures:
+            path = safe_image_path(images_dir, name)
+            if path is None:
+                missing += 1
+                continue
+            entry = entries.get(name)
+            if figure_is_safe(entry, path, anonymize=anonymize,
+                              withhold=withhold):
+                continue
+            if _legitimately_withheld(entry):
+                continue
+            unsafe.append(name)
+        if unsafe:
+            keyframes = []
+            for index, name in enumerate(unsafe, start=1):
+                entry = dict(entries.get(name) or {})
+                block = figures[name]
+                entry.setdefault("image_id", block.image_id or index)
+                entry.setdefault("timestamp", block.timestamp or 0.0)
+                entry["filename"] = name
+                entry.setdefault("scene_id", 1)
+                entry.setdefault("change_score", 0.0)
+                entry.setdefault("width", 0)
+                entry.setdefault("height", 0)
+                entry.setdefault("selection_reason", "rebuild-rescan")
+                try:
+                    keyframes.append(KeyframeMetadata(**entry))
+                except Exception:               # noqa: BLE001
+                    keyframes.append(KeyframeMetadata(
+                        image_id=block.image_id or index,
+                        timestamp=block.timestamp or 0.0,
+                        filename=name, scene_id=1, change_score=0.0,
+                        width=0, height=0,
+                        selection_reason="rebuild-rescan"))
+            logger.warning(
+                f"إعادة البناء: {len(keyframes)} لقطة بلا إثبات فحص "
+                "صالح — إعادة فحصها وتمويهها قبل البوابة بدل حجبها "
+                "كلها أو تمريرها بلا فحص.")
+            self._run_ocr(keyframes, images_dir, CancellationToken(),
+                          lambda *args, **kwargs: None)
+            scanned = [kf for kf in keyframes if kf.privacy_scanned]
+            if scanned:
+                for kf in scanned:
+                    entries[Path(kf.filename).name] = kf.model_dump()
+                _atomic_write_text(
+                    job_dir / "keyframes.json",
+                    json.dumps(
+                        {"schema_version": "1.3",
+                         "keyframes": list(entries.values())},
+                        ensure_ascii=False, indent=2))
+        # الحكم النهائي بنفس معيار البوابة، لا بافتراض نجاح الفحص.
+        manifest = load_keyframe_manifest(job_dir)
+        entries = dict(manifest or {})
+        unproven = missing
+        for name in figures:
+            path = safe_image_path(images_dir, name)
+            if path is None:
+                continue
+            entry = entries.get(name)
+            if figure_is_safe(entry, path, anonymize=anonymize,
+                              withhold=withhold):
+                continue
+            if _legitimately_withheld(entry):
+                continue
+            unproven += 1
+        return unproven
+
     def rebuild_document(self, job_dir: Path,
                          output_path: Optional[Path] = None) -> Path:
         """يعيد توليد كل المخرجات المفعّلة من الخطة المحفوظة — ذرّيًا.
@@ -539,13 +651,38 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             withhold = getattr(self.config.document,
                                "withhold_sensitive_screens", False)
             plan = scrub_plan(plan, anonymize=anonymize)
+            # حيًّا على v1.30.23 (2026-12-25): إعادة بناء مهمة قائمة
+            # نجحت كتابةً لكنها أسقطت كل اللقطات (docx من 2.78MB إلى
+            # 47KB بصفر صورة وكل الصيغ كذلك) واستبدلت مخرجات غنية
+            # بالصور بنسخ بلا صور بصمت. السبب: بوابة إعادة البناء
+            # manifest_required=True تحجب جماعيًّا متى غاب إثبات
+            # الفحص — بيان مفقود/مكرّر/قديم بلا أعلام فحص أو بصمة،
+            # أو بصمة لم تعد تطابق بايتات أُعيد ترميزها — بينما
+            # مسار التوليد الأصلي لا يحجب جماعيًّا عند غياب البيان،
+            # فخرجت المخرجات الأصلية بالصور ثم محتها إعادة البناء.
+            # الحل الجذري لا فتح البوابة: إعادة فحص اللقطات غير
+            # المثبتة الآن (OCR + تمويه + حراسة وجوه عبر _run_ocr
+            # نفسه) لبناء الإثبات وبصمته، ثم البوابة كما هي. وإن
+            # بقي حجبٌ لغير سبب حساسية مثبت (مفقودة/غير مفحوصة/
+            # فحص غير حاسم) توقّفت إعادة البناء قبل لمس أي مخرج —
+            # لا استبدال صامت لمخرجات بالصور بنسخ بلا صور أبدًا.
+            unproven = self._repair_keyframe_manifest_for_rebuild(
+                plan, job_dir, anonymize=anonymize, withhold=withhold)
+            if unproven:
+                raise DocumentGenerationError(
+                    "تعذّرت إعادة البناء ولم تُمسّ المخرجات القائمة: "
+                    f"{unproven} لقطة في الخطة بلا إثبات فحص خصوصية "
+                    "صالح (بيان قديم/مفقود أو بصمة غير مطابقة) وتعذّر "
+                    "إعادة فحصها الآن — تحقق من Tesseract ثم أعد "
+                    "المعالجة كاملة على الملف نفسه لفحص اللقطات، "
+                    "ثم أعد البناء.")
             plan, dropped = gate_plan_figures(
                 plan, job_dir, job_dir / "keyframes",
                 anonymize=anonymize, withhold=withhold,
                 manifest_required=True)
             if dropped:
                 logger.warning(
-                    f"إعادة البناء: حُجبت {dropped} لقطة غير مفحوصة/حساسة "
+                    f"إعادة البناء: حُجبت {dropped} لقطة حساسة مثبتة "
                     "ببوابة الخصوصية.")
             metadata = scrub_metadata(metadata, anonymize=anonymize)
             target = output_path or (
