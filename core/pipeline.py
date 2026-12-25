@@ -653,6 +653,20 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         job = JobManager.create_or_resume(job_dir, video_path)
         emit = self._make_emitter(progress_callback)
 
+        # سجلّ حفظ دفعات الذكاء الاصطناعي لهذه المهمة: مفتاح منع
+        # تكرار حتمي من هوية المهمة الثابتة عبر الاستئناف (بصمة
+        # المصدر + معرّف المهمة + مجلدها بنطاقه الزمني) ونتيجة كل
+        # دفعة محفوظة محليًا فور عودتها — انقطاع كهرباء/شبكة أو قتل
+        # العملية لا يعيد دفع دفعة خُصمت ولا يضيّع نتيجتها.
+        from ai.checkpoint import AICheckpointStore
+        from ai.providers import reset_ai_checkpoint_store, set_ai_checkpoint_store
+
+        checkpoint_scope = "\0".join((
+            str(job.state.source_fingerprint or ""),
+            str(job.state.job_id or ""), job_dir.name))
+        checkpoint_token = set_ai_checkpoint_store(AICheckpointStore(
+            job_dir / "ai_checkpoints", checkpoint_scope))
+
         # سجلّ التدقيق يلفّ المهمّة كلّها من هنا: ``finally`` بداخله
         # يكتب السطر مهما كانت النهاية — نجاحًا أو إلغاءً أو سقوطًا.
         # سجلٌّ لا يحوي إلا النجاحات لا يصلح للتدقيق أصلًا.
@@ -677,6 +691,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 outcome = "cancelled"
             raise
         finally:
+            reset_ai_checkpoint_store(checkpoint_token)
             usage_stats.record_job(self.config, job_dir, outcome,
                                    time.monotonic() - started, allow_audio_only)
 
