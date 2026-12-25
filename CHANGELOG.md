@@ -1,3 +1,7 @@
+## 1.30.17 — إصدار تلقائي (2026-12-25)
+
+- Merge pull request #117 from mfathycampus/fix/screenguide-redact-ocr-v4
+
 ## 1.30.16 — إصدار تلقائي (2026-12-25)
 
 - Merge pull request #114 from mfathycampus/fix/no-cloud-images-text-only-3
