@@ -109,6 +109,8 @@ class GuideStep:
     box: Optional[tuple]
     group: Optional[str]
     edited: bool = False
+    #: الصورة فُحصت ومُوّهت قبل حفظها؛ غيرها يُفحص عند التصدير أو يُحجب.
+    redacted: bool = False
 
 
 @dataclass
@@ -321,7 +323,8 @@ class Guide:
                 text=edit.text.strip() or text, generated=text,
                 result=prose.outcome(step, recording.language, systems=self.systems), picture=picture,
                 box=step.box, group=self.system_name(step.app),
-                edited=bool(edit.text.strip())))
+                edited=bool(edit.text.strip()),
+                redacted=bool(getattr(step, "redacted", False))))
         return out
 
 
@@ -343,13 +346,75 @@ class GuideOutputs:
         return [p for p in [self.docx, *self.others, *self.infographics] if p]
 
 
-def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None):
+def _gated_picture(picture: Path, *, redacted: bool, anonymize: bool,
+                   redactor, names: List[str]) -> Optional[Path]:
+    """صورة تصدير آمنة: مفحوصة أصلًا، أو تُفحص الآن، أو تُحجب (None).
+
+    رحلة قديمة (قبل الميزة) لقطاتها خام: عند إعادة البناء تُموه أو
+    تُحجب — صفر صورة خام تخرج. النجاح يعيد ملفًا مؤقتًا بالنسخة
+    المموّهة؛ المستدعي يحلّها محل الأصل ويحذف المؤقت.
+    """
+    if not anonymize or redacted:
+        return picture
+    from screenguide.privacy import ShotRedactor
+
+    guard = redactor or ShotRedactor()
+    try:
+        clean, outcome = guard.redact_bytes(picture.read_bytes())
+    except Exception:                           # noqa: BLE001 - fail-closed
+        logger.warning("تعذّر فحص صورة قديمة في سجّلني — حُجبت.")
+        return None
+    names.extend(outcome.names)
+    if clean is None:
+        return None
+    import tempfile
+
+    handle = tempfile.NamedTemporaryFile(
+        prefix="maeen-export-", suffix=".png", delete=False)
+    tmp = Path(handle.name)
+    with handle:
+        handle.write(clean)
+    return tmp
+
+
+def _scrub_sentence(text: str, names: List[str],
+                    language: str, *, anonymize: bool = True) -> str:
+    """جملة فيها اسم مكتشف/معروف الشكل ← يُستبدل بالعام، لا فراغ مكسور.
+
+    حتى عند حجب الصورة وفشل OCR (لا أسماء مكتشفة) لا يبقى اسم معروف
+    الشكل في نص الملصق/الخطة.
+    """
+    if not text:
+        return text
+    from screenguide.privacy import GENERIC_LABEL_AR, GENERIC_LABEL_EN
+
+    generic = GENERIC_LABEL_AR if language == "ar" else GENERIC_LABEL_EN
+    out = text
+    for name in sorted(set(names), key=len, reverse=True):
+        if name and name in out:
+            out = out.replace(name, generic)
+    if anonymize:
+        from document.privacy import scrub_value
+
+        out = scrub_value(out, names, detect_names=True)
+        out = out.replace("[اسم محذوف]", generic)
+    return out
+
+
+def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None,
+               *, anonymize: bool = True, redactor=None):
     """الدليل ← ``DocumentPlan``: إجراءٌ لكل رحلة، وخطواتٌ مرقّمة بصورها.
 
     تعيد ``(plan, عدد الخطوات)``. تكتب صور الخطوات المعلَّمة في ``images_dir``.
     """
     from config.schemas import DocumentBlock, DocumentPlan, DocumentSection
     from screenguide.pictures import annotate
+
+    names: List[str] = []
+    if anonymize and redactor is None:
+        from screenguide.privacy import ShotRedactor
+
+        redactor = ShotRedactor()
 
     ar = guide.language == "ar"
     images_dir.mkdir(parents=True, exist_ok=True)
@@ -381,8 +446,31 @@ def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None):
             if step.picture is None:
                 continue
             name = f"j{number:02d}-s{step.number:03d}.png"
+            picture = _gated_picture(
+                step.picture, redacted=step.redacted, anonymize=anonymize,
+                redactor=redactor, names=names)
+            if picture is None:
+                if log:
+                    log(f"تحذير: حُجبت صورة الخطوة {step.number} لتعذّر "
+                        "فحص الخصوصية محليًّا — الخطوة باقية بنصها ورقمها.")
+                continue
+            if picture != step.picture:
+                # رحلة قديمة خام: النسخة المموّهة تحل محل الأصل وتُعلَّم،
+                # فلا يبقى خام في مجلد الرحلة ولا يُعاد فحصها كل بناء.
+                try:
+                    step.picture.write_bytes(picture.read_bytes())
+                    for original in recording.steps:
+                        if original.index == step.original_index:
+                            original.redacted = True
+                    recording.save(journey.folder)
+                except Exception:
+                    logger.debug("screen guide: legacy shot mark skipped",
+                                 exc_info=True)
+                finally:
+                    picture.unlink(missing_ok=True)
+                picture = step.picture
             try:
-                annotate(step.picture, step.box, step.number, images_dir / name)
+                annotate(picture, step.box, step.number, images_dir / name)
             except Exception:
                 logger.exception("screen guide: corrupt shot %s", step.picture)
                 if log:
@@ -405,15 +493,34 @@ def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None):
                 final = candidate
         if final is not None:
             name = f"j{number:02d}-result.png"
-            try:
-                annotate(final, None, None, images_dir / name)
-            except Exception:
-                logger.exception("screen guide: corrupt final shot")
+            gated = _gated_picture(
+                final, redacted=bool(getattr(recording, "final_redacted", False)),
+                anonymize=anonymize, redactor=redactor, names=names)
+            if gated is None:
                 if log:
-                    log("تحذير: صورة النتيجة تالفة — حُذفت من الدليل.")
+                    log("تحذير: حُجبت صورة النتيجة لتعذّر فحص الخصوصية "
+                        "محليًّا — الدليل باقٍ بخطواته.")
                 final = None
             else:
-                image_id += 1
+                if gated != final:
+                    try:
+                        final.write_bytes(gated.read_bytes())
+                        recording.final_redacted = True
+                        recording.save(journey.folder)
+                    except Exception:
+                        logger.debug("screen guide: legacy final mark skipped",
+                                     exc_info=True)
+                    finally:
+                        gated.unlink(missing_ok=True)
+                try:
+                    annotate(final, None, None, images_dir / name)
+                except Exception:
+                    logger.exception("screen guide: corrupt final shot")
+                    if log:
+                        log("تحذير: صورة النتيجة تالفة — حُذفت من الدليل.")
+                    final = None
+                else:
+                    image_id += 1
         if final is not None:
             caption = (results[0] if results else
                        ("الشاشة عند انتهاء الإجراء." if ar else "The screen at the end."))
@@ -436,11 +543,38 @@ def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None):
         total_figures_in=image_id,
         total_figures_out=image_id,
     )
+    # الخطة تخرج منقّاة أصلًا: plan.json يُكتب منها، فلا نسخة خام
+    # على القرص بجانب المخرجات (تسرب T-15). الأسماء المكتشفة في
+    # فحص الصور القديمة تنقّي النصوص مع كشف الأسماء العام — بنفس
+    # scrub_value في scrub_plan، بلا بوابة قمامة العناوين التي كانت
+    # تستبدل تعليق «النتيجة» بـ«لقطة عند 00:00:00».
+    from document.privacy import scrub_value
+
+    def clean(value: str) -> str:
+        return scrub_value(
+            _scrub_sentence(value, names, guide.language,
+                            anonymize=anonymize) or "",
+            names, detect_names=anonymize)
+
+    plan.title = clean(plan.title)
+    plan.subtitle = clean(plan.subtitle)
+    plan.abstract = clean(plan.abstract)
+    plan.key_points = [clean(v) for v in plan.key_points]
+    plan.quality_warnings = [clean(v) for v in plan.quality_warnings]
+    for section in plan.sections:
+        section.title = clean(section.title)
+        section.summary = clean(section.summary)
+        for block in section.blocks:
+            block.text = clean(block.text)
+            block.bullets = [clean(v) for v in block.bullets]
+            block.caption = clean(block.caption)
+            block.ocr_text = clean(block.ocr_text)
     return plan, total_steps
 
 
 def write_guide(guide: Guide, config, *, formats: Optional[List[str]] = None,
-                infographics: bool = True, log: Optional[Log] = None) -> GuideOutputs:
+                infographics: bool = True, log: Optional[Log] = None,
+                redactor=None) -> GuideOutputs:
     """يكتب الدليل كاملًا بحسب الباقة: Word وصيغه بلا علامة."""
     from config.schemas import VideoMetadata
     from document.exporters import ExportContext, write_exports
@@ -457,7 +591,10 @@ def write_guide(guide: Guide, config, *, formats: Optional[List[str]] = None,
         raise ValueError(app_gate.upgrade_message("screen_guide"))
     guide.folder.mkdir(parents=True, exist_ok=True)
     images_dir = guide.folder / "keyframes"
-    plan, steps = build_plan(guide, images_dir, log=say)
+    anonymize = bool(getattr(getattr(config, "document", None),
+                             "anonymize_names", True))
+    plan, steps = build_plan(guide, images_dir, log=say,
+                             anonymize=anonymize, redactor=redactor)
     outputs = GuideOutputs(procedures=len(plan.sections), steps=steps)
     if not plan.sections:
         stem = safe_name(guide.title)
@@ -530,29 +667,51 @@ def write_guide(guide: Guide, config, *, formats: Optional[List[str]] = None,
         from screenguide.infographic import write_infographics
 
         outputs.infographics = write_infographics(
-            guide, log=say,
-            anonymize=bool(getattr(document_config, "anonymize_names", True)))
+            guide, log=say, anonymize=anonymize, redactor=redactor)
     return outputs
 
 
-def poster_for(guide: Guide, journey: Journey):
-    """رحلةٌ واحدة ← ``Poster`` (صورة واحدة، لا رحلتان فيها)."""
+def poster_for(guide: Guide, journey: Journey, *, anonymize: bool = True,
+               redactor=None):
+    """رحلةٌ واحدة ← ``Poster`` (صورة واحدة، لا رحلتان فيها).
+
+    صورة قديمة غير مفحوصة تُفحص هنا أو تُحجب (بطاقة بلا صورة) —
+    الإنفوجرافيك أكثر مخرج يُشارَك فلا يستعير خامًا.
+    """
     from screenguide.infographic import Poster, PosterStep
     from screenguide.pictures import step_picture
 
     recording = journey.recording
     steps = guide.steps(journey)
+    names: List[str] = []
+    if anonymize and redactor is None:
+        from screenguide.privacy import ShotRedactor
+
+        redactor = ShotRedactor()
     poster_steps = []
     for step in steps:
         picture = None
         if step.picture:
-            try:
-                picture = step_picture(step.picture, step.box, step.number)
-            except Exception:
-                logger.exception("screen guide: corrupt poster shot %s", step.picture)
-        poster_steps.append(PosterStep(number=step.number, instruction=step.text,
-                                       result=None if step.edited else step.result,
-                                       picture=picture, group=step.group))
+            gated = _gated_picture(
+                step.picture, redacted=step.redacted, anonymize=anonymize,
+                redactor=redactor, names=names)
+            if gated is not None:
+                try:
+                    picture = step_picture(gated, step.box, step.number)
+                except Exception:
+                    logger.exception("screen guide: corrupt poster shot %s",
+                                     step.picture)
+                finally:
+                    if gated != step.picture:
+                        gated.unlink(missing_ok=True)
+        poster_steps.append(PosterStep(
+            number=step.number,
+            instruction=_scrub_sentence(step.text, names, guide.language,
+                            anonymize=anonymize),
+            result=(None if step.edited or not step.result else
+                    _scrub_sentence(step.result, names, guide.language,
+                                    anonymize=anonymize)),
+            picture=picture, group=step.group))
     groups = {s.group for s in poster_steps if s.group}
     remaining = {s.original_index for s in steps}
     first_kept = bool(recording.steps) and recording.steps[0].index in remaining
@@ -563,12 +722,18 @@ def poster_for(guide: Guide, journey: Journey):
         start = start.replace(prose.q(app, guide.language),
                               prose.q(guide.system_name(app), guide.language))
     return Poster(
-        title=(guide.poster_titles.get(journey.id) or "").strip() or recording.title,
+        title=_scrub_sentence(
+            (guide.poster_titles.get(journey.id) or "").strip()
+            or recording.title, names, guide.language,
+            anonymize=anonymize),
         steps=poster_steps,
         language=guide.language,
         source=guide.title if _key(guide.title) != _key(recording.title) else "",
         system=next(iter(groups)) if len(groups) == 1 else "",
-        start=[start] if start else [],
-        results=prose.result_lines(recording) if last_kept else [],
+        start=[_scrub_sentence(start, names, guide.language,
+                                   anonymize=anonymize)] if start else [],
+        results=[_scrub_sentence(line, names, guide.language,
+                                 anonymize=anonymize)
+                 for line in prose.result_lines(recording)] if last_kept else [],
         made_on=date.today(),
     )

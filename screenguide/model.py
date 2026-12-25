@@ -168,6 +168,11 @@ class RecordedStep:
     window: str = ""
     #: الثواني منذ بدء التسجيل.
     at_seconds: float = 0.0
+    #: صورة الخطوة مرّت بفحص الخصوصية الكامل (OCR+تمويه) قبل حفظها.
+    #: رحلة قديمة بلا العلامة تُفحص عند إعادة البناء أو تُحجب صورتها.
+    redacted: bool = False
+    #: اسم العنصر كان اسم شخص/حساسًا فاستُبدل بتسمية عامة قبل الحفظ.
+    label_redacted: bool = False
 
     @property
     def moved(self) -> bool:
@@ -182,6 +187,7 @@ class RecordedStep:
             "arrived_at": self.arrived_at, "arrived_kind": self.arrived_kind,
             "gesture": self.gesture, "app": self.app, "window": self.window,
             "at_seconds": round(float(self.at_seconds), 3),
+            "redacted": self.redacted, "label_redacted": self.label_redacted,
         }
 
     @classmethod
@@ -229,6 +235,8 @@ class RecordedStep:
             app=str(raw["app"])[:200] if raw.get("app") else None,
             window=str(raw.get("window") or "")[:200],
             at_seconds=float(at_seconds),
+            redacted=bool(raw.get("redacted")),
+            label_redacted=bool(raw.get("label_redacted")),
         )
 
 
@@ -242,6 +250,8 @@ class Recording:
     #: صورة الشاشة عند «إنهاء»: النتيجة التي يتوقّعها القارئ.
     final_shot: Optional[str] = None
     final_window: str = ""
+    #: صورة النتيجة مرّت بفحص الخصوصية الكامل قبل حفظها.
+    final_redacted: bool = False
     created_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
     duration_seconds: float = 0.0
@@ -259,6 +269,7 @@ class Recording:
             "created_at": self.created_at,
             "duration_seconds": round(float(self.duration_seconds), 3),
             "final_shot": self.final_shot, "final_window": self.final_window,
+            "final_redacted": self.final_redacted,
             "warnings": list(self.warnings),
             "steps": [s.to_dict() for s in self.steps],
         }
@@ -296,6 +307,7 @@ class Recording:
             steps=steps,
             final_shot=final_shot,
             final_window=str(raw.get("final_window") or "")[:200],
+            final_redacted=bool(raw.get("final_redacted")),
             created_at=str(raw.get("created_at") or ""),
             duration_seconds=float(duration),
             warnings=[str(w)[:300] for w in warnings if isinstance(w, str)][:20]

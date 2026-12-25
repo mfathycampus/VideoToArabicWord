@@ -45,7 +45,7 @@ def guide_with(tmp_path: Path, posters):
 @pytest.fixture
 def fake_poster_for(monkeypatch):
     monkeypatch.setattr("screenguide.guide.poster_for",
-                        lambda guide, journey: journey.poster)
+                        lambda guide, journey, **_kw: journey.poster)
 
 
 def folder_of(tmp_path: Path) -> Path:

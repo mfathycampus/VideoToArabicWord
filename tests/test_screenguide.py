@@ -30,7 +30,23 @@ from screenguide.model import (
     ScreenTarget,
     ScreenWindow,
 )
+from screenguide.privacy import ShotRedactor
 from screenguide.recorder import ScreenGuideRecorder
+
+
+def _clean_redactor() -> ShotRedactor:
+    """فحص خصوصية نظيف محقون: اختبارات الترقيم لا تعتمد على Tesseract.
+
+    شاشة واجهة عادية بلا أسماء/وجوه؛ حالات التمويه والحجب في
+    ``test_screenguide_redact.py`` بمصفوفتها الخاصة.
+    """
+    words = [{"text": t, "conf": 95.0, "line": (1, 1, 1),
+              "left": float(10 + 70 * i), "top": 10.0,
+              "width": 50.0, "height": 16.0}
+             for i, t in enumerate(["File", "Save", "Open"])]
+    return ShotRedactor(ocr=lambda _path: ("File Save Open", list(words)),
+                        face_detector=lambda _path: [],
+                        qr_detector=lambda _path: [])
 
 EXCEL = ScreenWindow(app="Microsoft Excel", title="Budget.xlsx - Excel", process="excel")
 SAVE_AS = ScreenWindow(app="Microsoft Excel", title="Save As", process="excel", dialog=True)
@@ -81,8 +97,8 @@ class Playback(ScreenEventSource):
 def record(tmp_path: Path, events, *, language="ar", final=EXCEL, title="حفظ الملف باسم جديد"):
     source = Playback(events, final=final)
     folder = tmp_path / "journey"
-    recording = ScreenGuideRecorder().record(source, title=title, folder=folder,
-                                             language=language)
+    recording = ScreenGuideRecorder(redactor=_clean_redactor()).record(
+        source, title=title, folder=folder, language=language)
     return recording, source, folder
 
 
@@ -239,7 +255,7 @@ def test_cancel_raises_and_writes_no_journey(tmp_path):
     from screenguide.recorder import RecordingCancelled
 
     with pytest.raises(RecordingCancelled):
-        ScreenGuideRecorder().record(Playback(JOURNEY), title="x", folder=tmp_path / "j",
+        ScreenGuideRecorder(redactor=_clean_redactor()).record(Playback(JOURNEY), title="x", folder=tmp_path / "j",
                                      should_stop=lambda: True)
     assert not (tmp_path / "j" / "recording.json").exists()
 
@@ -500,7 +516,7 @@ def test_cap_and_repeat_shortcut_are_announced_not_silent(tmp_path):
     events = [click(f"زر {i}", "button", (10 + i * 90, 10, 80, 24), at=1000 + i * 1000)
               for i in range(4)]
     source = Playback(events)
-    recording = ScreenGuideRecorder(max_steps=2).record(
+    recording = ScreenGuideRecorder(max_steps=2, redactor=_clean_redactor()).record(
         source, title="سقف", folder=tmp_path / "cap", language="ar")
     assert len(recording.steps) == 2 and any("سقف" in w for w in recording.warnings)
     keys = [ScreenEvent(kind="shortcut", at_ms=1000 + i * 40, keys="Ctrl+S",

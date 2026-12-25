@@ -718,7 +718,7 @@ def _stem_key(stem: str) -> str:
 
 
 def write_infographics(guide: "Guide", *, log: Optional[Callable[[str], None]] = None,
-                       anonymize: bool = True) -> List[Path]:
+                       anonymize: bool = True, redactor=None) -> List[Path]:
     """صورةٌ واحدة (ونسخة HTML) لكل رحلة في الدليل، في ``infographics/``.
 
     القديم لا يُحذف قبل نجاح الجديد: تُبنى كل الملصقات أولًا، ويُرسم
@@ -748,8 +748,10 @@ def write_infographics(guide: "Guide", *, log: Optional[Callable[[str], None]] =
     failures = 0
     for journey in guide.journeys():
         try:
-            poster = _scrubbed_poster(poster_for(guide, journey),
-                                      anonymize=anonymize)
+            poster = _scrubbed_poster(
+                poster_for(guide, journey, anonymize=anonymize,
+                           redactor=redactor),
+                anonymize=anonymize)
         except Exception as exc:  # رحلة واحدة لا تُسقط البقية ولا القديم
             failures += 1
             say(f"تعذّر بناء إنفوجرافيك إحدى الرحلات: "
