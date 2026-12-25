@@ -35,7 +35,7 @@ from audio.model_manager import (
     AVAILABLE_MODELS,
     DEFAULT_MODEL,
     ModelManager,
-    estimate_processing_seconds,
+    estimate_total_processing_seconds,
 )
 from config.profiles import PROFILES, profile_choices
 from config.settings import GREEDY_SPEEDUP, AppConfig
@@ -853,6 +853,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         advanced_layout.addWidget(self.export_section_label)
         advanced_layout.addLayout(self._build_export_toggles())
         advanced_layout.addLayout(self._build_study_row())
+        advanced_layout.addLayout(self._build_translation_row())
         settings_layout.addWidget(self._build_logo_box())
         settings_layout.addWidget(advanced)
 
@@ -1059,6 +1060,73 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             if self.export_checks[key].isChecked()]
         self._save_config()
 
+    #: لغات ترجمة ملفات الترجمة المعروضة — نفس ``ai.translator.LANGUAGES``
+    #: بلا استيراد محرك الترجمة عند بناء النافذة.
+    TRANSLATION_CHOICES = (
+        ("", "بلا ترجمة"),
+        ("en", "الإنجليزية"),
+        ("fr", "الفرنسية"),
+        ("es", "الإسبانية"),
+        ("de", "الألمانية"),
+        ("tr", "التركية"),
+        ("ur", "الأردية"),
+        ("id", "الإندونيسية"),
+        ("hi", "الهندية"),
+    )
+
+    def _build_translation_row(self):
+        """اختيار لغة ترجمة ملفات الترجمة (SRT/VTT) من الواجهة.
+
+        كانت ``document.translate_to`` تُضبط من CLI والإعدادات فقط،
+        فالترجمة المعلنة بلا سطح عميل. الاختيار الواحد هنا يكتب
+        ``translate_to`` (قائمة بلغة واحدة أو فارغة) ويحفظ فورًا؛
+        تعدد اللغات يبقى متاحًا من ملف الإعدادات/CLI كما كان.
+        الترجمة تستعمل مزوّد الحزمة التعليمية نفسه، فتفعيلها بلا
+        مزوّد يظهر سببه في ملاحظات نهاية المهمة لا صمتًا.
+        """
+        row = QHBoxLayout()
+        row.addWidget(QLabel("ترجمة ملفات الترجمة إلى:"))
+        self.translation_combo = QComboBox()
+        self.translation_combo.setMinimumContentsLength(14)
+        self.translation_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        for code, label in self.TRANSLATION_CHOICES:
+            self.translation_combo.addItem(label, code)
+        current = [str(t).strip().lower() for t in
+                   (getattr(self.config.document, "translate_to", []) or [])
+                   if str(t).strip()]
+        index = (self.translation_combo.findData(current[0])
+                 if current else 0)
+        self.translation_combo.setCurrentIndex(max(0, index))
+        self.translation_combo.setToolTip(
+            "يخرج ملف SRT/VTT مترجم بجوار الأصلي بالتوقيتات نفسها.\n"
+            "ترجمة ملفات الترجمة فقط، لا المستند كاملًا.\n"
+            "تستعمل مزوّد الحزمة التعليمية أعلاه: يُرسل نص البطاقات\n"
+            "فقط بعد موافقتك، ولا صوت ولا صورة.")
+        self.translation_combo.currentIndexChanged.connect(
+            self._on_translation_changed)
+        row.addWidget(self.translation_combo)
+        row.addStretch(1)
+        return row
+
+    def _on_translation_changed(self) -> None:
+        code = self.translation_combo.currentData() or ""
+        if code and not getattr(self, "_applying_entitlement_locks", False):
+            from licensing import app_gate
+
+            if not app_gate.feature_allowed("translation"):
+                self._applying_entitlement_locks = True
+                try:
+                    self.translation_combo.setCurrentIndex(0)
+                finally:
+                    self._applying_entitlement_locks = False
+                self._show_upgrade("translation")
+                return
+        self.config.document.translate_to = [code] if code else []
+        self._save_config()
+        if hasattr(self, "_refresh_privacy_header"):
+            self._refresh_privacy_header()
+
     def _on_export_toggled(self, key: str, checked: bool) -> None:
         """محاولة تفعيل صيغة خارج الباقة: تُرفض برسالة ترقية واضحة."""
         if checked and not getattr(self, "_applying_entitlement_locks", False):
@@ -1150,6 +1218,16 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                         label if allowed else f"{label} — {theme.PLAN_BADGE}")
                     if hasattr(self, "_refresh_study_row"):
                         self._refresh_study_row()
+                translation = getattr(self, "translation_combo", None)
+                if translation is not None:
+                    allowed = app_gate.feature_allowed("translation")
+                    if not allowed and translation.currentData():
+                        translation.setCurrentIndex(0)
+                        self.config.document.translate_to = []
+                        changed = True
+                    translation.setToolTip(
+                        translation.toolTip() if allowed else
+                        app_gate.upgrade_message("translation"))
                 transcript_only = getattr(self, "transcript_only_check", None)
                 if transcript_only is not None:
                     allowed = app_gate.export_allowed("txt")
@@ -1852,17 +1930,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._update_worker = None
 
     def _cloud_study_label(self):
-        """اسم مزوّد الحزمة التعليمية إن كانت مفعّلة وسحابية — وإلا ``None``."""
+        """وصف وجهة الحزمة التعليمية إن كانت سحابية — بلا اسم مزوّد."""
         study = getattr(self.config, "study", None)
         if study is None or not getattr(study, "enabled", False):
             return None
-        try:
-            from ai.providers import provider_from_settings
-
-            provider = provider_from_settings(study)
-            return None if provider.info.is_local else provider.info.label_ar
-        except Exception:                             # noqa: BLE001
-            return None if study.provider == "ollama" else study.provider
+        from utils.egress_notice import _settings_label
+        return _settings_label(study)
 
     def _refresh_privacy_header(self) -> None:
         """الوعد في الشريط العلوي يطابق ما يحدث فعلًا.
@@ -2271,33 +2344,24 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         model = self.model_combo.currentData()
         measured = self._measured_speed(engine, model, on_gpu)
+        speakers = getattr(self.config, "speakers", None)
+        # دالة واحدة مختبرة (T-63): زمن المهمة كاملة لا التفريغ وحده؛
+        # كانفا 24:23 قُدّرت ~15د وأخذت ~46 قبل إدخال التمييز والأعباء.
+        seconds = estimate_total_processing_seconds(
+            model, duration, on_gpu=on_gpu,
+            beam_size=int(self.beam_combo.currentData() or 5),
+            speakers_enabled=bool(speakers and speakers.enabled),
+            speakers_count=int(getattr(speakers, "count", 0) or 0),
+            transcript_only=self.transcript_only_check.isChecked(),
+            measured_ratio=measured.ratio if measured else None,
+            greedy_speedup=GREEDY_SPEEDUP)
         if measured is not None:
-            # سرعة هذا الجهاز نفسه في مهامّه السابقة — أصدق من أي معامل
-            # قِيس على جهاز آخر (1.19.4).
-            seconds = duration * measured.ratio
             from utils.arabic_plural import TASKS_AFTER_PREPOSITION, count_label
             basis = (f" (بسرعة هذا الجهاز في آخر "
                      f"{count_label(measured.jobs, TASKS_AFTER_PREPOSITION)})")
         else:
-            seconds = estimate_processing_seconds(model, duration, on_gpu=on_gpu)
-            if int(self.beam_combo.currentData() or 5) == 1:
-                seconds /= GREEDY_SPEEDUP
-            basis = " (تقدير عام — يدقّ بعد أول مهمّة على هذا الجهاز)"
-        if self.transcript_only_check.isChecked():
-            # بلا تحليل بصري ولا بناء مستند
-            seconds *= 0.9
-        elif measured is None:
-            # التقدير العام كان زمن التفريغ وحده، فقال ~15 دقيقة لعمل
-            # أخذ 46 (كانفا 2026-12-25): تمييز المتحدثين وحده ~0.65×
-            # مدة الفيديو على المعالج، واللقطات/OCR/الصياغة فوقها.
-            # سرعة الجهاز المقاسة زمن مهمة كامل فلا تُضاعف.
-            overhead = 0.15
-            speakers = getattr(self.config, "speakers", None)
-            if speakers is not None and speakers.enabled \
-                    and int(speakers.count or 0) != 1 and not on_gpu:
-                overhead += 0.65
-            seconds += duration * overhead
-            basis += " — شاملًا التمييز واللقطات والصياغة"
+            basis = (" (تقدير عام شاملًا التمييز واللقطات والصياغة — "
+                     "يدقّ بعد أول مهمّة على هذا الجهاز)")
         self._set_estimate(
             f"سيُعالَج {humanize_duration(duration)}{clip_note} — "
             f"المعالجة على {device} تستغرق ~{humanize_duration(seconds)}{basis}")
@@ -2385,6 +2449,27 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "المهمة والمتابعة محليًا.")
         return True
 
+    def _managed_selected(self) -> bool:
+        """هل مسار مُدار مختار فعلًا (صياغة أو حزمة تعليمية)؟"""
+        return bool(
+            (self.rewrite_check.isChecked()
+             and self.provider_combo.currentData() == "maeen_managed")
+            or (getattr(self, "study_check", None) is not None
+                and self.study_check.isChecked()
+                and self.study_provider.currentData() == "maeen_managed"))
+
+    def _job_media_minutes(self):
+        """دقائق وسائط المهمة (بالمقطع المحدد) أو ``None`` إن تعذّر."""
+        try:
+            full = self._source_duration_seconds()
+            clip = self._current_clip()
+            if clip is None:
+                return full / 60.0
+            end = clip.end_seconds if clip.end_seconds is not None else full
+            return max(0.0, min(end, full) - clip.start_seconds) / 60.0
+        except Exception:                              # noqa: BLE001
+            return None
+
     # ------------------------------------------------------------------
     def start(self) -> None:
         if self.video_path is None:
@@ -2392,19 +2477,21 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         if not self._license_allows_processing():
             return
         from licensing import app_gate
-        managed_selected = (
-            (self.rewrite_check.isChecked()
-             and self.provider_combo.currentData() == "maeen_managed")
-            or (getattr(self, "study_check", None) is not None
-                and self.study_check.isChecked()
-                and self.study_provider.currentData() == "maeen_managed"))
-        if managed_selected and app_gate.managed_credit_exhausted(
-                getattr(self, "_credit_minutes", None)):
+        known = getattr(self, "_credit_minutes", None)
+        needed = self._job_media_minutes()
+        if self._managed_selected() and (
+                app_gate.managed_credit_exhausted(known)
+                or app_gate.managed_credit_insufficient(known, needed)):
+            detail = ""
+            if known is not None and needed:
+                detail = (f" المتبقي {float(known):.0f} دقيقة والمهمة "
+                          f"نحو {needed:.0f} دقيقة.")
             QMessageBox.warning(
-                self, "نفدت دقائق المعالجة",
-                "نفد رصيد دقائق المعالجة بالذكاء الاصطناعي في باقتك، "
-                "فلن تبدأ معالجة جديدة بها. اشحن ساعة إضافية أو اختر "
-                "المعالجة المحلية/بمفتاحك إن كانت باقتك تسمح.")
+                self, "رصيد الدقائق لا يكفي",
+                "رصيد دقائق المعالجة بالذكاء الاصطناعي في باقتك لا "
+                f"يكفي هذه المهمة، فلن تبدأ ثم تنقطع في المنتصف.{detail} "
+                "اشحن ساعة إضافية إن كانت باقتك تسمح، أو قصّر المقطع، "
+                "أو اختر المعالجة المحلية/بمفتاحك إن كانت باقتك تسمح.")
             return
         model_name = self.model_combo.currentData()
         allow_download = False

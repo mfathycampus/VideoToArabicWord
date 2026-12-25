@@ -63,11 +63,42 @@ MEASURED_RTF_CPU: dict[str, float] = {
 
 def estimate_processing_seconds(model_name: str, audio_seconds: float,
                                 on_gpu: bool = False) -> float:
-    """تقدير زمن التفريغ قبل بدئه، ليعرف المستخدم ما ينتظره."""
+    """تقدير زمن التفريغ وحده قبل بدئه، ليعرف المستخدم ما ينتظره."""
     rtf = MEASURED_RTF_CPU.get(model_name, 3.0)
     if on_gpu:
         rtf /= 8.0
     return audio_seconds * rtf
+
+
+def estimate_total_processing_seconds(
+        model_name: str, audio_seconds: float, *, on_gpu: bool = False,
+        beam_size: int = 5, speakers_enabled: bool = True,
+        speakers_count: int = 0, transcript_only: bool = False,
+        measured_ratio: float | None = None,
+        greedy_speedup: float = 1.24) -> float:
+    """تقدير زمن المهمة كاملة لا التفريغ وحده (T-63).
+
+    كانفا 2026-12-25: فيديو 24:23 قُدّر بنحو 15 دقيقة وأخذ نحو 46،
+    لأن التقدير كان زمن التفريغ وحده. تمييز المتحدثين وحده نحو
+    0.65× مدة الفيديو على المعالج (sherpa يعمل على المعالج حتى مع
+    كرت شاشة للتفريغ)، واللقطات/OCR/الصياغة نحو 0.15× فوقها.
+    سرعة الجهاز المقاسة زمن مهمة كامل فلا تُضاعف بأعباء فوقها.
+    بهذا: كانفا (turbo، بحث سريع، متحدثون، معالج) نحو 45 دقيقة.
+    """
+    duration = max(0.0, float(audio_seconds or 0.0))
+    if measured_ratio is not None and measured_ratio > 0:
+        seconds = duration * float(measured_ratio)
+        return seconds * 0.9 if transcript_only else seconds
+    seconds = estimate_processing_seconds(model_name, duration,
+                                          on_gpu=on_gpu)
+    if int(beam_size or 5) == 1 and greedy_speedup > 0:
+        seconds /= greedy_speedup
+    if transcript_only:
+        return seconds * 0.9
+    overhead = 0.15
+    if speakers_enabled and int(speakers_count or 0) != 1:
+        overhead += 0.65
+    return seconds + duration * overhead
 
 
 # مجلدات مخبأ HuggingFace تأخذ الشكل:

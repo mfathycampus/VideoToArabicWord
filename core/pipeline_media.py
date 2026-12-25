@@ -417,6 +417,18 @@ class MediaStagesMixin:
 
         evidence = meeting_grid_evidence(words, str(text))
         faces = detect_faces(path)
+        if faces is None:
+            # غير معروف != لا وجوه (نفس حكم screenguide/privacy.py):
+            # لقطة لم تُفحص للوجوه تُحجب عن كل المخرجات fail-closed،
+            # ولا تُقدَّم كأنها صفر وجه. إن غاب نموذج YuNet من الحزمة
+            # فهذا يكشفه فورًا بدل تسريب صامت — الإصلاح عندها تضمين
+            # النموذج، لا إعادة فتح الباب.
+            if FACES not in kf.sensitive:
+                kf.sensitive = list(kf.sensitive) + [FACES]
+            logger.warning(
+                f"كاشف الوجوه غير متاح — حُجبت اللقطة {path.name} "
+                "عن المخرجات حتى يُفحص وجهها")
+            return False, 0
         image_width = 0
         try:
             from PIL import Image

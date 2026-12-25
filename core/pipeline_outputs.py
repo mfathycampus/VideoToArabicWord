@@ -436,8 +436,8 @@ class OutputsMixin:
                     f"مزوّد الترجمة «{settings.provider}» غير متاح — "
                     "تُخطّى الترجمة.")
                 self._note_output_failure(
-                    f"output: لم تُكتب الترجمة ({'، '.join(targets)}) — مزوّد "
-                    f"«{settings.provider}» غير متاح. المستند كُتب كاملًا")
+                    f"output: لم تُكتب الترجمة ({'، '.join(targets)}) — "
+                    "خدمة المعالجة المضبوطة غير متاحة. المستند كُتب كاملًا")
                 return
         except Exception as exc:
             logger.warning(f"تعذّرت الترجمة: {exc}")

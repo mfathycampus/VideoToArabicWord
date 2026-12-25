@@ -190,11 +190,17 @@ def _keyframe():
 
 
 def test_guard_faces_withholds_grid_frame(tmp_path):
+    from PIL import Image
+
     from core.pipeline_media import MediaStagesMixin
 
+    # لقطة حقيقية قابلة للفحص: ملف مفقود صار fail-closed (وجوه غير
+    # معروفة تُحجب) ولا يختبر دليل الشبكة النصّي نفسه.
+    path = tmp_path / "grid.jpg"
+    Image.new("RGB", (640, 360), (255, 255, 255)).save(path)
     kf = _keyframe()
     ok, blurred = MediaStagesMixin._guard_faces(
-        kf, tmp_path / "grid.jpg",
+        kf, path,
         _words("Hanaa...", "MH", "Shoub...", "ZA"), "")
     assert ok is True and blurred == 0
     assert "meeting_grid" in kf.sensitive

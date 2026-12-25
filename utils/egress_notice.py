@@ -67,7 +67,15 @@ def describe_egress(config, rewrite_label: Optional[str] = None,
 
 
 def _settings_label(settings) -> Optional[str]:
-    """اسم الوجهة إن كانت سحابية (البعيد سحابي)، وإلا None للمحلي."""
+    """وصف الوجهة إن كانت سحابية، وإلا None للمحلي — بلا اسم مزوّد.
+
+    قاعدة محمد: لا يُذكر اسم مزوّد المعالجة في كلام «معين»؛ حوار
+    الموافقة كان يعرض المعرّف الخام (``anthropic``/``openai_compatible``)
+    واسم برنامج الخادم البعيد. الوصف عام، والتمييز الفعلي بين الوجهات
+    في بصمة الموافقة (``_destination_id``) لا في النص المعروض. مضيف
+    الخادم البعيد الذي ضبطه المستخدم نفسه يبقى مذكورًا: هو وجهته هو،
+    وحذفه يجعل الموافقة غير مستنيرة.
+    """
     from ai.providers import settings_is_local
 
     if settings_is_local(settings):
@@ -79,8 +87,19 @@ def _settings_label(settings) -> Optional[str]:
         from urllib.parse import urlsplit
         host = (urlsplit(str(getattr(settings, "base_url", "") or ""))
                 .hostname or "").lower()
-        return f"Ollama بعيد ({host})" if host else "Ollama بعيد"
-    return provider or None
+        return (f"خادم نموذج محلي بعيد ({host})" if host
+                else "خادم نموذج محلي بعيد")
+    return "خدمة معالجة بالذكاء الاصطناعي بمفتاحك"
+
+
+def _destination_id(settings) -> str:
+    """معرّف وجهة داخلي لبصمة الموافقة — لا يُعرض على العميل."""
+    if settings is None:
+        return ""
+    from urllib.parse import urlsplit
+    host = (urlsplit(str(getattr(settings, "base_url", "") or ""))
+            .hostname or "").lower()
+    return f"{getattr(settings, 'provider', '')}@{host}"
 
 
 def cloud_egress_labels(config) -> dict:
@@ -115,6 +134,12 @@ def egress_fingerprint(config, labels: dict) -> str:
     rewrite = config.rewrite
     payload = {
         "labels": labels,
+        # الوصف المعروض صار عامًا بلا اسم مزوّد، فالتمييز بين وجهتين
+        # بمفتاح المستخدم يكون بالمعرّف الداخلي لا بالتسمية.
+        "destinations": {
+            "rewrite": _destination_id(getattr(config, "rewrite", None)),
+            "study": _destination_id(getattr(config, "study", None)),
+        },
         "images": False,
         "screen_text": True,
         "unredacted": bool(getattr(rewrite, "send_unredacted_images", False)),

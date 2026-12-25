@@ -13,6 +13,7 @@ from typing import TypedDict, cast
 class Entitlements(TypedDict):
     exports: list[str]
     scorm: bool
+    study: bool
     education: bool
     flashcards: bool
     priority_support: bool
@@ -36,43 +37,43 @@ BASIC_EXPORTS = [e for e in ALL_EXPORTS if e not in ("scorm", "study")]
 # واحد — عمليًا دليل 30 دقيقة أو دليلان أو ثلاثة أقصر. التصدير محلي
 # ففتحه لا يرفع كلفة المعالجة، والسقف بالدقائق هو الحاجز وحده.
 TIER_ENTITLEMENTS: dict[str, Entitlements] = {
-    "free": {"exports": ALL_EXPORTS, "scorm": True, "education": True,
+    "free": {"exports": ALL_EXPORTS, "scorm": True, "study": True, "education": True,
              "flashcards": True, "priority_support": False,
              "extra_hour_price_sar": 0, "batch": True,
              "translation": True, "screen_guide": True,
              "screen_guide_trial_uses": 0, "watermark": False,
              "devices": 1, "managed_minutes": 30},
-    "solo": {"exports": BASIC_EXPORTS, "scorm": False, "education": False,
+    "solo": {"exports": BASIC_EXPORTS, "scorm": False, "study": False, "education": False,
              "flashcards": True, "priority_support": False,
              "extra_hour_price_sar": 0, "batch": True, "translation": True,
              "screen_guide": False, "screen_guide_trial_uses": 0,
              "watermark": False, "devices": 2, "managed_minutes": 0},
-    "managed": {"exports": BASIC_EXPORTS, "scorm": False, "education": False,
+    "managed": {"exports": BASIC_EXPORTS, "scorm": False, "study": False, "education": False,
                 "flashcards": True, "priority_support": False,
                 "extra_hour_price_sar": 9, "batch": True,
                 "translation": True, "screen_guide": False,
                 "screen_guide_trial_uses": 0, "watermark": False,
                 "devices": 2, "managed_minutes": 600},
-    "education": {"exports": ALL_EXPORTS, "scorm": True, "education": True,
+    "education": {"exports": ALL_EXPORTS, "scorm": True, "study": True, "education": True,
                   "flashcards": True, "priority_support": True,
                   "extra_hour_price_sar": 9, "batch": True,
                   "translation": True, "screen_guide": True,
                   "screen_guide_trial_uses": 0, "watermark": False,
                   "devices": 5, "managed_minutes": 1800},
-    "trial": {"exports": ALL_EXPORTS, "scorm": True, "education": True,
+    "trial": {"exports": ALL_EXPORTS, "scorm": True, "study": True, "education": True,
               "flashcards": True, "priority_support": False,
               "extra_hour_price_sar": 0, "batch": True,
               "translation": True, "screen_guide": True,
               "screen_guide_trial_uses": 0, "watermark": False,
               "devices": 1, "managed_minutes": 0},
-    "team": {"exports": ALL_EXPORTS, "scorm": True, "education": True,
+    "team": {"exports": ALL_EXPORTS, "scorm": True, "study": True, "education": True,
              "flashcards": True, "priority_support": True,
              "extra_hour_price_sar": 0, "batch": True,
              "translation": True, "screen_guide": True,
              "screen_guide_trial_uses": 0, "watermark": False,
              "devices": 5, "managed_minutes": 0},
 }
-_LEGACY: Entitlements = {"exports": ALL_EXPORTS, "scorm": True,
+_LEGACY: Entitlements = {"exports": ALL_EXPORTS, "scorm": True, "study": True,
                          "education": True, "flashcards": True,
                          "priority_support": False,
                          "extra_hour_price_sar": 0, "batch": True,
@@ -81,7 +82,7 @@ _LEGACY: Entitlements = {"exports": ALL_EXPORTS, "scorm": True,
                          "devices": 0, "managed_minutes": 0}
 # طبقة مستقبلية لا يعرفها هذا الإصدار: لا تفتح كل شيء ضمنيًا؛ ما وقّعه
 # الخادم صراحة في entitlements وحده يُحترم.
-_CLOSED: Entitlements = {"exports": ["pdf"], "scorm": False,
+_CLOSED: Entitlements = {"exports": ["pdf"], "scorm": False, "study": False,
                          "education": False, "flashcards": False,
                          "priority_support": False,
                          "extra_hour_price_sar": 0, "batch": False,
@@ -93,7 +94,7 @@ _FEATURE_AR = {"scorm": "حزم SCORM", "study": "دليل المذاكرة وا
                "priority_support": "دعم الأولوية",
                "batch": "المعالجة الجماعية", "translation": "الترجمة",
                "screen_guide": "«سجّلني»"}
-_BOOL_KEYS = ("scorm", "education", "flashcards", "priority_support",
+_BOOL_KEYS = ("scorm", "study", "education", "flashcards", "priority_support",
               "batch", "translation", "screen_guide", "watermark")
 _INT_KEYS = ("devices", "managed_minutes", "screen_guide_trial_uses",
              "extra_hour_price_sar")
@@ -137,15 +138,31 @@ def can_export(ent: Entitlements, fmt: str) -> bool:
 
 
 def feature_allowed(ent: Entitlements, feature: str) -> bool:
+    if feature == "study" and "study" not in ent:
+        # عقد/قاموس أقدم من حقل study: تصديره هو الحسم، لا False دائمًا
+        # يقفل وعد المجانية/التعليمية.
+        return can_export(ent, "study")
     return bool(cast(dict, ent).get(feature))
 
 
 def upgrade_message(feature: str) -> str:
-    """رسالة ترقية واضحة لما هو خارج الباقة الحالية."""
-    if feature in _FEATURE_AR:
-        plan = ("الأساسية" if feature in ("batch", "translation", "flashcards")
-                else "التعليمية والفرق")
-        return (f"{_FEATURE_AR[feature]} متاحة في باقة «{plan}». "
+    """رسالة ترقية واضحة لما هو خارج الباقة الحالية.
+
+    SCORM ودليل المذاكرة و«سجّلني» والحزمة التعليمية ليست في
+    الأساسية/الذكاء: رسالة تقول «الأساسية فأعلى» لها وعدٌ كاذب
+    يدفع العميل لباقة لا تفتح ما طلب. المجانية كاملة الخصائص
+    بسقف دقائقها، فتُذكر حتى لا تُقرأ الرسالة قفلًا لها.
+    """
+    name = (feature or "").strip().lower().lstrip(".")
+    if name in ("scorm", "study", "screen_guide", "education",
+                "priority_support"):
+        label = _FEATURE_AR.get(name, name)
+        return (f"{label} متاحة في باقة «التعليمية والفرق» "
+                "(والمجانية كاملة الخصائص بسقف 30 دقيقة معالجة "
+                "شهريًا وجهاز واحد). رقِّ باقتك من "
+                "https://getmaeen.com لتفعيلها.")
+    if name in _FEATURE_AR:
+        return (f"{_FEATURE_AR[name]} متاحة في باقة «الأساسية» فأعلى. "
                 "رقِّ باقتك من https://getmaeen.com لتفعيلها.")
     return (f"تصدير «{feature}» غير متاح في باقتك الحالية؛ يفتحه "
             "الاشتراك في «الأساسية» فأعلى من https://getmaeen.com. "
