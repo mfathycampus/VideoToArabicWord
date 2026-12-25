@@ -33,14 +33,16 @@ def test_signed_wider_contract_capped_for_solo():
     assert not ent["education"] and not ent["scorm"]
     assert not can_export(ent, "scorm")
     assert not can_export(ent, "study")
-    assert not can_export(ent, "flashcards")
+    assert can_export(ent, "flashcards")
     assert can_export(ent, "pdf")
     managed = resolve("managed", {"entitlements": {
         "exports": ["scorm", "study", "flashcards"],
         "scorm": True, "education": True}})
     assert not managed["education"] and not managed["scorm"]
-    assert managed["exports"] == []
+    assert "flashcards" in managed["exports"]
+    assert "scorm" not in managed["exports"]
+    assert "study" not in managed["exports"]
 
 def test_study_upgrade_message_names_education_plan():
     assert "التعليمية" in upgrade_message("study")
-    assert "التعليمية" in upgrade_message("flashcards")
+    assert "الأساسية" in upgrade_message("flashcards")

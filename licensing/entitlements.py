@@ -14,6 +14,9 @@ class Entitlements(TypedDict):
     exports: list[str]
     scorm: bool
     education: bool
+    flashcards: bool
+    priority_support: bool
+    extra_hour_price_sar: int
     batch: bool
     translation: bool
     screen_guide: bool
@@ -25,8 +28,7 @@ class Entitlements(TypedDict):
 
 ALL_EXPORTS = ["docx", "pdf", "html", "pptx", "chapters", "srt", "vtt",
                "txt", "md", "scorm", "study", "flashcards", "infographic"]
-BASIC_EXPORTS = [e for e in ALL_EXPORTS
-                 if e not in ("scorm", "study", "flashcards")]
+BASIC_EXPORTS = [e for e in ALL_EXPORTS if e not in ("scorm", "study")]
 
 # solo=الأساسية، managed=الذكاء الاصطناعي، education=التعليمية والفرق.
 # قرار محمد 2026-12-24: المجانية تجربة كاملة بلا علامة مائية وكل
@@ -35,45 +37,66 @@ BASIC_EXPORTS = [e for e in ALL_EXPORTS
 # ففتحه لا يرفع كلفة المعالجة، والسقف بالدقائق هو الحاجز وحده.
 TIER_ENTITLEMENTS: dict[str, Entitlements] = {
     "free": {"exports": ALL_EXPORTS, "scorm": True, "education": True,
-             "batch": True, "translation": True, "screen_guide": True,
+             "flashcards": True, "priority_support": False,
+             "extra_hour_price_sar": 0, "batch": True,
+             "translation": True, "screen_guide": True,
              "screen_guide_trial_uses": 0, "watermark": False,
              "devices": 1, "managed_minutes": 30},
     "solo": {"exports": BASIC_EXPORTS, "scorm": False, "education": False,
-             "batch": True, "translation": True, "screen_guide": False,
-             "screen_guide_trial_uses": 0, "watermark": False, "devices": 2, "managed_minutes": 0},
+             "flashcards": True, "priority_support": False,
+             "extra_hour_price_sar": 0, "batch": True, "translation": True,
+             "screen_guide": False, "screen_guide_trial_uses": 0,
+             "watermark": False, "devices": 2, "managed_minutes": 0},
     "managed": {"exports": BASIC_EXPORTS, "scorm": False, "education": False,
-                "batch": True, "translation": True, "screen_guide": False,
-                "screen_guide_trial_uses": 0, "watermark": False, "devices": 1, "managed_minutes": 600},
+                "flashcards": True, "priority_support": False,
+                "extra_hour_price_sar": 9, "batch": True,
+                "translation": True, "screen_guide": False,
+                "screen_guide_trial_uses": 0, "watermark": False,
+                "devices": 2, "managed_minutes": 600},
     "education": {"exports": ALL_EXPORTS, "scorm": True, "education": True,
-                  "batch": True, "translation": True, "screen_guide": True,
-                  "screen_guide_trial_uses": 0, "watermark": False, "devices": 5, "managed_minutes": 1800},
+                  "flashcards": True, "priority_support": True,
+                  "extra_hour_price_sar": 9, "batch": True,
+                  "translation": True, "screen_guide": True,
+                  "screen_guide_trial_uses": 0, "watermark": False,
+                  "devices": 5, "managed_minutes": 1800},
     "trial": {"exports": ALL_EXPORTS, "scorm": True, "education": True,
-              "batch": True, "translation": True, "screen_guide": True,
+              "flashcards": True, "priority_support": False,
+              "extra_hour_price_sar": 0, "batch": True,
+              "translation": True, "screen_guide": True,
               "screen_guide_trial_uses": 0, "watermark": False,
               "devices": 1, "managed_minutes": 0},
     "team": {"exports": ALL_EXPORTS, "scorm": True, "education": True,
-             "batch": True, "translation": True, "screen_guide": True,
-             "screen_guide_trial_uses": 0, "watermark": False, "devices": 5, "managed_minutes": 0},
+             "flashcards": True, "priority_support": True,
+             "extra_hour_price_sar": 0, "batch": True,
+             "translation": True, "screen_guide": True,
+             "screen_guide_trial_uses": 0, "watermark": False,
+             "devices": 5, "managed_minutes": 0},
 }
 _LEGACY: Entitlements = {"exports": ALL_EXPORTS, "scorm": True,
-                         "education": True, "batch": True,
+                         "education": True, "flashcards": True,
+                         "priority_support": False,
+                         "extra_hour_price_sar": 0, "batch": True,
                          "translation": True, "screen_guide": True,
                          "screen_guide_trial_uses": 0, "watermark": False,
                          "devices": 0, "managed_minutes": 0}
 # طبقة مستقبلية لا يعرفها هذا الإصدار: لا تفتح كل شيء ضمنيًا؛ ما وقّعه
 # الخادم صراحة في entitlements وحده يُحترم.
 _CLOSED: Entitlements = {"exports": ["pdf"], "scorm": False,
-                         "education": False, "batch": False,
+                         "education": False, "flashcards": False,
+                         "priority_support": False,
+                         "extra_hour_price_sar": 0, "batch": False,
                          "translation": False, "screen_guide": False,
                          "screen_guide_trial_uses": 0, "watermark": False,
                          "devices": 1, "managed_minutes": 0}
 
-_FEATURE_AR = {"scorm": "حزم SCORM", "study": "دليل المذاكرة", "flashcards": "بطاقات Anki", "education": "الحزمة التعليمية",
+_FEATURE_AR = {"scorm": "حزم SCORM", "study": "دليل المذاكرة والأسئلة", "flashcards": "بطاقات المراجعة", "education": "الحزمة التعليمية",
+               "priority_support": "دعم الأولوية",
                "batch": "المعالجة الجماعية", "translation": "الترجمة",
                "screen_guide": "«سجّلني»"}
-_BOOL_KEYS = ("scorm", "education", "batch", "translation",
-              "screen_guide", "watermark")
-_INT_KEYS = ("devices", "managed_minutes", "screen_guide_trial_uses")
+_BOOL_KEYS = ("scorm", "education", "flashcards", "priority_support",
+              "batch", "translation", "screen_guide", "watermark")
+_INT_KEYS = ("devices", "managed_minutes", "screen_guide_trial_uses",
+             "extra_hour_price_sar")
 
 
 def resolve(tier: str, extra: dict | None = None) -> Entitlements:
@@ -81,6 +104,11 @@ def resolve(tier: str, extra: dict | None = None) -> Entitlements:
     tier = (tier or "").strip().lower()
     src = TIER_ENTITLEMENTS.get(tier, _LEGACY if not tier else _CLOSED)
     base: Entitlements = {**src, "exports": list(src["exports"])}
+    if tier in TIER_ENTITLEMENTS:
+        # مصفوفة الباقة المعلنة قانونية ومستقلة: عقد قديم/موقّع أوسع أو
+        # أضيق لا يفتح خاصية ولا يوسّع جهازًا/دقيقة ولا يقفل وعدًا.
+        # الرصيد الفعلي والشحن الإضافي في محفظة الخادم، لا هنا.
+        return base
     signed = (extra or {}).get("entitlements")
     if isinstance(signed, dict):
         exports = signed.get("exports")
@@ -97,23 +125,7 @@ def resolve(tier: str, extra: dict | None = None) -> Entitlements:
             value = signed.get(key)
             if isinstance(value, int) and not isinstance(value, bool):
                 target[key] = value
-    # العلامة المائية أُلغيت بقرار محمد 2026-12-24 لكل الطبقات، حتى لو
-    # حمل عقد قديم watermark=True موقّعًا.
     base["watermark"] = False
-    if tier in ("solo", "managed"):
-        # «سجّلني» والتعليم للتعليمية والفرق فقط، حتى لو وقّع عقد أوسع.
-        base["screen_guide"] = False
-        base["screen_guide_trial_uses"] = 0
-        base["education"] = False
-        base["scorm"] = False
-        base["exports"] = [e for e in base["exports"]
-                           if e not in ("scorm", "study", "flashcards")]
-    if tier == "free":
-        # المجانية كاملة الخصائص بلا علامة؛ سقفها الصارم الوحيد 30 دقيقة
-        # شهريًا وجهاز واحد، ولا يضيّقها عقد قديم وقّع PDF فقط بعلامة
-        # ولا يوسّعها عقد وقّع دقائق/أجهزة أكثر.
-        free = TIER_ENTITLEMENTS["free"]
-        base = {**free, "exports": list(ALL_EXPORTS)}
     return base
 
 
@@ -131,7 +143,7 @@ def feature_allowed(ent: Entitlements, feature: str) -> bool:
 def upgrade_message(feature: str) -> str:
     """رسالة ترقية واضحة لما هو خارج الباقة الحالية."""
     if feature in _FEATURE_AR:
-        plan = ("الأساسية" if feature in ("batch", "translation")
+        plan = ("الأساسية" if feature in ("batch", "translation", "flashcards")
                 else "التعليمية والفرق")
         return (f"{_FEATURE_AR[feature]} متاحة في باقة «{plan}». "
                 "رقِّ باقتك من https://getmaeen.com لتفعيلها.")

@@ -660,9 +660,9 @@ def write_guide(guide: Guide, config, *, formats: Optional[List[str]] = None,
     if infographics:
         from licensing import app_gate
 
-        if not app_gate.feature_allowed("education"):
-            # خارج التعليمية: بلا إنفوجرافيك.
-            say(app_gate.upgrade_message("education"))
+        if not app_gate.feature_allowed("screen_guide"):
+            # إنفوجرافيك سجّلني يتبع صلاحية سجّلني نفسها.
+            say(app_gate.upgrade_message("screen_guide"))
             return outputs
         from screenguide.infographic import write_infographics
 

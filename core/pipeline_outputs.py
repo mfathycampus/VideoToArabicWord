@@ -174,10 +174,12 @@ class OutputsMixin:
             return None
         from licensing import app_gate
 
-        if not app_gate.feature_allowed("education"):
-            # لا تُبنى الحزمة ولا يُستدعى نموذجها خارج «التعليمية والفرق».
+        if not (app_gate.feature_allowed("flashcards")
+                or app_gate.feature_allowed("education")):
+            # البطاقات وعدٌ في الأساسية فأعلى؛ دليل المذاكرة والأسئلة
+            # وSCORM للتعليمية. توليد الحزمة لا يفتح تصديرًا مقفلًا.
             self._note_output_failure(
-                "output: " + app_gate.upgrade_message("education"))
+                "output: " + app_gate.upgrade_message("flashcards"))
             return None
 
         from config.schemas import StudyPack

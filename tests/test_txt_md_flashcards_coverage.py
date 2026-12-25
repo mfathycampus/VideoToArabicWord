@@ -107,7 +107,7 @@ def test_txt_md_in_every_plan_and_all_formats_selection(tmp_path,
         assert can_export(ent, "txt") and can_export(ent, "md"), tier
 
     # اختيار «كل الصيغ» في باقة مقفلة عن التعليمية: txt/md تخرجان
-    # ولا يتجاوز الاختيارُ القفلَ إلى SCORM/المذاكرة/البطاقات.
+    # البطاقات وعد الأساسية فتخرج؛ SCORM/المذاكرة وحدهما مقفلتان.
     ent = resolve("solo")
     monkeypatch.setattr("licensing.app_gate.export_allowed",
                         lambda fmt: can_export(ent, fmt))
@@ -118,7 +118,8 @@ def test_txt_md_in_every_plan_and_all_formats_selection(tmp_path,
                             unavailable=unavailable)
     names = {p.name for p in written}
     assert {"meeting.txt", "meeting.md"} <= names
-    assert {"scorm", "study", "flashcards"} <= set(unavailable)
+    assert {"scorm", "study"} <= set(unavailable)
+    assert "flashcards" not in unavailable
 
 
 def test_txt_md_direct_exporter_respects_plan_gate(tmp_path, monkeypatch):

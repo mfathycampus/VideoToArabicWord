@@ -985,11 +985,11 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
          "والنصّ الكامل في ملاحظات المتحدّث. يحتاج python-pptx."),
         ("study", "دليل مذاكرة",
          "أهداف التعلّم والمسرد والأسئلة في صفحة واحدة، وبجوار كل\n"
-         "سؤال توقيتٌ يقفز إلى المقطع الذي بُني منه. يحتاج تفعيل\n"
-         "«الحزمة التعليمية» أدناه، وإلا خرج فارغًا فيُتخطّى."),
+         "سؤال توقيتٌ يقفز إلى المقطع الذي بُني منه. للتعليمية والفرق\n"
+         "والمجانية، ويحتاج تفعيل البطاقات/الحزمة أدناه."),
         ("flashcards", "بطاقات مراجعة",
          "ملف CSV يستورده Anki مباشرةً، ويفتحه Excel سليمًا.\n"
-         "يحتاج تفعيل «الحزمة التعليمية» أدناه."),
+         "متاحة في الأساسية فأعلى والمجانية، وتحتاج تفعيلها أدناه."),
         ("infographic", "إنفوجرافيك",
          "صورة واحدة مرقّمة بأقسام الدليل ولقطاتها، جاهزة للواتساب\n"
          "والطباعة، ونسخة HTML بجانبها. بلا أي اعتماد خارجي."),
@@ -1136,15 +1136,16 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                     self._on_exports_changed()
                 study = getattr(self, "study_check", None)
                 if study is not None:
-                    allowed = app_gate.feature_allowed("education")
+                    allowed = app_gate.feature_allowed("flashcards")
                     if not allowed and study.isChecked():
                         study.setChecked(False)
                         self.config.study.enabled = False
                         self._save_config()
+                    label = ("الحزمة التعليمية والبطاقات"
+                             if app_gate.feature_allowed("education")
+                             else "بطاقات المراجعة")
                     study.setText(
-                        "الحزمة التعليمية"
-                        if allowed else
-                        f"الحزمة التعليمية — {theme.PLAN_BADGE}")
+                        label if allowed else f"{label} — {theme.PLAN_BADGE}")
                     if hasattr(self, "_refresh_study_row"):
                         self._refresh_study_row()
                 transcript_only = getattr(self, "transcript_only_check", None)
@@ -2387,6 +2388,21 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             return
         if not self._license_allows_processing():
             return
+        from licensing import app_gate
+        managed_selected = (
+            (self.rewrite_check.isChecked()
+             and self.provider_combo.currentData() == "maeen_managed")
+            or (getattr(self, "study_check", None) is not None
+                and self.study_check.isChecked()
+                and self.study_provider.currentData() == "maeen_managed"))
+        if managed_selected and app_gate.managed_credit_exhausted(
+                getattr(self, "_credit_minutes", None)):
+            QMessageBox.warning(
+                self, "نفدت دقائق المعالجة",
+                "نفد رصيد دقائق المعالجة بالذكاء الاصطناعي في باقتك، "
+                "فلن تبدأ معالجة جديدة بها. اشحن ساعة إضافية أو اختر "
+                "المعالجة المحلية/بمفتاحك إن كانت باقتك تسمح.")
+            return
         model_name = self.model_combo.currentData()
         allow_download = False
 
@@ -2632,9 +2648,15 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
     def _topup_request() -> str:
         """رسالة طلب الشحن: ما يحتاجه المزوّد ليشحن الكود الصحيح بلا أسئلة."""
         from licensing import app_gate
-        return ("السلام عليكم، أرغب في شحن رصيد «معين المُدار».\n"
+        ent = app_gate.entitlements()
+        price = ent.get("extra_hour_price_sar") or 0
+        extra = (f" ساعة إضافية (60 دقيقة) بـ{price} ريالات"
+                 if price else " شحن رصيد")
+        priority = ("\nدعم أولوية: باقة التعليمية والفرق."
+                    if ent.get("priority_support") else "")
+        return (f"السلام عليكم، أرغب في{extra} لمعين.\n"
                 f"الكود: {app_gate.current_code() or '—'}\n"
-                f"بصمة الجهاز: {app_gate.device_id()}")
+                f"بصمة الجهاز: {app_gate.device_id()}{priority}")
 
     def _open_topup(self, url: str) -> None:
         if url:

@@ -117,11 +117,11 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:14px}
       <label for="tier">الباقة</label>
       <select id="tier" onchange="tierChanged()">
         <option value="trial|1">تجربة</option>
-        <option value="solo|2" selected>مفتاحك – فرد</option>
+        <option value="solo|2" selected>الأساسية 70 – جهازان وبطاقات</option>
         <option value="team|5">مفتاحك – فريق</option>
-        <option value="managed|1">مُدار – فرد (رصيد دقائق)</option>
-        <option value="free|1">مجاني – 30 دقيقة مُدارة شهريًا (علامة مائية)</option>
-        <option value="education|5">التعليمية والفرق – SCORM و30 ساعة مُدارة</option>
+        <option value="managed|2">الذكاء الاصطناعي 99 – جهازان و600 دقيقة</option>
+        <option value="free|1">مجاني – كل الخصائص و30 دقيقة شهريًا وجهاز</option>
+        <option value="education|5">التعليمية والفرق 199 – SCORM وسجّلني و1800 دقيقة و5 أجهزة</option>
       </select>
     </div>
     <div>
@@ -250,6 +250,7 @@ function tierChanged() {
   document.getElementById("devices").value = devices;
   document.getElementById("creditBox").style.display = (kind === "managed" || kind === "free" || kind === "education") ? "" : "none";
   if (kind === "free") document.getElementById("credit").value = 30;
+  if (kind === "managed") document.getElementById("credit").value = 600;
   if (kind === "education") document.getElementById("credit").value = 1800;
   // الرصيد هو الحدّ، فالكود المُدار طويل الصلاحية افتراضيًا — لكن إن اختار
   // المشرف مدةً بنفسه (تجربة أسبوع مثلًا) فلا نُغيّرها عليه.
@@ -711,30 +712,53 @@ async function ensureFreeMonthly(env, code, stored, force = false) {
   if (!env.WALLET || stored.tier !== "free") return null;
   const cfg = await globalConfig(env);
   return wallet(env, code, { op: "free_ensure", month: monthKey(), force,
-    target_units: Math.round((stored.free_monthly_minutes || FREE_MONTHLY_MINUTES) * cfg.units_per_minute) });
+    target_units: Math.round(FREE_MONTHLY_MINUTES * cfg.units_per_minute) });
 }
 
-const ALL_EXPORTS = ["docx","pdf","html","pptx","chapters","srt","vtt","txt","md","scorm","study","flashcards"];
-const BASIC_EXPORTS = ALL_EXPORTS.filter((e) => !["scorm","study","flashcards"].includes(e));
+const ALL_EXPORTS = ["docx","pdf","html","pptx","chapters","srt","vtt","txt","md","scorm","study","flashcards","infographic"];
+const BASIC_EXPORTS = ALL_EXPORTS.filter((e) => !["scorm","study"].includes(e));
+// مصفوفة الباقة المعلنة قانونية ومستقلة: خاصية مفتوحة لا توسّع وقتًا
+// ولا أجهزة، وحدّ لا يقفل خاصية موعودة. تُطبق على القائم والجديد.
+const PLAN_MATRIX = {
+  free: { devices: 1, managed_minutes: 30, managed: true },
+  solo: { devices: 2, managed_minutes: 0, managed: false },
+  managed: { devices: 2, managed_minutes: 600, managed: true },
+  education: { devices: 5, managed_minutes: 1800, managed: true },
+};
+const planOf = (stored = {}) => PLAN_MATRIX[stored.tier] || null;
+const effectiveMaxDevices = (stored = {}) =>
+  (planOf(stored) || {}).devices || stored.max_devices || 1;
 // صلاحيات كل باقة — تُوقَّع داخل العقد فيقرؤها البرنامج منه لا من إعداد محلي.
 function entitlementsFor(tier, stored = {}) {
   const table = {
-    free: { exports: ["pdf"], scorm: false, education: false, batch: false,
-      translation: false, screen_guide: false, screen_guide_trial_uses: 0, watermark: true, devices: 1, managed_minutes: 30 },
-    solo: { exports: BASIC_EXPORTS, scorm: false, education: false, batch: true,
-      translation: true, screen_guide: false, screen_guide_trial_uses: 0, watermark: false, devices: 2, managed_minutes: 0 },
-    managed: { exports: BASIC_EXPORTS, scorm: false, education: false, batch: true,
-      translation: true, screen_guide: false, screen_guide_trial_uses: 0, watermark: false, devices: 1, managed_minutes: 600 },
-    education: { exports: ALL_EXPORTS, scorm: true, education: true, batch: true,
-      translation: true, screen_guide: true, screen_guide_trial_uses: 0, watermark: false, devices: 5, managed_minutes: 1800 },
-    trial: { exports: ALL_EXPORTS, scorm: true, education: true, batch: true,
-      translation: true, screen_guide: true, screen_guide_trial_uses: 0, watermark: true, devices: 1, managed_minutes: 0 },
-    team: { exports: ALL_EXPORTS, scorm: true, education: true, batch: true,
-      translation: true, screen_guide: true, screen_guide_trial_uses: 0, watermark: false, devices: 5, managed_minutes: 0 },
+    free: { exports: ALL_EXPORTS, scorm: true, education: true,
+      flashcards: true, priority_support: false, extra_hour_price_sar: 0,
+      batch: true, translation: true, screen_guide: true,
+      screen_guide_trial_uses: 0, watermark: false, devices: 1, managed_minutes: 30 },
+    solo: { exports: BASIC_EXPORTS, scorm: false, education: false,
+      flashcards: true, priority_support: false, extra_hour_price_sar: 0,
+      batch: true, translation: true, screen_guide: false,
+      screen_guide_trial_uses: 0, watermark: false, devices: 2, managed_minutes: 0 },
+    managed: { exports: BASIC_EXPORTS, scorm: false, education: false,
+      flashcards: true, priority_support: false, extra_hour_price_sar: 9,
+      batch: true, translation: true, screen_guide: false,
+      screen_guide_trial_uses: 0, watermark: false, devices: 2, managed_minutes: 600 },
+    education: { exports: ALL_EXPORTS, scorm: true, education: true,
+      flashcards: true, priority_support: true, extra_hour_price_sar: 9,
+      batch: true, translation: true, screen_guide: true,
+      screen_guide_trial_uses: 0, watermark: false, devices: 5, managed_minutes: 1800 },
+    trial: { exports: ALL_EXPORTS, scorm: true, education: true,
+      flashcards: true, priority_support: false, extra_hour_price_sar: 0,
+      batch: true, translation: true, screen_guide: true,
+      screen_guide_trial_uses: 0, watermark: false, devices: 1, managed_minutes: 0 },
+    team: { exports: ALL_EXPORTS, scorm: true, education: true,
+      flashcards: true, priority_support: true, extra_hour_price_sar: 0,
+      batch: true, translation: true, screen_guide: true,
+      screen_guide_trial_uses: 0, watermark: false, devices: 5, managed_minutes: 0 },
   };
   const ent = table[tier];
   if (!ent) return undefined;   // عقد قديم بلا طبقة: يبقى مفتوحًا كما كان
-  return { ...ent, devices: stored.max_devices || ent.devices };
+  return { ...ent, exports: [...ent.exports] };
 }
 
 async function makeLease(env, fields) {
@@ -753,7 +777,8 @@ async function makeLease(env, fields) {
     code: 0, device: 0, expires_at: 0, grace_days: 0, issued_at: 0,
     managed_remaining: 0, max_days: 0, plan: 0, recheck_at: 0,
     reset_date: 0, tier: 0, watermark: 0, entitlements: 0,
-    exports: 0, scorm: 0, education: 0, batch: 0, translation: 0,
+    exports: 0, scorm: 0, education: 0, flashcards: 0,
+    priority_support: 0, extra_hour_price_sar: 0, batch: 0, translation: 0,
     screen_guide: 0, screen_guide_trial_uses: 0,
     devices: 0, managed_minutes: 0,
   }).sort());
@@ -870,6 +895,9 @@ function bindDevice(state, { device, previous, max_devices: maxDevices, renew, d
   }
   // الأجهزة الأولى حتى ``max_devices`` تملك الكود، وما بعدها يُرفض.
   const known = state.devices.includes(device);
+  if (known && state.devices.indexOf(device) >= Math.max(1, maxDevices || 1)) {
+    return { error: "limit" };
+  }
   if (!known && state.devices.length >= Math.max(1, maxDevices || 1)) {
     return { error: "limit" };
   }
@@ -934,14 +962,14 @@ async function activate(request, env, renew) {
 
   const now = Math.floor(Date.now() / 1000);
   const previous = body && validDevice(body.previous) ? body.previous : "";
-  const asked = { device, previous, max_devices: stored.max_devices, renew,
+  const asked = { device, previous, max_devices: effectiveMaxDevices(stored), renew,
                   days: effectiveDays(stored), now };
   // مع المحفظة: القرار داخل كائن الكود (ذرّي). ``seed`` حالة السجلّ القديم،
   // تُؤخذ مرّة واحدة لكودٍ لم يُرَ هناك بعد. بلا محفظة: KV وحده كما كان.
   const outcome = env.WALLET
     ? await wallet(env, code, { op: "lic_bind", ...asked, seed: licenseStateOf(stored) })
     : bindDevice(licenseStateOf(stored), asked);
-  if (outcome.error) return bindError(outcome.error, stored.max_devices);
+  if (outcome.error) return bindError(outcome.error, effectiveMaxDevices(stored));
   const state = outcome.state;
 
   // المرآة في KV تُكتب عند التغيّر، أو إن وُجدت متأخرة عن الكائن (كتابة سابقة
@@ -977,7 +1005,7 @@ async function activate(request, env, renew) {
         stored.tier || (stored.managed ? "managed"
           : (stored.plan || "").startsWith("تجربة") ? "trial" : ""), stored),
       ...(stored.tier === "free" ? {
-        watermark: true,
+        watermark: false,
         reset_date: nextResetEpoch(),
       } : {}),
       ...(managedRemaining !== undefined
@@ -1637,9 +1665,10 @@ async function managedAuth(request, env) {
   if (!stored) {
     return fail(401, "authentication_error", "كود التفعيل غير معروف.");
   }
-  if (!stored.managed) {
+  const matrix = planOf(stored);
+  if (matrix ? !matrix.managed : !stored.managed) {
     return fail(403, "permission_error",
-      "هذا الكود ليس من باقة «مُدار». استخدم مفتاحك الخاص أو اطلب باقة مُدار.");
+      "هذا الكود لا يشمل معالجة بالذكاء الاصطناعي من معين. استخدم مفتاحك الخاص أو رقِّ باقتك.");
   }
   // 1.22.6: الإلغاء والأجهزة من كائن الكود لا من مرآة KV — كودٌ أُلغي للتوّ
   // لا يواصل الاستهلاك حتى تلحق المرآة.
@@ -1656,8 +1685,9 @@ async function managedAuth(request, env) {
   if (now > state.activated_at + effectiveDays(stored) * 86400) {
     return fail(403, "permission_error", "انتهت مدّة هذا الكود.");
   }
-  if (!state.devices.includes(device)) {
-    return fail(403, "permission_error", "هذا الجهاز غير مرتبط بالكود.");
+  if (!state.devices.includes(device)
+      || state.devices.indexOf(device) >= effectiveMaxDevices(stored)) {
+    return fail(403, "permission_error", "هذا الجهاز غير مرتبط بالكود أو تجاوز حد أجهزة الباقة.");
   }
   return { code, stored: { ...stored, activated_at: state.activated_at } };
 }
@@ -1677,7 +1707,7 @@ async function managedBalance(request, env) {
   return json({
     credit_minutes: remaining,
     managed_remaining: remaining,
-    watermark: auth.stored.tier === "free",
+    watermark: false,
     tier: auth.stored.tier || "managed",
     reset_date: auth.stored.tier === "free" ? nextResetEpoch() : null,
     enabled: cfg.enabled,
@@ -2217,6 +2247,7 @@ async function route(request, env, ctx) {
         // المجانية 365 يومًا مهما أرسل العميل (7 أو غيرها) — في كل مسار.
         const days = body.tier === "free" ? FREE_PLAN_DAYS
           : clampInt(body.days, 1, 36500, 7);
+        const matrix = PLAN_MATRIX[body.tier] || null;
         const record = {
           days, max_days: body.tier === "free" ? FREE_PLAN_DAYS
             : clampInt(body.max_days, 1, 36500, days),
@@ -2227,13 +2258,17 @@ async function route(request, env, ctx) {
           note: String(body.note || "").slice(0, 120),
           ...(["trial", "solo", "team", "managed", "free", "education"].includes(body.tier)
               ? { tier: body.tier } : {}),
-          max_devices: body.tier === "free" ? 1 : clampInt(body.max_devices, 1, 50, 1),
-          ...((body.managed || body.tier === "free" || body.tier === "education") ? { managed: true } : {}),
+          max_devices: matrix ? matrix.devices : clampInt(body.max_devices, 1, 50, 1),
+          ...((matrix ? matrix.managed : body.managed) ? { managed: true } : {}),
           ...(body.tier === "free" ? { free_monthly_minutes: FREE_MONTHLY_MINUTES } : {}),
           created_at: Math.floor(Date.now() / 1000),
         };
-        const credit = body.tier === "free" ? FREE_MONTHLY_MINUTES
-          : Number(body.credit_minutes) || (body.tier === "education" ? 1800 : 0);
+        // الافتراضي وعد الباقة بالضبط؛ رصيد صريح من المشرف وحده
+        // (تناسب/اختبار) يغيّر منحة الإصدار، وحد الأجهزة لا يتغير.
+        const credit = body.credit_minutes !== undefined
+            && body.credit_minutes !== null && body.credit_minutes !== ""
+          ? Number(body.credit_minutes)
+          : (matrix ? matrix.managed_minutes : 0);
         for (const code of codes) {
           await env.LICENSES.put(code, JSON.stringify(record));
           if (env.WALLET) {
@@ -2244,7 +2279,7 @@ async function route(request, env, ctx) {
             // يُثبَّت شهر التجدد من الإصدار: شحن لاحق قبل أول قراءة
             // لا يمحوه أول ``free_ensure``.
             await ensureFreeMonthly(env, code, record, true);
-          } else if ((body.managed || body.tier === "education") && credit > 0) {
+          } else if (record.managed && credit > 0) {
             await wallet(env, code, {
               op: "add",
               units: Math.round(credit * (await globalConfig(env)).units_per_minute),
@@ -2348,6 +2383,8 @@ async function route(request, env, ctx) {
           `${amount > 0 ? "+" : ""}${amount} د · الرصيد بعدها ${credit} د`
           + (result.duplicate ? " · مكرر لم يُنفَّذ" : ""));
         return json({ ok: true, credit_minutes: credit,
+          ...(amount === 60 && ["managed", "education"].includes(stored.tier)
+            ? { extra_hour_price_sar: 9 } : {}),
           ...(result.duplicate ? { duplicate: true } : {}),
           // شحن المجانية يسري حتى تجدد أول الشهر ثم يعود الرصيد
           // إلى 30 والمتبقي لا يُرحَّل — يُقال لا يُكتشف.
@@ -2386,6 +2423,8 @@ async function route(request, env, ctx) {
         const prevMinutes = (entitlementsFor(prevTier, stored) || {})
           .managed_minutes || 0;
         const next = { ...stored, tier };
+        const matrix = PLAN_MATRIX[tier];
+        next.max_devices = matrix.devices;
         let units;
         if (tier === "free") {
           next.managed = true;
@@ -2400,7 +2439,7 @@ async function route(request, env, ctx) {
           await env.LICENSES.put(code, JSON.stringify(next));
           units = (await wallet(env, code, { op: "get" })).units;
         } else {
-          const target = asked ?? (tier === "education" ? 1800 : 600);
+          const target = asked ?? matrix.managed_minutes;
           next.managed = true;
           delete next.free_monthly_minutes;
           await env.LICENSES.put(code, JSON.stringify(next));
@@ -2414,14 +2453,13 @@ async function route(request, env, ctx) {
           // ``cap`` وحده لا يرفع رصيدًا أدنى من الهدف عند خفضٍ
           // صريح بطلب المشرف؛ الهدف الصريح يُضبط تمامًا.
           units = adjusted.units;
-          if (asked !== null && units < Math.round(target * upm)) {
+          if (units < Math.round(target * upm)) {
             units = (await wallet(env, code, {
               op: "tier_adjust", mode: "grant",
               target_units: Math.round(target * upm) })).units;
           }
         }
-        const maxDevices = next.max_devices
-          || (entitlementsFor(tier, next) || {}).devices || 1;
+        const maxDevices = matrix.devices;
         const trimmed = await wallet(env, code, {
           op: "lic_trim", max_devices: maxDevices,
           seed: licenseStateOf(stored) });
@@ -2501,7 +2539,10 @@ async function route(request, env, ctx) {
           .filter(([, record]) => record)
           .map(([name, record]) => ({ code: name, ...record,
             ...(record.tier === "free"
-              ? { days: FREE_PLAN_DAYS, max_days: FREE_PLAN_DAYS } : {}) }));
+              ? { days: FREE_PLAN_DAYS, max_days: FREE_PLAN_DAYS } : {}),
+            ...(PLAN_MATRIX[record.tier]
+              ? { max_devices: PLAN_MATRIX[record.tier].devices,
+                  managed: PLAN_MATRIX[record.tier].managed } : {}) }));
         const usage = {};
         for (const [name, record] of await mapInBatches(
           names.filter((name) => name.startsWith("usage:")), 40, read)) {

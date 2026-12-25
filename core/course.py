@@ -35,7 +35,7 @@ EXPECTED_OUTPUTS: Dict[str, tuple] = {
     ".srt": ("ترجمة", "أعد بناء المستند من «المهام السابقة» في الواجهة"),
     ".scorm.zip": ("حزمة SCORM", "python -m tools.run_pipeline --rebuild <مجلد المهمة> --export scorm"),
     ".study.html": ("دليل مذاكرة", "فعّل الحزمة التعليمية وأعد معالجة الملف (لا تُبنى من إعادة البناء وحدها)"),
-    ".flashcards.csv": ("بطاقات", "فعّل الحزمة التعليمية وأعد معالجة الملف (لا تُبنى من إعادة البناء وحدها)"),
+    ".flashcards.csv": ("بطاقات", "فعّل بطاقات المراجعة وأعد معالجة الملف (لا تُبنى من إعادة البناء وحدها)"),
     # ‏.chapters.txt قبل .txt في المطابقة الأطول أولًا: ملف الفصول
     # لا يغطّي غياب التفريغ النصي الكامل، والعكس.
     ".chapters.txt": ("فصول الفيديو", "python -m tools.run_pipeline --rebuild <مجلد المهمة> --export chapters"),
@@ -153,10 +153,12 @@ def expected_outputs_for(config=None) -> Dict[str, tuple]:
                         ("txt", ".txt"), ("md", ".md")):
         if fmt in formats and app_gate.export_allowed(fmt):
             wanted.add(suffix)
-    if "scorm" in formats and app_gate.feature_allowed("education"):
+    if "scorm" in formats and app_gate.export_allowed("scorm"):
         wanted.add(".scorm.zip")
-    if study_on and app_gate.feature_allowed("education"):
-        wanted.update({".study.html", ".flashcards.csv"})
+    if study_on and app_gate.export_allowed("study"):
+        wanted.add(".study.html")
+    if study_on and app_gate.export_allowed("flashcards"):
+        wanted.add(".flashcards.csv")
     return {s: EXPECTED_OUTPUTS[s] for s in EXPECTED_OUTPUTS
             if s in wanted}
 
