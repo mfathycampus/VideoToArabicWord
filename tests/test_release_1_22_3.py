@@ -85,7 +85,8 @@ def test_consent_names_the_unredacted_images_exception():
 
     text = describe_egress(_consent_config(True), "Claude API")
     assert "send_unredacted_images" in text
-    assert "كما هي" in text
+    # الاستثناء للمستند المحلي وحده؛ الصور لا تُرسل في أي حال.
+    assert "المستند" in text and "الصور لا تُرسل" in text
 
 
 def test_consent_is_unchanged_without_the_exception():

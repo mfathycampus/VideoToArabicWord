@@ -305,13 +305,13 @@ class RewritePanelMixin:
             self._loading_profile = False
 
     # ------------------------------------------------------------------
-    # موافقة الخصوصية للباقة المُدارة: مرّة واحدة قبل أول إرسال. ‏v2 (1.20.1):
-    # النصّ صار يذكر استثناء send_unredacted_images، فيُسأل من وافق على v1.
+    # موافقة الخصوصية للباقة المُدارة: مرّة واحدة قبل أول إرسال. ‏v3:
+    # قرار النص-فقط (الصور لا تخرج) غيّر النطاق، فيُسأل من وافق على v2.
     def _managed_consent_given(self) -> bool:
         from PyQt6.QtCore import QSettings
 
         return QSettings("VideoToArabicWord", "app").value(
-            "managed_consent_v2", False, type=bool)
+            "managed_consent_v3", False, type=bool)
 
     def ensure_managed_consent(self) -> bool:
         """يعرض ما يُرسَل وما لا يُرسَل ويطلب الموافقة. يعيد False عند الرفض."""
@@ -325,14 +325,14 @@ class RewritePanelMixin:
         box.setWindowTitle("الباقة المُدارة — الخصوصية")
         box.setIcon(QMessageBox.Icon.Question)
         box.setText(
-            "لإعادة الصياغة تُرسَل إلى خادم «معين» ثم إلى Claude:\n"
-            "• نصّ التفريغ ونص الشاشة المقروء محليًا. لقطات الشاشة لا تُرسل "
-            "افتراضيًا، ولا تُرسل إلا إن فعّلت الوضع المرئي بنفسك — بعد تمويه "
-            "الأسماء وحجب شاشات الدخول؛ ولا تُرسل لقطةٌ لم تُفحص، إلا إن "
-            "فعّلت جهتك الإعداد rewrite.send_unredacted_images (ويُذكر ذلك "
-            "في تحذيرات المستند).\n\n"
-            "لا يُرسَل الفيديو ولا الصوت ولا اللقطات افتراضيًا، ولا يحفظ الخادم المحتوى؛ يسجّل "
-            "فقط وقت العملية وحجمها لخصم الرصيد.\n\n"
+            "للمعالجة بالذكاء الاصطناعي يُرسَل النص فقط إلى خادم «معين» "
+            "ثم إلى مزوّد المعالجة:\n"
+            "• نصّ التفريغ كاملًا ونصّ الشاشة المقروء محليًا من اللقطات "
+            "(OCR) — بعد تنقية الأسرار وإخفاء الأسماء المعروفة وحجب "
+            "شاشات الدخول والحساسة.\n\n"
+            "لا يُرسَل الفيديو ولا الصوت ولا صور الشاشة أبدًا — الصور "
+            "تُقرأ على جهازك ويُرسل نصّها فقط. يسجّل الخادم وقت العملية "
+            "وحجمها لخصم الرصيد.\n\n"
             "إن كانت المادة سرّية فاختر النموذج المحلي (Ollama) فلا يغادر "
             "النصّ جهازك.\n\n"
             "سياسة الخصوصية والشروط في صفحتي /privacy و/terms على الخادم "
@@ -342,7 +342,7 @@ class RewritePanelMixin:
         box.exec()
         if box.clickedButton() is not agree:
             return False
-        QSettings("VideoToArabicWord", "app").setValue("managed_consent_v2", True)
+        QSettings("VideoToArabicWord", "app").setValue("managed_consent_v3", True)
         return True
 
     # ------------------------------------------------------------------

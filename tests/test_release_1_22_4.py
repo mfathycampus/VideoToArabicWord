@@ -108,14 +108,15 @@ def test_ollama_timeout_is_a_readable_error_and_stays_local(monkeypatch):
     lambda: AnthropicProvider(api_key="k"),
     lambda: OpenAICompatibleProvider(model="m", api_key="k"),
 ])
-def test_images_are_counted_once_when_the_body_read_times_out(monkeypatch, make):
-    """انقطاعٌ أثناء قراءة الجسم يأتي بعد أن سُجّل الإرسال — لا يُعدّ مرّتين."""
-    monkeypatch.setattr(providers, "_safe_urlopen",
-                        lambda request, timeout=None: _HangsOnRead())
-    with pytest.raises(RewriteUnavailableError):
+def test_images_are_rejected_before_any_network(monkeypatch, make):
+    """قرار النص-فقط: طلب الصور السحابي يُرفض قبل فتح أي اتصال."""
+    def no_network(request, timeout=None):
+        raise AssertionError("فُتح اتصال رغم أن الطلب يحمل صورة")
+    monkeypatch.setattr(providers, "_safe_urlopen", no_network)
+    with pytest.raises(RewriteUnavailableError, match="الصور لا تُرسل"):
         make().complete("s", IMAGE_PROMPT)
     report = providers.egress_report()
-    assert report["sent"] is True and report["images"] == 2
+    assert report["sent"] is False and report["images"] == 0
 
 
 def test_connection_failure_is_still_recorded_as_not_sent(monkeypatch):

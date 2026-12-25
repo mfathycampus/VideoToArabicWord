@@ -22,7 +22,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable, List, Optional
 
-from config.settings import send_images_opted_in
 from utils.logger import logger
 
 LEDGER_FILENAME = "jobs.jsonl"
@@ -150,7 +149,13 @@ def record_job(config, job_dir: Path, status: str, elapsed_seconds: float,
         rewrite = getattr(config, "rewrite", None)
         study = getattr(config, "study", None)
         fact.rewrite = bool(getattr(rewrite, "enabled", False))
-        fact.vision = fact.rewrite and send_images_opted_in(rewrite)
+        # الوضع المرئي محلي فقط؛ إعداد محفوظ مع مزوّد سحابي لا يعني
+        # أن صورة غادرت أو قُرئت مرئيًا.
+        from ai.providers import settings_is_local
+
+        fact.vision = (fact.rewrite
+                       and bool(getattr(rewrite, "send_images", False))
+                       and settings_is_local(rewrite))
         fact.provider = str(getattr(rewrite, "provider", "")) if fact.rewrite else ""
         fact.study = bool(getattr(study, "enabled", False))
         whisper = getattr(config, "whisper", None)
