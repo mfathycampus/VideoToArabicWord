@@ -1,3 +1,7 @@
+## 1.30.19 — إصدار تلقائي (2026-12-25)
+
+- Merge pull request #120: كشف صوت واحد وإصلاحات كانفا الخمسة
+
 ## 1.30.18 — إصدار تلقائي (2026-12-25)
 
 - Merge pull request #118 from mfathycampus/fix/no-provider-name-in-ui-2
