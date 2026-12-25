@@ -1,3 +1,7 @@
+## 1.30.21 — إصدار تلقائي (2026-12-25)
+
+- Merge pull request #125: حزمة tester/developer المجمعة
+
 ## 1.30.20 — إصدار تلقائي (2026-12-25)
 
 - Merge pull request #122 from mfathycampus/fix/plan-matrix-promise
