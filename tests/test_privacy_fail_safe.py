@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from config.schemas import REDACTION_ALGORITHM_VERSION
+
 from ai.providers import ProviderInfo
 
 CORPUS = Path(__file__).resolve().parents[1] / "testdata" / "corpus"
@@ -160,6 +162,7 @@ def test_withhold_only_does_not_send_unscanned_images(tmp_path, monkeypatch):
 
     for frame in frames:
         frame.privacy_scanned = True
+        frame.redaction_algorithm = REDACTION_ALGORITHM_VERSION
     # حتى بعد الفحص: سحابيًا لا صور أبدًا، الصياغة نصّية.
     fake2 = FakeVision([{"title": "قسم", "summary": "",
                          "paragraphs": ["فقرة."]}] * 5)
@@ -225,6 +228,7 @@ def test_override_keeps_unredacted_in_document_but_never_sends(tmp_path, monkeyp
     frames = _frames(tmp_path, 2)
     for frame in frames:
         frame.privacy_scanned = True                   # فُحصت ولم تُموَّه
+        frame.redaction_algorithm = REDACTION_ALGORITHM_VERSION
     fake = FakeVision([{"title": "قسم", "summary": "",
                         "paragraphs": ["فقرة."]}] * 5)
     fake.info = ProviderInfo(name="anthropic", label_ar="Claude", is_local=False,

@@ -23,6 +23,7 @@ from ai.providers import (
 )
 from ai.visual_author import VisualAuthor, VisualAuthorConfig
 from config.schemas import (
+    REDACTION_ALGORITHM_VERSION,
     AudioSegment,
     KeyframeMetadata,
     TranscriptionResult,
@@ -295,6 +296,7 @@ def test_pipeline_cloud_is_text_only_even_when_redacted(tmp_path, monkeypatch):
     for frame in frames:
         frame.redacted = True
         frame.privacy_scanned = True
+        frame.redaction_algorithm = REDACTION_ALGORITHM_VERSION
     fake2 = FakeVision([text_reply] * 5)
     fake2.info = fake.info
     monkeypatch.setattr(providers, "provider_from_settings", lambda s: fake2)
