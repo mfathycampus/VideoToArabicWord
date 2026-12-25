@@ -164,7 +164,7 @@ class RewritePanelMixin:
             self._on_anthropic_model_changed)
         form.addRow(QLabel("نموذج المعالجة:"), self.anthropic_model_combo)
         self.anthropic_model_note = QLabel(
-            "Haiku للاختبار والمقارنة فقط على هذا الجهاز. الجودة غير "
+            "النموذج الأخف للاختبار والمقارنة فقط على هذا الجهاز. الجودة غير "
             "مثبتة بعد؛ لا يُستخدم لتسليم عميل قبل اجتياز بوابة المقارنة.")
         self.anthropic_model_note.setWordWrap(True)
         form.addRow("", self.anthropic_model_note)
@@ -325,7 +325,7 @@ class RewritePanelMixin:
         box.setWindowTitle("الباقة المُدارة — الخصوصية")
         box.setIcon(QMessageBox.Icon.Question)
         box.setText(
-            "لإعادة الصياغة تُرسَل إلى خادم «معين» ثم إلى Claude:\n"
+            "لإعادة الصياغة تُرسَل إلى خادم «معين» للمعالجة بالذكاء الاصطناعي:\n"
             "• نصّ التفريغ ونص الشاشة المقروء محليًا. لقطات الشاشة لا تُرسل "
             "افتراضيًا، ولا تُرسل إلا إن فعّلت الوضع المرئي بنفسك — بعد تمويه "
             "الأسماء وحجب شاشات الدخول؛ ولا تُرسل لقطةٌ لم تُفحص، إلا إن "

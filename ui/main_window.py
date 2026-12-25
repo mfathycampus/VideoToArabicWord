@@ -606,7 +606,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         provider_row.addWidget(self.usage_button)
         self.check_button = QPushButton("فحص الاتصال")
         self.check_button.setToolTip(
-            "يفحص الكود والخادم وارتباط الجهاز ونداء Claude خطوةً خطوة\n"
+            "يفحص الكود والخادم وارتباط الجهاز ونداء المعالجة بالذكاء الاصطناعي خطوةً خطوة\n"
             "(يستهلك أقل من دقيقة رصيد) — لتشخيص جهازٍ لا تعمل عليه الصياغة.")
         self.check_button.clicked.connect(self.check_managed_connection)
         provider_row.addWidget(self.check_button)

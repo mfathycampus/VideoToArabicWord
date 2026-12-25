@@ -171,9 +171,9 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:14px}
   <div class="row" style="margin-top:10px">
     <div><label for="cfgCap">سقف الإنفاق الشهري ($، 0 = بلا سقف)</label>
       <input id="cfgCap" type="number" step="1" min="0"></div>
-    <div><label for="cfgAlert">نبّهني حين يبلغ رصيد Anthropic ($)</label>
+    <div><label for="cfgAlert">نبّهني حين يبلغ رصيد المعالجة ($)</label>
       <input id="cfgAlert" type="number" step="0.5" min="0"></div>
-    <div><label for="cfgBal">رصيد Anthropic الآن ($) — حدّثه عند الشحن</label>
+    <div><label for="cfgBal">رصيد المعالجة الآن ($) — حدّثه عند الشحن</label>
       <input id="cfgBal" type="number" step="0.01" min="0" placeholder="اتركه فارغًا لعدم التتبّع"></div>
     <div><label for="cfgAnom">استهلاك شاذّ (دقائق/ساعة لكود)</label>
       <input id="cfgAnom" type="number" step="1" min="0"></div>
@@ -434,7 +434,7 @@ async function loadCodes() {
       document.getElementById("costSummary").textContent +=
         " · إنفاق هذا الشهر ≈ $" + (spend.month_usd || 0).toFixed(2) +
         (spend.balance_usd === null || spend.balance_usd === undefined ? ""
-          : " · رصيد Anthropic المتبقي ≈ $" + spend.balance_usd.toFixed(2)) +
+          : " · رصيد المعالجة المتبقي ≈ $" + spend.balance_usd.toFixed(2)) +
         (data.alerts_configured ? " · التنبيهات: مفعّلة" : " · التنبيهات: غير مضبوطة");
       const balInput = document.getElementById("cfgBal");
       if (document.activeElement !== balInput) {
@@ -454,7 +454,7 @@ async function loadCodes() {
       ? ("الخدمة المُدارة: " + (data.managed_enabled ? "تعمل" : "متوقفة") +
          ' <button class="ghost" onclick="switchManaged(' + (!data.managed_enabled) + ')">' +
          (data.managed_enabled ? "إيقاف طارئ" : "تشغيل") + "</button>")
-      : "الخدمة المُدارة: غير مهيّأة بعد (ينقصها مفتاح Claude أو المحفظة).";
+      : "الخدمة المُدارة: غير مهيّأة بعد (ينقصها مفتاح المعالجة أو المحفظة).";
     document.getElementById("listMsg").textContent =
       rows.length ? "" : "لا أكواد بعد.";
   } catch (err) {
@@ -595,9 +595,9 @@ const PRIVACY_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="ut
 <li>اللقطات المختارة من الشاشة فقط إن فعّلتَ «الوضع المرئي»، بعد قصّ لوحة المشاركين
 وتمويه الأسماء التي يكتشفها التطبيق. الفيديو والصوت الأصليان لا يُرسَلان أبدًا.</li></ul>
 <h2>إلى أين يذهب</h2>
-<p>يمرّ الطلب عبر خادم معين (على بنية Cloudflare) ثم إلى مزوّد النموذج Anthropic لتوليد
+<p>يمرّ الطلب عبر خادم معين (على بنية Cloudflare) ثم للمعالجة بالذكاء الاصطناعي لتوليد
 الصياغة، ويعود الناتج إلى جهازك. ولا نخزّن نصّك ولا لقطاتك ولا الناتج على خادمنا.
-يعالجها Anthropic بحسب سياساته وشروطه المنشورة، ومنها مدة احتفاظ محدودة لأغراض السلامة.</p>
+تُعالج بحسب سياسات مزوّد المعالجة وشروطه المنشورة، ومنها مدة احتفاظ محدودة لأغراض السلامة.</p>
 <h2>ما الذي نحتفظ به</h2>
 <ul><li>كود التفعيل ومعرّف الجهاز المرتبط به وتواريخ التفعيل.</li>
 <li>سجلّ استهلاك مختصر: وقت كل طلب ومقدار الرصيد المخصوم (بلا أي محتوى).</li></ul>
@@ -622,7 +622,7 @@ const TERMS_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 <li>الرصيد صالح ما دام الكود ساريًا، ويُرحَّل مع تجديد الاشتراك، وينتهي بانتهائه.</li>
 <li>الرصيد المستهلك لا يُسترد. ولا يُصرف نقدًا.</li></ul>
 <h2>الاستخدام المقبول</h2>
-<p>التزم بسياسة الاستخدام المقبول لدى Anthropic، ولا تعالج محتوى غير قانوني أو تنتهك به
+<p>التزم بسياسة الاستخدام المقبول لخدمة المعالجة، ولا تعالج محتوى غير قانوني أو تنتهك به
 خصوصية الآخرين. لك أن تتحقق من موافقة المشاركين في تسجيلاتك.</p>
 <h2>التوفّر والمسؤولية</h2>
 <p>نبذل جهدنا لاستمرار الخدمة لكنها تُقدَّم كما هي ودون ضمان دقة الصياغة؛ راجع
@@ -1431,7 +1431,7 @@ export class Wallet {
       };
       const alertAt = cfg.balance_alert_usd ?? body.balance_alert_usd;
       if (balance !== undefined && balance !== null && balance <= alertAt) {
-        mark("balance", "رصيد Anthropic المتبقي ≈ $" + balance.toFixed(2)
+        mark("balance", "رصيد المعالجة المتبقي ≈ $" + balance.toFixed(2)
           + " (حدّ التنبيه $" + alertAt + "). اشحن الرصيد قبل أن تتوقف الخدمة المُدارة.");
       }
       const cap = cfg.monthly_cap_usd ?? body.monthly_cap_usd;
@@ -1889,7 +1889,7 @@ async function managedMessages(request, env, ctx) {
     // بالتقدير المحجوز لا بصفر، وإلا صار قطع الاتصال استهلاكًا مجانيًّا.
     await settle({ actual: hold.take, counted: true,
       idem_result: { status: 502 } });
-    return managedError(502, "api_error", "تعذّر الوصول إلى Claude. أعد المحاولة.");
+    return managedError(502, "api_error", "تعذّر الوصول إلى خدمة المعالجة. أعد المحاولة.");
   }
 
   if (!upstream.ok) {
