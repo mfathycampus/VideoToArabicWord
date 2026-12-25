@@ -346,7 +346,12 @@ def test_failed_download_keeps_partial_for_next_open(tmp_path):
     import utils.updater as updater_module
 
     partial = tmp_path / (INSTALLER_NAME + ".part")
-    partial.write_bytes(data[:1000])
+    # جزئي مربوط بهذا الإصدار: تنزيل انقطع فعلًا، لا ملف مزروع بلا ربط.
+    with pytest.raises(updater_module.UpdateError):
+        download_installer(check, tmp_path,
+                           opener=_download_opener(data[:1000]),
+                           attempts=1, _sleep=lambda _s: None)
+    assert partial.read_bytes() == data[:1000]
     with pytest.raises(updater_module.UpdateError):
         download_installer(check, tmp_path, opener=offline, attempts=2,
                            _sleep=lambda _s: None)
@@ -357,3 +362,89 @@ def test_update_failure_status_shows_the_reason():
     window = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     failed = window.split("def _on_auto_update_failed")[1].split("def ")[0]
     assert "reason" in failed
+
+
+def test_stale_same_size_partial_from_other_version_is_not_installed(tmp_path):
+    """جزئي إصدار سابق بحجم الجديد تمامًا وبلا بصمة: لا يُثبَّت (P1)."""
+    old = b"MZ" + b"o" * (1024 * 1024)
+    new = b"MZ" + b"n" * (1024 * 1024)
+    assert len(old) == len(new)
+    (tmp_path / (INSTALLER_NAME + ".part")).write_bytes(old)
+    check = UpdateCheck(current="1.30.9", latest="1.30.10",
+                        installer_url=_GOOD_URL,
+                        installer_size=len(new))  # بلا بصمة من GitHub
+    seen = []
+
+    def opener(request, timeout=None):
+        seen.append(dict(request.header_items()))
+        return _download_opener(new)(request, timeout=timeout)
+
+    path = download_installer(check, tmp_path, opener=opener)
+    assert path.read_bytes() == new  # الجديد، لا القديم المساوي حجمًا
+    assert "Range" not in seen[0]  # نُزِّل من جديد لا استُؤنف
+
+
+def test_partial_bound_to_other_digest_is_discarded(tmp_path):
+    """نفس الإصدار والحجم لكن الربط لبصمة أخرى: يُحذف ويُنزَّل من جديد."""
+    import hashlib
+
+    old = b"MZ" + b"o" * (1024 * 1024)
+    new = b"MZ" + b"n" * (1024 * 1024)
+    check = UpdateCheck(
+        current="1.30.9", latest="1.30.10", installer_url=_GOOD_URL,
+        installer_size=len(new),
+        installer_digest="sha256:" + hashlib.sha256(new).hexdigest())
+    (tmp_path / (INSTALLER_NAME + ".part")).write_bytes(old)
+    (tmp_path / (INSTALLER_NAME + ".part.json")).write_text(json.dumps({
+        "version": "1.30.10", "size": len(old),
+        "digest": "sha256:" + hashlib.sha256(old).hexdigest(),
+        "url": _GOOD_URL}), encoding="utf-8")
+    seen = []
+
+    def opener(request, timeout=None):
+        seen.append(dict(request.header_items()))
+        return _download_opener(new)(request, timeout=timeout)
+
+    path = download_installer(check, tmp_path, opener=opener)
+    assert path.read_bytes() == new
+    assert "Range" not in seen[0]
+    assert not (tmp_path / (INSTALLER_NAME + ".part.json")).exists()
+
+
+def test_bound_partial_resumes_across_opens(tmp_path):
+    """الاستئناف الصحيح يبقى: جزئي مربوط بهذا الإصدار يُكمل بـRange."""
+    import hashlib
+
+    data = b"MZ" + b"x" * (1024 * 1024)
+    check = UpdateCheck(
+        current="1.30.9", latest="1.30.10", installer_url=_GOOD_URL,
+        installer_size=len(data),
+        installer_digest="sha256:" + hashlib.sha256(data).hexdigest())
+    import utils.updater as updater_module  # بعد إعادة تحميل محتملة أعلاه
+
+    with pytest.raises(updater_module.UpdateError):  # فتحة أولى انقطعت
+        download_installer(check, tmp_path,
+                           opener=_download_opener(data[:400_000]),
+                           attempts=1, _sleep=lambda _s: None)
+    seen = []
+
+    class _Fake(io.BytesIO):
+        status = 206
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+            return False
+
+        def geturl(self):
+            return _GOOD_URL
+
+    def opener(request, timeout=None):
+        seen.append(dict(request.header_items()))
+        return _Fake(data[400_000:])
+
+    path = download_installer(check, tmp_path, opener=opener)
+    assert path.read_bytes() == data
+    assert seen[0].get("Range") == "bytes=400000-"
