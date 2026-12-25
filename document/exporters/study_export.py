@@ -555,7 +555,10 @@ def export_flashcards(ctx: ExportContext) -> Optional[Path]:
     """بطاقات بصيغة يستوردها Anki مباشرةً.
 
     فاصلة لا جدولة، وترميز ``utf-8-sig``: بلا BOM يفتح Excel العربية
-    محارفَ مشوّهة، وهو أوّل ما يجرّبه المعلّم قبل Anki.
+    محارفَ مشوّهة، وهو أوّل ما يجرّبه المعلّم قبل Anki. لا صف عناوين
+    بيانات: كان «الوجه,الظهر,التوقيت» يدخل Anki كبطاقة زائدة؛ بدلًا
+    منه توجيهات ``#`` التي يقرأها Anki ويتجاهلها Excel كصف أول،
+    و``#columns`` يسمّي الحقول فلا ينزاح التوقيت إلى الظهر.
     """
     pack = _load_pack(ctx)
     if pack is None or not pack.flashcards:
@@ -564,8 +567,10 @@ def export_flashcards(ctx: ExportContext) -> Optional[Path]:
 
     def _write(tmp: Path) -> None:
         with open(tmp, "w", encoding="utf-8-sig", newline="") as handle:
+            handle.write("#separator:comma\n")
+            handle.write("#html:false\n")
+            handle.write("#columns:Front,Back,SourceTime\n")
             writer = csv.writer(handle)
-            writer.writerow(["الوجه", "الظهر", "التوقيت"])
             seen = set()
             for card in pack.flashcards:
                 check_cancel(ctx.cancel_token)

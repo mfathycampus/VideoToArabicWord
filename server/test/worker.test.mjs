@@ -880,6 +880,7 @@ test("entitlements: free full features, no watermark, strict 30m/1 device", asyn
   assert.equal(payload.entitlements.devices, 1);
   assert.equal(payload.entitlements.managed_minutes, 30);
   assert.equal(payload.entitlements.scorm, true);
+  assert.equal(payload.entitlements.study, true);
   assert.equal(payload.entitlements.education, true);
   assert.equal(payload.entitlements.flashcards, true);
   assert.equal(payload.entitlements.batch, true);
@@ -906,6 +907,8 @@ test("plan matrix: basic/managed flashcards, managed 2 devices/600, education lo
     assert.ok(ent.exports.includes("flashcards"), tier);
     assert.equal(ent.exports.includes("scorm"), scorm, tier);
     assert.equal(ent.exports.includes("study"), scorm, tier);
+    assert.equal(ent.study, scorm, tier);
+    assert.equal(ent.scorm, scorm, tier);
     assert.equal(ent.screen_guide, guide, tier);
     assert.equal(ent.extra_hour_price_sar, extra, tier);
     assert.equal(ent.priority_support, priority, tier);

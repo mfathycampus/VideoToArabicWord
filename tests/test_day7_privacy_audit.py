@@ -15,15 +15,17 @@ def test_study_only_and_translation_only_are_named():
     config.study.enabled = True
     config.study.provider = "anthropic"
     labels = cloud_egress_labels(config)
-    assert labels == {"rewrite": None, "study": "anthropic",
+    # قاعدة محمد: حوار الموافقة بلا اسم مزوّد — وصف عام فقط.
+    assert labels == {"rewrite": None,
+                      "study": "خدمة معالجة بالذكاء الاصطناعي بمفتاحك",
                       "translation": None}
     text = describe_egress(config, None, labels["study"], None)
-    assert "الحزمة التعليمية" in text and "anthropic" in text
+    assert "الحزمة التعليمية" in text and "anthropic" not in text.lower()
 
     config.study.enabled = False
     config.document.translate_to = ["en"]
     labels = cloud_egress_labels(config)
-    assert labels["translation"] == "anthropic"
+    assert labels["translation"] == "خدمة معالجة بالذكاء الاصطناعي بمفتاحك"
     text = describe_egress(config, None, None, labels["translation"])
     assert "الترجمة" in text
 

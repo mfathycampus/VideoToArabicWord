@@ -146,6 +146,25 @@ def managed_credit_exhausted(known_minutes) -> bool:
         return False
 
 
+def managed_credit_insufficient(known_minutes, needed_minutes) -> bool:
+    """رصيد معروف لا يكفي مدة المهمة يمنع بدءها قبل إضاعة التفريغ.
+
+    الصفر وحده كان يوقف البدء: مجانية تبقّى لها 5 دقائق تبدأ فيديو
+    24 دقيقة ثم تموت المعالجة المُدارة في المنتصف. ``None`` (رصيد
+    لم يُقرأ) أو مدة مجهولة لا يختلقان منعًا؛ الخادم هو الحسم عند
+    النداء. باقة بلا رصيد مُدار (الأساسية) لا تُمنع بهذا الحارس.
+    """
+    if current_tier() not in ("free", "managed", "education"):
+        return False
+    try:
+        if known_minutes is None or needed_minutes is None:
+            return False
+        needed = float(needed_minutes)
+        return needed > 0 and float(known_minutes) < needed
+    except (TypeError, ValueError):
+        return False
+
+
 def entitlements() -> dict:
     """صلاحيات العقد الموقّع كاملة (انظر ``licensing.entitlements``)."""
     from licensing.entitlements import resolve
@@ -156,6 +175,7 @@ def entitlements() -> dict:
     if not _lease_usable():
         # كود منتهٍ/ملغي/محجوب يقفل الخصائص، لا يعرض صلاحيات باقته.
         locked = {**resolve(""), "exports": [], "scorm": False,
+                  "study": False,
                   "education": False, "flashcards": False, "batch": False,
                   "translation": False, "screen_guide": False,
                   "screen_guide_trial_uses": 0, "devices": 0,

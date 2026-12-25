@@ -25,6 +25,8 @@ class JobsPanelMixin:
     _confirm_egress: Any
     _current_clip: Any
     _license_allows_processing: Any
+    _managed_selected: Any
+    _credit_minutes: Any
     _reset_buttons: Any
     _save_config: Any
     _set_running: Any
@@ -71,11 +73,19 @@ class JobsPanelMixin:
         from core.batch import batch_estimate
 
         _count, _size = batch_estimate(sources)
+        media_minutes, unknown = self._batch_media_minutes(sources)
+        credit_note = ""
+        if media_minutes is not None:
+            credit_note = (f"مجموع مدة الوسائط نحو {media_minutes:.0f} "
+                           "دقيقة"
+                           + (f" (و{unknown} ملفًا تعذّر قياس مدته)"
+                              if unknown else "")
+                           + "، وهو ما يُخصم تقريبًا من رصيد المعالجة "
+                             "بالذكاء الاصطناعي إن اخترتها.\n")
         answer = QMessageBox.question(
             self, "معالجة دفعية",
             f"سيُعالَج {len(sources)} ملفًا ({_size / 1e9:.2f}GB) "
-            "واحدًا تلو الآخر. مدة المعالجة واستهلاك الرصيد "
-            "لا يُقدَّران قبل التفريغ:\n\n"
+            f"واحدًا تلو الآخر. {credit_note}\n"
             + "\n".join(f"  • {p.name}" for p in sources[:8])
             + (f"\n  … و{len(sources) - 8} غيرها" if len(sources) > 8 else "")
             + ("\nلن يُعالج لامتداد غير مدعوم: "
@@ -90,6 +100,22 @@ class JobsPanelMixin:
             return
         self._start_batch(sources)
 
+    @staticmethod
+    def _batch_media_minutes(sources):
+        """(مجموع دقائق الوسائط المقاسة, عدد ما تعذّر قياسه)."""
+        from core.batch import is_audio
+        from utils.media_probe import extract_video_facts, probe_raw
+
+        total, unknown = 0.0, 0
+        for path in sources:
+            try:
+                facts = extract_video_facts(
+                    probe_raw(path), allow_audio_only=is_audio(path))
+                total += float(facts["duration_seconds"]) / 60.0
+            except Exception:                          # noqa: BLE001
+                unknown += 1
+        return (total if total > 0 else None), unknown
+
     def _start_batch(self, sources) -> None:
         from licensing import app_gate
         if not app_gate.feature_allowed("batch"):
@@ -97,6 +123,24 @@ class JobsPanelMixin:
             return
         if not self._license_allows_processing():
             return
+        # الدفعة كانت تبدأ بلا حارس رصيد أصلًا (T-24/T-63): رصيد
+        # معروف صفر أو أقل من مجموع مدد الملفات يوقفها قبل البدء.
+        if self._managed_selected():
+            known = getattr(self, "_credit_minutes", None)
+            needed, _unknown = self._batch_media_minutes(sources)
+            if (app_gate.managed_credit_exhausted(known)
+                    or app_gate.managed_credit_insufficient(known, needed)):
+                detail = ""
+                if known is not None and needed:
+                    detail = (f" المتبقي {float(known):.0f} دقيقة ومجموع "
+                              f"الملفات نحو {needed:.0f} دقيقة.")
+                QMessageBox.warning(
+                    self, "رصيد الدقائق لا يكفي",
+                    "رصيد دقائق المعالجة بالذكاء الاصطناعي لا يكفي "
+                    f"هذه الدفعة، فلن تبدأ ثم تنقطع في المنتصف.{detail} "
+                    "اشحن أو قلّل الملفات أو اختر المعالجة "
+                    "المحلية/بمفتاحك إن كانت باقتك تسمح.")
+                return
         from ui.worker import BatchWorker
 
         try:
