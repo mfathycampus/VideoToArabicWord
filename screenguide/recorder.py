@@ -11,6 +11,11 @@
 * **النافذة تقوم مقام الصفحة**: الانتقال إلى نافذة أخرى (حوار يُفتح، برنامج
   يتقدّم) هو نتيجة الخطوة السابقة.
 * **ما يُكتب لا يُسجَّل**، وحقل كلمة المرور يُطلى في الصورة قبل حفظها.
+* **الخصوصية قبل القرص** (قرار محمد 2026-12-25): كل لقطة تمرّ بتسلسل
+  تمويه الفيديو المحلي كاملًا (``screenguide/privacy.py``) قبل كتابة
+  ``shots/*.png``؛ تعذّر الفحص يحجب الصورة وتبقى الخطوة بنصها ورقمها.
+  الصورة الخام لا تستقر في مجلد الرحلة، وأسماء العناصر/النوافذ
+  الشخصية تُستبدل بتسمية عامة قبل الحفظ لا عند العرض.
 
 لا شيء هنا يعرف ويندوز؛ المصدر (``windows_source``) يعرفه.
 """
@@ -25,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
+from screenguide import privacy
 from screenguide.model import (
     CHECK,
     CLICK,
@@ -79,15 +85,28 @@ class _Pending:
     at_ms: int
     button: str
     screen_point: Optional[Tuple[float, float]]
+    #: اسم العنصر الخام لمطابقة النقر المزدوج/الكتابة في الذاكرة فقط —
+    #: المحفوظ في الخطوة منقّى، والمطابقة بالمنقّى تكسر الدمج.
+    raw_label: str = ""
+    #: تحذيرات هذه الخطوة وحدها — التراجع عنها يسحب تحذيرها معها.
+    warnings: Tuple[str, ...] = ()
     #: نتيجتها حُسمت (انتقال يدوي/إيقاف) فلا تُنسب إليها الشاشة التالية.
     settled: bool = False
 
 
 class ScreenGuideRecorder:
     def __init__(self, *, max_steps: int = MAX_STEPS,
-                 double_click_ms: int = DOUBLE_CLICK_MS) -> None:
+                 double_click_ms: int = DOUBLE_CLICK_MS,
+                 anonymize: bool = True,
+                 redactor: Optional[privacy.ShotRedactor] = None) -> None:
         self._max_steps = max_steps
         self._double_ms = double_click_ms
+        #: افتراضيًا مفعّل (``document.anonymize_names``). إطفاؤه صراحة
+        #: من المستخدم وحده، وبتحذير قبل التسجيل في الواجهة + هنا.
+        self._anonymize = anonymize
+        self._redactor = redactor or privacy.ShotRedactor()
+        #: أسماء مكتشفة في لقطات الرحلة — ذاكرة فقط لتنقية النصوص.
+        self._names: List[str] = []
 
     def record(
         self,
@@ -107,6 +126,10 @@ class ScreenGuideRecorder:
         )
         shots = folder / "shots"
         shots.mkdir(parents=True, exist_ok=True)
+        if not self._anonymize:
+            recording.warnings.append(
+                "تمويه الأسماء والوجوه مطفأ بإعداداتك؛ "
+                "صور هذا التسجيل قد تُظهر أسماء ووجوهًا كما هي.")
         pending: List[_Pending] = []
         final: Optional[ScreenEvent] = None
         started = time.monotonic()
@@ -145,6 +168,9 @@ class ScreenGuideRecorder:
                 if recording.steps:
                     recording.steps.pop()
                     gone = pending.pop()
+                    for warning in gone.warnings:
+                        if warning in recording.warnings:
+                            recording.warnings.remove(warning)
                     if gone.step.shot:
                         (folder / gone.step.shot).unlink(missing_ok=True)
                     if pending:
@@ -186,6 +212,10 @@ class ScreenGuideRecorder:
                         "الخطوات اللاحقة لم تُسجَّل.")
                     _notify(on_step, recording, "cap")
                 continue
+            if self._anonymize:
+                # مؤشر تقدم: فحص اللقطة محليًّا قد يأخذ ثواني، فلا يبدو
+                # العدّاد مجمّدًا بلا سبب (معايير T-15 §1د).
+                _notify(on_step, recording, "redact")
             try:
                 counter += 1
                 item = self._step(event, recording, pending[-1] if pending else None,
@@ -213,6 +243,8 @@ class ScreenGuideRecorder:
         recording.duration_seconds = max(
             1.0, time.monotonic() - started - paused_total)
         self._finish(recording, pending, final, folder=folder)
+        if self._anonymize:
+            self._scrub_recording_texts(recording)
         recording.save(folder)
         return recording
 
@@ -228,7 +260,7 @@ class ScreenGuideRecorder:
         if last.step.action != CLICK:
             return False
         if event.window.label != last.window.label \
-                or event.target.name.strip() != last.step.label:
+                or event.target.name.strip() != last.raw_label:
             return False
         if not (0 <= event.at_ms - last.at_ms <= self._double_ms):
             return False
@@ -272,18 +304,40 @@ class ScreenGuideRecorder:
             bx, by, bw, bh = step.box
             inside = bx <= event.point[0] <= bx + bw and by <= event.point[1] <= by + bh
         # اسم مختلف أو مجهول خارج الحقل المنقور = حقل آخر (Tab مثلًا).
-        if named != step.label and not inside:
+        if named != pending[-1].raw_label and not inside:
             return False
         step.action = TYPE
         step.secret = step.secret or event.target.secret
         return True
 
     # ------------------------------------------------------------------ الخطوات
+    def _guard_shot(self, shot: Optional[bytes], recording: Recording,
+                    *, final: bool = False) -> Tuple[Optional[bytes], bool]:
+        """لقطة في الذاكرة ← (بايتات تُكتب أو None محجوبة، هل فُحصت؟).
+
+        التمويه قبل أي كتابة على القرص؛ الحجب تحذير واحد معلن لكل
+        صورة محجوبة، والخطوة نفسها لا تُحذف ولا يتغيّر رقمها/صندوقها.
+        """
+        if shot is None or not self._anonymize:
+            return shot, False
+        redacted, outcome = self._redactor.redact_bytes(shot)
+        self._names.extend(outcome.names)
+        if redacted is None:
+            recording.warnings.append(
+                "حُجبت صورة النتيجة لتعذّر فحص الخصوصية محليًّا "
+                "(OCR/تمويه أسماء ووجوه)؛ الدليل باقٍ بخطواته."
+                if final else
+                "حُجبت صورة خطوة لتعذّر فحص الخصوصية محليًّا "
+                "(OCR/تمويه أسماء ووجوه)؛ الخطوة باقية بنصها ورقمها.")
+            return None, False
+        return redacted, True
+
     def _step(self, event: ScreenEvent, recording: Recording, previous: Optional[_Pending],
               *, folder: Path, shot_name: str, language: str,
               at_seconds: float) -> _Pending:
+        warnings_before = len(recording.warnings)
         window = event.window
-        window_label = window.label or ("الشاشة" if language == "ar" else "Screen")
+        raw_window_label = window.label or ("الشاشة" if language == "ar" else "Screen")
         size = _size(event.frame)
         mask = _mask_boxes(event)
         if event.target.secret and not mask:
@@ -291,12 +345,39 @@ class ScreenGuideRecorder:
             shot = None
             recording.warnings.append(
                 "حُذفت صورة خطوة سرّية لتعذّر تحديد موضع الحقل لطليه.")
+            shot_redacted = False
         else:
-            shot = _png(event.frame, mask=mask)
+            shot, shot_redacted = self._guard_shot(
+                _png(event.frame, mask=mask), recording)
         if shot:
             (folder / shot_name).write_bytes(shot)
 
+        # النصوص بعد فحص اللقطة: أسماؤها المكتشفة تنقّي التسميات،
+        # والتسمية الشخصية تُستبدل عامة قبل الحفظ لا عند العرض.
+        generic_label = (privacy.GENERIC_LABEL_AR if language == "ar"
+                         else privacy.GENERIC_LABEL_EN)
+        generic_window = (privacy.GENERIC_WINDOW_AR if language == "ar"
+                          else privacy.GENERIC_WINDOW_EN)
+        if self._anonymize:
+            window_label, _ = privacy.scrub_label(
+                raw_window_label, self._names, generic=generic_window)
+        else:
+            window_label = raw_window_label
         action, role, label = _describe(event, window_label)
+        raw_label = label
+        label_redacted = False
+        if self._anonymize and role != "shortcut":
+            label, label_redacted = privacy.scrub_label(
+                label, self._names, generic=generic_label)
+            if label_redacted and role in UNNAMED_ROLES:
+                # التسمية كانت النافذة نفسها؛ العام هنا نافذة لا عنصر.
+                label = generic_window
+        app = window.app or None
+        if self._anonymize and app:
+            app, app_redacted = privacy.scrub_label(
+                app, self._names, generic=generic_window)
+            if app_redacted:
+                app = None
         box = _target_box(event, size)
         screen = screen_id(window, window_label)
         if previous is not None and not previous.settled:
@@ -314,20 +395,28 @@ class ScreenGuideRecorder:
             screen_after=screen,
             gesture=(event.button if event.kind == "click"
                      and event.button in ("right", "middle") else None),
-            app=window.app or None,
+            app=app,
             window=window_label,
             at_seconds=at_seconds,
+            redacted=bool(shot and shot_redacted),
+            label_redacted=label_redacted,
         )
         return _Pending(step=step, window=window, at_ms=event.at_ms,
-                        button=event.button, screen_point=event.screen_point)
+                        button=event.button, screen_point=event.screen_point,
+                        raw_label=raw_label,
+                        warnings=tuple(recording.warnings[warnings_before:]))
 
     def _finish(self, recording: Recording, pending: List[_Pending],
                 final: Optional[ScreenEvent], *, folder: Path) -> None:
-        """أين انتهت الرحلة: الشاشة أمام الشخص لحظة «إنهاء»."""
+        """أين انتهت الرحلة: الشاشة أمام الشخص لحظة «إنهاء».
+
+        الإطار الأخير يمرّ بالتسلسل الكامل نفسه (لا صناديق سرّي
+        الخطوات فقط)؛ تعذّر فحصه يحذفه وحده ويبقى الدليل بتحذير.
+        """
         if not pending or final is None:
             return
         language = recording.language
-        label = final.window.label or ("الشاشة" if language == "ar" else "Screen")
+        raw_label = final.window.label or ("الشاشة" if language == "ar" else "Screen")
         try:
             mask = list(final.mask_boxes)
             secret_steps = [s for s in recording.steps if s.secret]
@@ -345,9 +434,18 @@ class ScreenGuideRecorder:
                         "حُذفت صورة النتيجة لأن فيها حقلًا سرّيًا تعذّر طليه.")
                     final = ScreenEvent(kind="finish", window=final.window)
             shot = _png(final.frame, mask=mask) if final.frame is not None else None
+            shot, shot_redacted = self._guard_shot(shot, recording, final=True)
             if shot:
                 (folder / "shots" / "final.png").write_bytes(shot)
                 recording.final_shot = "shots/final.png"
+                recording.final_redacted = shot_redacted
+            if self._anonymize:
+                label, _ = privacy.scrub_label(
+                    raw_label, self._names,
+                    generic=(privacy.GENERIC_WINDOW_AR if language == "ar"
+                             else privacy.GENERIC_WINDOW_EN))
+            else:
+                label = raw_label
             recording.final_window = label
             if not pending[-1].settled:
                 _settle(pending[-1], screen_id(final.window, label),
@@ -355,6 +453,46 @@ class ScreenGuideRecorder:
         except Exception:
             logger.debug("screen guide: final capture skipped", exc_info=True)
             recording.warnings.append("تعذّر حفظ صورة النتيجة.")
+
+    def _scrub_recording_texts(self, recording: Recording) -> None:
+        """تنقية أخيرة بكل أسماء الرحلة قبل الحفظ.
+
+        اسم ظهر في لقطة لاحقة قد يكون في تسمية خطوة سابقة أو عنوان
+        نافذتها أو slug هويتها؛ ``recording.json`` يخرج صفر اسم مكتشف.
+        """
+        ar = recording.language == "ar"
+        generic_label = (privacy.GENERIC_LABEL_AR if ar
+                         else privacy.GENERIC_LABEL_EN)
+        generic_window = (privacy.GENERIC_WINDOW_AR if ar
+                          else privacy.GENERIC_WINDOW_EN)
+        recording.title = privacy.scrub_title(
+            recording.title, self._names,
+            fallback="إجراء مسجَّل" if ar else "Recorded procedure")
+        if recording.final_window:
+            recording.final_window, _ = privacy.scrub_label(
+                recording.final_window, self._names, generic=generic_window)
+        for step in recording.steps:
+            if step.role != "shortcut":
+                label, redacted = privacy.scrub_label(
+                    step.label, self._names, generic=generic_label)
+                if redacted:
+                    step.label = (generic_window
+                                  if step.role in UNNAMED_ROLES else label)
+                    step.label_redacted = True
+            if step.window:
+                step.window, _ = privacy.scrub_label(
+                    step.window, self._names, generic=generic_window)
+            if step.arrived_at:
+                step.arrived_at, _ = privacy.scrub_label(
+                    step.arrived_at, self._names, generic=generic_window)
+            if step.app:
+                app, app_redacted = privacy.scrub_label(
+                    step.app, self._names, generic=generic_window)
+                step.app = None if app_redacted else app
+            step.screen_before = privacy.scrub_slug(
+                step.screen_before, self._names)
+            step.screen_after = privacy.scrub_slug(
+                step.screen_after, self._names)
 
 
 # -------------------------------------------------------------------- مساعدات

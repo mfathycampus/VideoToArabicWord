@@ -53,7 +53,9 @@ HINT = ("تنفّذ العمل بنفسك — على موقع في متصفّح�
 PRIVACY = ("كل ما يظهر على الشاشة يدخل في الصور، مثل الإشعارات أو بريد مفتوح. "
            "أوقف التسجيل مؤقتًا قبل فتح أي شيء خاص (من الشريط أعلى الشاشة أو "
            "Ctrl+Shift+F9). ما تكتبه لا يُسجَّل أبدًا: الخطوة تذكر فقط أن الحقل تم "
-           "ملؤه، وحقل كلمة المرور يُغطّى في الصورة.")
+           "ملؤه، وحقل كلمة المرور يُغطّى في الصورة. وقبل حفظ أي صورة تُموَّه "
+           "أسماء الأشخاص والوجوه والبيانات الحساسة محليًّا على جهازك؛ وإن تعذّر "
+           "فحص صورة حُجبت وبقيت خطوتها بنصها. راجع الدليل قبل مشاركته.")
 LIVE = ("نفّذ العمل في أي برنامج، وكل نقرة تصبح خطوة مرقّمة. الشريط أعلى الشاشة "
         "فيه إيقاف مؤقت وتراجع عن آخر خطوة وإنهاء وحفظ، أو استخدم Ctrl+Shift+F9 "
         "للإيقاف المؤقت وCtrl+Shift+F10 للإنهاء. التمرير بعجلة الفأرة وحده لا "
@@ -235,6 +237,14 @@ class ScreenGuideDialog(QDialog):
         journey = " ".join(self.journey_edit.text().split())
         if not (title and journey):
             return
+        if not bool(getattr(self.config.document, "anonymize_names", True)):
+            answer = QMessageBox.question(
+                self, "تمويه الأسماء والوجوه مطفأ",
+                "إخفاء الأسماء مطفأ في إعداداتك: صور هذا التسجيل ستُظهر "
+                "أسماء الأشخاص والوجوه كما هي على الشاشة، ولن تُموَّه. "
+                "متابعة التسجيل هكذا؟")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         language = self.language_combo.currentData() or "ar"
         try:
             guide = Guide.open(self.output_dir, title, language)
@@ -294,6 +304,8 @@ class ScreenGuideDialog(QDialog):
             recording = ScreenGuideRecorder(
                 max_steps=cfg.max_steps,
                 double_click_ms=int(getattr(source, "double_click_ms", 500) or 500),
+                anonymize=bool(getattr(self.config.document,
+                                       "anonymize_names", True)),
             ).record(
                 source, title=journey, folder=temp, language=guide.language,
                 on_step=lambda p: progress(
@@ -673,6 +685,9 @@ class ScreenGuideDialog(QDialog):
             self.live_count.setText(f"الخطوات المسجّلة: {count}")
             if action == "undo":
                 self.live_last.setText("تراجعتَ عن آخر خطوة.")
+            elif action == "redact":
+                self.live_last.setText(
+                    "جارٍ تمويه أسماء ووجوه اللقطة محليًّا على جهازك…")
             elif label:
                 self.live_last.setText(f"آخر خطوة: {label}")
             return
