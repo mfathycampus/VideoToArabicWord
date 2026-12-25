@@ -29,6 +29,7 @@ from audio.model_manager import DEFAULT_MODEL, ModelManager
 from ui import theme
 from ui.model_download import ModelDownloadPanel
 from utils.deps import Diagnosis
+from version import APP_SLOGAN, APP_SLOGAN_SUB
 
 
 @dataclass(frozen=True)
@@ -105,7 +106,7 @@ class FirstRunWizard(QDialog):
 
     def _welcome_page(self, diagnosis: Optional[Diagnosis]) -> QWidget:
         page, layout = self._page("مرحبًا بك في معين")
-        intro = QLabel("يحوّل معين تسجيل حصّتك إلى مستند Word عربي منسّق.")
+        intro = QLabel(f"{APP_SLOGAN}\n{APP_SLOGAN_SUB}.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
         # سطرٌ واحد لما سلم، وسطرٌ لكلّ ما يحتاج انتباهًا: عشرون فحصًا

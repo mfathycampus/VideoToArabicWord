@@ -127,7 +127,7 @@ def test_home_holds_source_output_and_processing_settings_hold_the_rest(window):
     settings = _page(window, SETTINGS).widget()
     titles = lambda w: {b.title() for b in w.findChildren(QGroupBox)}  # noqa: E731
     labels = {lbl.text() for lbl in home.findChildren(QLabel)}
-    assert "حوّل تسجيلك إلى مستند جاهز" in labels
+    assert "غِب، وشرحك حاضر" in labels
     assert "المعالجة" in labels
     assert {"نموذج التفريغ", "صياغة النص (اختياري)", "خيارات متقدّمة",
             "الخصوصية والإحصاءات"} <= titles(settings)

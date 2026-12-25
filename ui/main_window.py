@@ -55,7 +55,7 @@ from utils.error_reporting import format_error_for_user
 from utils.gpu_manager import GPUManager, cuda_device_count
 from utils.media_probe import extract_video_facts, probe_raw
 from utils.timestamps import humanize_duration
-from version import APP_VERSION
+from version import APP_SLOGAN, APP_SLOGAN_SUB, APP_VERSION
 
 
 def days_label(days: int) -> str:
@@ -213,7 +213,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
     # ------------------------------------------------------------------
     def _build_ui(self) -> None:
-        self.setWindowTitle("معين — الفيديو إلى مستند Word")
+        self.setWindowTitle(f"معين — {APP_SLOGAN}")
         # الحد الأدنى يكفي أضيق مجموعة؛ الباقي يتكفّل به التمرير
         self.setMinimumSize(720, 480)
         self.resize(1180, 820)
@@ -310,12 +310,13 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         box.setContentsMargins(24, 24, 24, 24)
         box.setSpacing(16)
 
-        title = QLabel("حوّل تسجيلك إلى مستند جاهز")
+        title = QLabel(APP_SLOGAN)
         title.setObjectName("heroTitle")
         box.addWidget(title)
         subtitle = QLabel(
-            "فيديو شرح أو اجتماع أو محاضرة صوتية — يخرج مستندًا منسّقًا "
-            "بلقطات وخطوات مرقّمة، والمعالجة على جهازك.")
+            f"{APP_SLOGAN_SUB} — فيديو شرح أو اجتماع أو محاضرة صوتية "
+            "يصير دليلًا مرقّمًا بلقطات وخطوات، وبطاقات وشرائح وصيغًا "
+            "متعددة، والمعالجة على جهازك.")
         subtitle.setObjectName("heroSubtitle")
         _shrinkable(subtitle)
         box.addWidget(subtitle)
@@ -340,7 +341,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         browse.setProperty("primary", "true")
         browse.setProperty("sourcePrimary", "true")
         browse.setCursor(Qt.CursorShape.PointingHandCursor)
-        browse.setToolTip("المسار الأساسي: فيديو شرح أو اجتماع يصير مستندًا منسّقًا بلقطات.")
+        browse.setToolTip("المسار الأساسي: فيديو شرح أو اجتماع يصير منظومة معرفية بلقطات وخطوات وصيغ متعددة.")
         browse.clicked.connect(self.choose_file)
         self.browse_button = browse
         browse_row = QHBoxLayout()
@@ -354,7 +355,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         browse_audio = QPushButton("ملف صوتي\nمحاضرة أو مقابلة")
         browse_audio.setToolTip(
             "يقبل أي امتداد صوتي يفكّه ffmpeg — mp3، m4a، wav، flac، opus…\n"
-            "المخرج مستند Word منسّق بالكامل بلا لقطات شاشة.")
+            "المخرج منظومة معرفية منسّقة بالكامل بلا لقطات شاشة.")
         browse_audio.clicked.connect(self.choose_audio_file)
         browse_folder = QPushButton("مجلد كامل\nملفات الوسائط تباعًا")
         browse_folder.setToolTip(
@@ -846,7 +847,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._add_audit_buttons(toggles)
         advanced_layout.addLayout(toggles)
 
-        self.export_section_label = QLabel("صيغ إضافية بجوار مستند Word:")
+        self.export_section_label = QLabel("صيغ إضافية تكمل مستند Word ضمن منظومتك المعرفية:")
         advanced_layout.addWidget(self.export_section_label)
         advanced_layout.addLayout(self._build_export_toggles())
         advanced_layout.addLayout(self._build_study_row())
@@ -1105,7 +1106,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 if section is not None:
                     section.setText(
                         "المخرج: PDF فقط بعلامة مائية — باقي الصيغ مقفلة:"
-                        if pdf_only else "صيغ إضافية بجوار مستند Word:")
+                        if pdf_only else "صيغ إضافية تكمل مستند Word ضمن منظومتك المعرفية:")
                 for key, box in getattr(self, "export_checks", {}).items():
                     label, tip = self._export_base.get(key, (box.text(), ""))
                     if pdf_only and key == "pdf":
@@ -1508,8 +1509,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 Qt.TransformationMode.SmoothTransformation))
         mark.setAccessibleName("معين")
         column.addWidget(mark)
-        tagline = QLabel("من التسجيل إلى مستند جاهز")
+        tagline = QLabel(f"{APP_SLOGAN}\n{APP_SLOGAN_SUB}")
         tagline.setObjectName("sidebarTagline")
+        tagline.setWordWrap(True)
         column.addWidget(tagline)
         column.addSpacing(26)
 
@@ -1550,7 +1552,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         column.addWidget(version)
         return bar
 
-    PAGE_SUBTITLES = ("اختر مصدرك، وابدأ المعالجة، واستلم مستندك.",
+    PAGE_SUBTITLES = ("اختر مصدرك، وابدأ المعالجة، واستلم منظومتك المعرفية.",
                       "كل ما يُضبط مرّة ويُنسى — النموذج والصياغة والخصوصية.")
 
     def show_page(self, index: int) -> None:
