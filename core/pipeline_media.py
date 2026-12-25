@@ -14,7 +14,7 @@ from typing import Any, List, Optional
 from config.schemas import (
     KeyframeMetadata,
 )
-from config.settings import ClipRange
+from config.settings import ClipRange, send_images_opted_in
 from core.exceptions import (
     InsufficientDiskSpaceError,
     MediaValidationError,
@@ -387,7 +387,7 @@ class MediaStagesMixin:
     def _images_may_leave(self) -> bool:
         """هل قد تُرسَل اللقطات إلى نموذج مرئي مع طلب إخفاء الأسماء؟"""
         rewrite = self.config.rewrite
-        return bool(rewrite.enabled and getattr(rewrite, "send_images", False)
+        return bool(rewrite.enabled and send_images_opted_in(rewrite)
                     and getattr(self.config.document, "anonymize_names", False))
 
     @staticmethod

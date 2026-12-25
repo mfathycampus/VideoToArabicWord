@@ -74,7 +74,7 @@ def test_anthropic_refuses_http_before_any_request(monkeypatch):
 # ---------------------------------------------------------------------
 def _consent_config(send_unredacted: bool):
     return SimpleNamespace(
-        rewrite=SimpleNamespace(send_images=True,
+        rewrite=SimpleNamespace(send_images=True, send_images_opt_in=True,
                                 send_unredacted_images=send_unredacted),
         document=SimpleNamespace(anonymize_names=True,
                                  withhold_sensitive_screens=True))

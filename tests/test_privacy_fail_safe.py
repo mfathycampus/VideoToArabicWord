@@ -143,6 +143,8 @@ def test_withhold_only_does_not_send_unscanned_images(tmp_path, monkeypatch):
         def __init__(self):
             self.config = AppConfig()
             self.config.rewrite.enabled = True
+            self.config.rewrite.send_images = True
+            self.config.rewrite.send_images_opt_in = True
             self.config.document.anonymize_names = False
             self.config.document.withhold_sensitive_screens = True
 
@@ -229,6 +231,8 @@ def test_override_is_announced_when_images_are_sent(tmp_path, monkeypatch):
         def __init__(self):
             self.config = AppConfig()
             self.config.rewrite.enabled = True
+            self.config.rewrite.send_images = True
+            self.config.rewrite.send_images_opt_in = True
             self.config.rewrite.send_unredacted_images = True
 
     class Meta:

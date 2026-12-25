@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from config.schemas import (
     DocumentPlan,
 )
+from config.settings import send_images_opted_in
 from core.job_state import Stage, atomic_write_text
 from utils.logger import logger
 from utils.timestamps import humanize_title
@@ -774,7 +775,7 @@ class OutputsMixin:
                      "المتابعة بالنص الخام")
                 provider = None
 
-            if (provider is not None and getattr(settings, "send_images", True)
+            if (provider is not None and send_images_opted_in(settings)
                     and images_dir is not None):
                 from ai.visual_author import VisualAuthor, VisualAuthorConfig
 
