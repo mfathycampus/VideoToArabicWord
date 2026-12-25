@@ -428,7 +428,7 @@ class RewritePanelMixin:
         from ai.providers import provider_choices
 
         row = QHBoxLayout()
-        self.study_check = QCheckBox("الحزمة التعليمية")
+        self.study_check = QCheckBox("بطاقات المراجعة والحزمة التعليمية")
         self.study_check.setToolTip(
             "أهداف · مسرد · أسئلة · بطاقات. "
             "يقرأ التفريغ ويكتب أهداف تعلّم وأسئلة تقييم ومسردًا وبطاقات\n"
@@ -478,7 +478,7 @@ class RewritePanelMixin:
                 and not getattr(self, "_applying_entitlement_locks", False)):
             from licensing import app_gate
 
-            if not app_gate.feature_allowed("education"):
+            if not app_gate.feature_allowed("flashcards"):
                 self._applying_entitlement_locks = True
                 try:
                     self.study_check.setChecked(False)
@@ -486,7 +486,7 @@ class RewritePanelMixin:
                     self._applying_entitlement_locks = False
                 show = getattr(self, "_show_upgrade", None)
                 if show:
-                    show("education")
+                    show("flashcards")
                 return
         self.config.study.enabled = self.study_check.isChecked()
         self.config.study.provider = (
@@ -497,11 +497,11 @@ class RewritePanelMixin:
     def _refresh_study_row(self) -> None:
         from licensing import app_gate
 
-        allowed = app_gate.feature_allowed("education")
+        allowed = app_gate.feature_allowed("flashcards")
         self.study_provider.setEnabled(
             allowed and self.study_check.isChecked())
         if not allowed:
-            self.study_check.setToolTip(app_gate.upgrade_message("education"))
+            self.study_check.setToolTip(app_gate.upgrade_message("flashcards"))
 
     def _on_rewrite_toggled(self) -> None:
         enabled = self.rewrite_check.isChecked()

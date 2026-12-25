@@ -121,7 +121,7 @@ def managed_allowed() -> bool:
     كود «مفتاحك» أو التجربة لا رصيد له عند الخادم: عرض الخيار له يقود
     المستخدم إلى رفضٍ لا يفهم سببه.
     """
-    return current_tier() in ("managed", "free", "education")
+    return _lease_usable() and current_tier() in ("managed", "free", "education")
 
 
 def is_trial() -> bool:
@@ -132,6 +132,20 @@ def is_free() -> bool:
     return current_tier() == "free"
 
 
+def managed_credit_exhausted(known_minutes) -> bool:
+    """رصيد مُدار معروف أنه صفر يمنع معالجة AI جديدة، لا المحلية.
+
+    ``None`` يعني لم يُقرأ بعد فلا نختلق نفادًا؛ الخادم هو الحسم عند
+    النداء. الصفر الصريح وحده يوقف البدء قبل إضاعة التفريغ.
+    """
+    if current_tier() not in ("free", "managed", "education"):
+        return False
+    try:
+        return known_minutes is not None and float(known_minutes) <= 0
+    except (TypeError, ValueError):
+        return False
+
+
 def entitlements() -> dict:
     """صلاحيات العقد الموقّع كاملة (انظر ``licensing.entitlements``)."""
     from licensing.entitlements import resolve
@@ -139,6 +153,16 @@ def entitlements() -> dict:
     lease = current_lease()
     extra = (getattr(lease, "extra", None) or {}) if lease else {}
     tier = current_tier()
+    if not _lease_usable():
+        # كود منتهٍ/ملغي/محجوب يقفل الخصائص، لا يعرض صلاحيات باقته.
+        locked = {**resolve(""), "exports": [], "scorm": False,
+                  "education": False, "flashcards": False, "batch": False,
+                  "translation": False, "screen_guide": False,
+                  "screen_guide_trial_uses": 0, "devices": 0,
+                  "managed_minutes": 0, "extra_hour_price_sar": 0,
+                  "priority_support": False, "watermark": False}
+        return {"tier": tier, **locked,
+                "managed_remaining": None, "reset_date": None}
     return {"tier": tier, **resolve(tier, extra),
             "managed_remaining": extra.get("managed_remaining"),
             "reset_date": extra.get("reset_date")}

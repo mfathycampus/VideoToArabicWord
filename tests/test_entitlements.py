@@ -19,7 +19,8 @@ def test_free_is_full_trial_no_watermark():
 
 def test_basic_all_exports_but_no_education():
     ent = resolve("solo")
-    for fmt in ("docx", "pdf", "html", "pptx", "chapters"):
+    for fmt in ("docx", "pdf", "html", "pptx", "chapters", "flashcards",
+                "infographic", "txt", "md"):
         assert can_export(ent, fmt), fmt
     assert not can_export(ent, "scorm")
     assert not ent["watermark"] and ent["devices"] == 2
@@ -34,11 +35,12 @@ def test_managed_and_education():
     assert ent["managed_minutes"] == 1800 and not ent["watermark"]
 
 
-def test_signed_entitlements_override_defaults():
+def test_signed_entitlements_cannot_change_known_plan():
+    # عقد قديم أضيق/أوسع لا يقفل وعد الأساسية ولا يوسّع أجهزتها.
     ent = resolve("solo", {"entitlements": {"exports": ["docx"],
                                             "devices": 3}})
-    assert not can_export(ent, "pdf") and ent["devices"] == 3
-    assert not ent["watermark"]  # ما لم يوقّعه الخادم يبقى على افتراضي الطبقة
+    assert can_export(ent, "pdf") and can_export(ent, "flashcards")
+    assert ent["devices"] == 2 and not ent["watermark"]
 
 
 def test_free_old_signed_contract_cannot_narrow_or_widen():

@@ -822,7 +822,7 @@ test("كل عملية إدارة تُسجَّل: من فعل ماذا ومتى،
     ["revoke", "managed-switch", "config", "reset-device", "topup", "codes"]);
   assert.equal(log[4].code, code);
   assert.match(log[4].detail, /\+300 د/);
-  assert.match(log[5].detail, /managed · 30 يومًا · 1 جهاز · رصيد 10 د/);
+  assert.match(log[5].detail, /managed · 30 يومًا · 2 جهاز · رصيد 10 د/);
   assert.match(log[2].detail, /units_per_minute=9000/);
   assert.ok(log.every((e) => Number.isInteger(e.t) && e.t > 0));
 });
@@ -867,42 +867,75 @@ test("صفحة الإدارة تعرض السجلّ مهرّبًا", async () =>
 });
 
 // ══ صلاحيات الباقات في العقد الموقّع ═══════════════════════════════
-test("entitlements: free lease is PDF-only, watermarked, 30 managed minutes", async () => {
+test("entitlements: free full features, no watermark, strict 30m/1 device", async () => {
   const env = makeEnv();
-  const code = await newCode(env, { tier: "free" });
+  const code = await newCode(env, { tier: "free", max_devices: 9 });
   const reply = await activate(env, code, DEVICE);
   assert.equal(reply.status, 200, reply.text);
   const payload = JSON.parse(Buffer.from(reply.data.lease.split(".")[1], "base64url").toString());
-  assert.deepEqual(payload.entitlements.exports, ["pdf"]);
-  assert.equal(payload.entitlements.watermark, true);
+  for (const fmt of ["docx","pdf","html","pptx","scorm","study","flashcards","infographic","txt","md"])
+    assert.ok(payload.entitlements.exports.includes(fmt), fmt);
+  assert.equal(payload.entitlements.watermark, false);
+  assert.equal(payload.watermark, false);
   assert.equal(payload.entitlements.devices, 1);
   assert.equal(payload.entitlements.managed_minutes, 30);
-  assert.equal(payload.entitlements.scorm, false);
-  assert.equal(payload.entitlements.education, false);
-  assert.equal(payload.entitlements.batch, false);
-  assert.equal(payload.entitlements.translation, false);
-  assert.equal(payload.entitlements.screen_guide, false);
-  assert.equal(payload.entitlements.screen_guide_trial_uses, 0);
-  assert.equal(payload.grace_days, 7); // 7 إعادة تحقق + 7 سماح = 14 دون اتصال
+  assert.equal(payload.entitlements.scorm, true);
+  assert.equal(payload.entitlements.education, true);
+  assert.equal(payload.entitlements.flashcards, true);
+  assert.equal(payload.entitlements.batch, true);
+  assert.equal(payload.entitlements.translation, true);
+  assert.equal(payload.entitlements.screen_guide, true);
+  assert.equal((await activate(env, code, OTHER)).status, 403);
 });
 
-test("entitlements: basic exports all but SCORM/education; education opens them", async () => {
+test("plan matrix: basic/managed flashcards, managed 2 devices/600, education locks", async () => {
   const env = makeEnv();
-  const basic = await activate(env, await newCode(env, { tier: "solo", max_devices: 2 }), DEVICE);
-  const bp = JSON.parse(Buffer.from(basic.data.lease.split(".")[1], "base64url").toString());
-  assert.ok(bp.entitlements.exports.includes("pdf"));
-  assert.ok(!bp.entitlements.exports.includes("scorm"));
-  assert.equal(bp.entitlements.watermark, false);
-  const edu = await activate(env, await newCode(env, { tier: "education", max_devices: 5 }), DEVICE);
-  assert.equal(edu.status, 200, edu.text);
-  const ep = JSON.parse(Buffer.from(edu.data.lease.split(".")[1], "base64url").toString());
-  assert.ok(ep.entitlements.exports.includes("scorm"));
-  assert.equal(ep.entitlements.education, true);
-  assert.equal(ep.entitlements.managed_minutes, 1800);
-  assert.equal(ep.entitlements.screen_guide, true);
-  assert.equal(bp.entitlements.screen_guide, false);
+  const cases = [
+    ["solo", 2, 0, false, false, 0, false],
+    ["managed", 2, 600, false, false, 9, false],
+    ["education", 5, 1800, true, true, 9, true],
+  ];
+  for (const [tier, devices, minutes, scorm, guide, extra, priority] of cases) {
+    const code = await newCode(env, { tier, max_devices: 1 });
+    const reply = await activate(env, code, DEVICE);
+    assert.equal(reply.status, 200, reply.text);
+    const ent = JSON.parse(Buffer.from(reply.data.lease.split(".")[1], "base64url").toString()).entitlements;
+    assert.equal(ent.devices, devices, tier);
+    assert.equal(ent.managed_minutes, minutes, tier);
+    assert.equal(ent.flashcards, true, tier);
+    assert.ok(ent.exports.includes("flashcards"), tier);
+    assert.equal(ent.exports.includes("scorm"), scorm, tier);
+    assert.equal(ent.exports.includes("study"), scorm, tier);
+    assert.equal(ent.screen_guide, guide, tier);
+    assert.equal(ent.extra_hour_price_sar, extra, tier);
+    assert.equal(ent.priority_support, priority, tier);
+    if (minutes) {
+      const bal = await call(env, "GET", "/managed/balance",
+        { headers: { "x-api-key": code, "x-device": DEVICE } });
+      assert.equal(bal.data.credit_minutes, minutes, tier);
+    }
+  }
 });
 
+test("device limits are independent and exact for every plan", async () => {
+  const env = makeEnv();
+  const dev = (n) => "device-" + String(n).padStart(4, "0");
+  for (const [tier, limit] of [["free",1],["solo",2],["managed",2],["education",5]]) {
+    const code = await newCode(env, { tier, max_devices: 50 });
+    for (let i = 1; i <= limit; i += 1)
+      assert.equal((await activate(env, code, dev(i))).status, 200, tier + i);
+    assert.equal((await activate(env, code, dev(limit + 1))).status, 403, tier);
+  }
+});
+
+test("extra hour topup adds exactly 60 and reports 9 SAR", async () => {
+  const env = makeEnv();
+  const code = await managedCode(env, 600);
+  const r = await call(env, "POST", "/admin/topup",
+    { admin: true, body: { code, minutes: 60, request_id: "extra-hour-1" } });
+  assert.equal(r.data.credit_minutes, 660);
+  assert.equal(r.data.extra_hour_price_sar, 9);
+});
 
 test("free plan: monthly ensure resets to target once per month", async () => {
   const wallet = new Wallet({ storage: new FakeStorage() });
