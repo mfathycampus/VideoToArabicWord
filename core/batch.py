@@ -143,6 +143,17 @@ def _is_fatal_for_batch(exc: Exception) -> Optional[str]:
     return None
 
 
+def _arabic_error(exc: Exception) -> str:
+    """سبب فشل ملف في ملخص الدفعة بالعربية — لا PermissionError خام."""
+    if isinstance(exc, PermissionError):
+        return ("ملف مخرج مقفول لأنه مفتوح في برنامج آخر (Word غالبًا) "
+                "— أغلقه ثم أعد معالجة هذا الملف")
+    text = str(exc).strip()
+    if text and any("\u0600" <= ch <= "\u06ff" for ch in text):
+        return text
+    return f"تعذّرت معالجة الملف ({type(exc).__name__}) — راجع سجل البرنامج"
+
+
 def _write_summary(output_dir: Path, results: List[BatchResult]) -> None:
     """ملخص يبقى بعد إغلاق النافذة: نجح/فشل/لم يُحاوَل وأسبابه."""
     try:
@@ -253,7 +264,7 @@ def process_folder(
             # ملف تالف بين عشرين سليمًا يجب ألا يُضيّع الليلة كلها
             logger.warning(f"فشل {source.name}: {type(exc).__name__}: {exc}")
             result = BatchResult(source=source, ok=False,
-                                 error=f"{type(exc).__name__}: {exc}",
+                                 error=_arabic_error(exc),
                                  job_dir=job_dir)
             fatal = _is_fatal_for_batch(exc)
             result.fatal = bool(fatal)

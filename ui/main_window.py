@@ -2632,6 +2632,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._refresh_estimate()
         self.start_button.setEnabled(self.video_path is not None)
         self.pause_button.setText("إيقاف مؤقت")
+        self.pause_button.setAccessibleName("إيقاف مؤقت")
         self._refresh_rebuild_button()
 
     def toggle_pause(self) -> None:
@@ -2640,11 +2641,15 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         if self.cancel_token.is_paused():
             self.cancel_token.resume()
             self.pause_button.setText("إيقاف مؤقت")
+            self.pause_button.setAccessibleName("إيقاف مؤقت")
             self.status_label.setText("استُؤنفت المعالجة…")
             self.append_log("استُؤنفت المعالجة.")
         else:
             self.cancel_token.pause()
             self.pause_button.setText("▶ استئناف")
+            # الاسم المنطوق كان يُشتق مرة عند الإقلاع فيبقى «إيقاف
+            # مؤقت» أثناء الإيقاف (T-18) — يُزامَن مع النص دائمًا.
+            self.pause_button.setAccessibleName("استئناف")
             self.status_label.setText(
                 "⏸ موقوف مؤقتًا — التقدم محفوظ، اضغط «استئناف» للمتابعة")
             self.append_log("أُوقفت المعالجة مؤقتًا.")

@@ -436,7 +436,11 @@ class MediaStagesMixin:
                 image_width = _img.width
         except Exception:                           # noqa: BLE001
             image_width = int(getattr(kf, "width", 0) or 0)
-        if evidence["grid"] or is_meeting_grid_faces(faces, image_width):
+        # وجه واحد + أحرف كنية/اسم بطاقة مقصوص = بطاقة مشارك لا مقدّم:
+        # طمس الوجه وحده يترك الأحرف تعرّف بصاحبها (تسرب image3).
+        tile_with_face = bool(faces) and (
+            evidence["initials"] >= 1 or evidence["truncated"] >= 1)
+        if evidence["grid"] or tile_with_face or is_meeting_grid_faces(faces, image_width):
             if MEETING_GRID not in kf.sensitive:
                 kf.sensitive = list(kf.sensitive) + [MEETING_GRID]
             logger.info(

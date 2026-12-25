@@ -67,6 +67,27 @@ class ShotOutcome:
         return not self.ok
 
 
+#: سبب الحجب ← ما يراه المستخدم وعلاجه. T-15 على v1.30.21: خمس
+#: خطوات بصفر صورة وتحذير عام واحد لا يسمّي السبب، فلا يعرف أحد
+#: هل العطل OCR أم كاشف الوجوه أم الشاشة نفسها.
+REASON_AR = {
+    "ocr_arabic_missing": "حزمة لغة OCR العربية/الإنجليزية غير متاحة في الحزمة",
+    "ocr_failed": "تعذّرت قراءة الصورة بـOCR المحلي",
+    "ocr_empty": "لم يقرأ OCR أي نص في الصورة فلا دليل على نظافتها",
+    "face_detector_unavailable": "كاشف الوجوه غير متاح في الحزمة",
+    "meeting_grid": "الصورة شبكة اجتماع/وجوه متعددة",
+    "student_table_unproven": "جدول أسماء تعذّر إثبات تغطية تمويهه",
+    "name_blur_failed": "تعذّر طمس اسم مكتشف",
+    "sensitive_blur_failed": "تعذّر طمس معلومة حساسة مكتشفة",
+    "face_blur_failed": "تعذّر طمس وجه مكتشف",
+    "redact_failed": "تعذّر فحص الخصوصية محليًا",
+}
+
+
+def reason_ar(reason: str) -> str:
+    return REASON_AR.get(reason or "", REASON_AR["redact_failed"])
+
+
 @dataclass
 class ShotRedactor:
     """يموّه لقطة واحدة بالتسلسل الكامل. القابلات للحقن للاختبارات.
@@ -84,6 +105,25 @@ class ShotRedactor:
     _cache: dict = field(default_factory=dict, repr=False)
 
     # ------------------------------------------------------------ واجهة
+    def preflight(self) -> str:
+        """سبب تعذّر فحص أي لقطة قبل بدء التسجيل، أو ``""`` إن كان جاهزًا.
+
+        T-15: الحجب كان يُكتشف بعد خمس خطوات بصفر صورة. الفحص هنا
+        قبل أول نقرة: لغة OCR وكاشف الوجوه، فيُعلن العطل وعلاجه
+        (إعادة تثبيت الحزمة) بدل دليل بلا صور.
+        """
+        try:
+            if not self._arabic_available():
+                return "ocr_arabic_missing"
+            if self.face_detector is None:
+                from video.faces import detector_available
+
+                if not detector_available():
+                    return "face_detector_unavailable"
+        except Exception:                       # noqa: BLE001 - fail-closed
+            return "redact_failed"
+        return ""
+
     def redact_bytes(self, png: bytes) -> Tuple[Optional[bytes], ShotOutcome]:
         """بايتات PNG خام ← (بايتات مموّهة أو None عند الحجب، النتيجة).
 
