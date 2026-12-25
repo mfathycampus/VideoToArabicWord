@@ -39,6 +39,7 @@ from config.schemas import (
     KeyframeMetadata,
     TranscriptionResult,
 )
+from core.exceptions import PipelineCancelledError
 from document.planner import (
     _is_greeting_or_closing,
     _is_person_text,
@@ -463,8 +464,8 @@ class TranscriptRewriter:
             parsed = self._ask(
                 f"{context}التفريغ الخام (يبدأ عند {start}):\n\n{source}{note}",
                 start)
-        except FatalProviderError:
-            raise                       # سياسة الانقطاع: توقّف لا نصّ خام
+        except (FatalProviderError, PipelineCancelledError):
+            raise                       # سياسة الانقطاع/الإلغاء: توقّف لا نصّ خام
         except Exception as exc:
             # الفشل معزول عند حدود الدفعة. النسخة السابقة كانت تُعيد رفع
             # ``RewriteUnavailableError`` فتنتشر إلى الـ pipeline: تحديدُ
@@ -496,7 +497,7 @@ class TranscriptRewriter:
                 if retry:
                     parsed = retry
                     paragraphs = _arabic_paragraphs(retry)
-            except FatalProviderError:
+            except (FatalProviderError, PipelineCancelledError):
                 raise
             except Exception as exc:
                 logger.warning(f"دفعة {start}: فشلت المحاولة الثانية: {exc}")
@@ -728,7 +729,7 @@ class TranscriptRewriter:
             raw = self._complete_with_retry(
                 OUTLINE_PROMPT, f"{head}أقسام الوثيقة:\n{listing}", max_tokens=800)
             parsed = _extract_json(raw) or {}
-        except FatalProviderError:
+        except (FatalProviderError, PipelineCancelledError):
             raise
         except Exception as exc:
             # الملخّص التنفيذي تحسين لا شرط: فشله لا يُفشل الصياغة كلها

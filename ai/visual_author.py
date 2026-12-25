@@ -1188,6 +1188,8 @@ class VisualAuthor:
         except FatalProviderError:
             raise
         except Exception as exc:
+            if type(exc).__name__ == "PipelineCancelledError":
+                raise
             logger.warning(f"تعذّر بناء عنوان المستند وملخّصه: {exc}")
             data = {}
         head = authored[0]

@@ -153,6 +153,8 @@ def _vision_plan(tmp_path, monkeypatch, *, is_local, inconclusive_ids):
         def __init__(self):
             self.config = AppConfig()
             self.config.rewrite.enabled = True
+            self.config.rewrite.send_images = True
+            self.config.rewrite.send_images_opt_in = True
             # الحجب وحده: الإخفاء يحجب «غير الحاسم» عن المستند كلّه (أعلاه).
             self.config.document.anonymize_names = False
             self.config.document.withhold_sensitive_screens = True
@@ -262,6 +264,7 @@ def _egress_config(**rewrite):
 
     config = AppConfig()
     config.rewrite.send_images = True
+    config.rewrite.send_images_opt_in = True
     config.document.anonymize_names = True
     for key, value in rewrite.items():
         setattr(config.rewrite, key, value)
