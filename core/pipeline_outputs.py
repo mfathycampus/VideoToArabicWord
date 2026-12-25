@@ -85,8 +85,10 @@ class OutputsMixin:
             metadata = scrub_metadata(metadata, anonymize=anonymize)
         if app_gate.export_allowed("docx"):
             gen = generator or self.document_generator
-            gen.generate(plan, metadata, images_dir, target_docx)
-            return Path(target_docx)
+            # المولّد قد يحفظ باسم بديل إن كان الهدف مقفولًا في Word؛
+            # المسار الفعلي هو العقد، لا الهدف المطلوب (T-17).
+            return Path(gen.generate(plan, metadata, images_dir, target_docx)
+                        or target_docx)
         if not app_gate.export_allowed("pdf"):
             from core.exceptions import DocumentGenerationError
 
@@ -525,14 +527,25 @@ class OutputsMixin:
                        docx_path: Optional[Path] = None,
                        transcript=None,
                        source_media: Optional[Path] = None,
-                       study_pack=None, cancel_token=None) -> List[Path]:
+                       study_pack=None, cancel_token=None,
+                       formats_override: Optional[List[str]] = None,
+                       strict_report: Optional[Dict[str, Any]] = None
+                       ) -> List[Path]:
         """يصيّر الصيغ الإضافية من الخطة نفسها — بعقد الترجمات ذاته.
 
         مخرجات إضافية لا شروط نجاح: ``write_exports`` يعزل كل مُصيِّر،
         وهذا الغلاف يعزل الوحدة كلّها. مستند Word وحده هو ما يُفشل
-        فشلُه المهمة.
+        فشلُه المهمة. الاستثناء إعادة البناء (T-17): تمرّر
+        ``strict_report`` فتقرأ الفشل/الغياب/التخطّي وتفشل كليًا قبل
+        لمس أي مخرج قائم، بدل «تم» فوق صيغ ناقصة.
         """
-        formats = list(getattr(self.config.document, "export_formats", []) or [])
+        formats = list(formats_override if formats_override is not None
+                       else getattr(self.config.document,
+                                    "export_formats", []) or [])
+        if strict_report is not None:
+            strict_report.update({"formats": list(formats), "written": [],
+                                  "failures": [], "failure_reasons": {},
+                                  "unavailable": {}, "skipped": {}})
         if not formats:
             return []
         failures: List[str] = []
@@ -569,6 +582,10 @@ class OutputsMixin:
             self._note_output_failure(
                 f"output: تعذّرت الصيغ الإضافية ({'، '.join(formats)}) — المستند "
                 "كُتب كاملًا؛ التفاصيل في السجلّ")
+            if strict_report is not None:
+                strict_report["failures"] = list(formats)
+                strict_report["failure_reasons"] = {
+                    name: str(exc) for name in formats}
             return []
         for name, reason in skipped.items():
             self._note_output_failure(
@@ -585,6 +602,11 @@ class OutputsMixin:
                 f"output: تعذّر إخراج: {'، '.join(f.upper() for f in failures)} — "
                 f"المستند كُتب كاملًا{('؛ ' + reasons) if reasons else ''}")
 
+        if strict_report is not None:
+            strict_report.update({
+                "written": list(written), "failures": list(failures),
+                "failure_reasons": dict(failure_reasons),
+                "unavailable": dict(unavailable), "skipped": dict(skipped)})
         if job is not None:
             for path in written:
                 job.register_artifact(

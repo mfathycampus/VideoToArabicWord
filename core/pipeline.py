@@ -9,7 +9,7 @@ import json
 import shutil
 import time
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from audio.engines.base import ASREngine
 from audio.model_manager import ModelManager
@@ -465,18 +465,40 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         fingerprint = source_fingerprint(video_path)
         return self.output_base_dir / f"{name}__{fingerprint}{suffix}"
 
+    #: صيغة التصدير ← لاحقة ملفها بجوار المستند (T-17).
+    _REBUILD_FORMAT_SUFFIXES = {
+        "html": ".html", "pdf": ".pdf", "pptx": ".pptx",
+        "chapters": ".chapters.txt", "txt": ".txt", "md": ".md",
+        "study": ".study.html", "flashcards": ".flashcards.csv",
+        "infographic": ".infographic.html", "scorm": ".scorm.zip",
+    }
+
     def rebuild_document(self, job_dir: Path,
                          output_path: Optional[Path] = None) -> Path:
-        """يعيد توليد المستند من ``plan.json`` المحفوظ — بلا إعادة معالجة.
+        """يعيد توليد كل المخرجات المفعّلة من الخطة المحفوظة — ذرّيًا.
 
-        تغيير الخط أو الشعار أو حجم الصور أو إخفاء التوقيتات كان يستلزم
-        إعادة المهمة كاملة — ساعات على المعالج — رغم أن كل ما يحتاجه
-        التوليد موجود على القرص: الخطة والميتاداتا والصور. هنا يستغرق
-        ثوانٍ.
+        T-17 (2026-12-25): النسخة السابقة ولّدت فوق المخرجات القائمة،
+        ثم استدعت ``JobManager.create_or_resume`` لمجرد تحديث بصمة
+        بيان اللقطات؛ فعند اختلاف بصمة المصدر/فساد الحالة عزلت الدالة
+        كل المخرجات والخطة واللقطات إلى ``stale-<وقت>/`` وبدأت حالة
+        ``queued`` بلا artifacts، ثم كُتبت ملفات صغيرة بلا صور وقيل
+        «تم». العقد الآن:
 
-        تُستدعى من الواجهة (زر «أعد بناء المستند») ومن سطر الأوامر
-        (``--rebuild``).
+        * التوليد كله في مجلد staging بجوار الوجهة؛ لا يُنقل ولا
+          يُحذف ولا يُستبدل مخرج قائم قبل اكتمال بديله والتحقق منه.
+        * كل صيغة مفعّلة قابلة للإنتاج — وكل صيغة لها مخرج قائم —
+          يجب أن تُعاد (Word/PDF/HTML/PowerPoint/SCORM/إنفوجرافيك/
+          بطاقات/دراسة/TXT/Markdown/فصول/SRT/VTT) من plan/keyframes/
+          study الأصلية؛ أي فشل جزئي يوقف الاستبدال كله، يبقي الأصل
+          كما هو، ويرفع خطأ عربيًا صادقًا يسمّي الصيغة وسببها.
+        * ``job_state.json`` يُحدَّث بقراءة الحالة مباشرة (لا
+          ``create_or_resume`` أبدًا هنا): حالة ``completed`` وartifacts
+          ببصمات الملفات الحقيقية بعد الاستبدال، ولو كانت الحالة
+          السابقة تالفة/queued أُعيد بناؤها من الملفات الموجودة فعلًا
+          دون عزل أي مخرج.
         """
+        import uuid
+
         job_dir = Path(job_dir)
         plan_path = job_dir / "plan.json"
         metadata_path = job_dir / "metadata.json"
@@ -486,75 +508,412 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 f"لا توجد خطة محفوظة في {job_dir.name}. "
                 "شغّل المعالجة كاملةً مرة واحدة أولًا.")
 
-        plan = DocumentPlan(**json.loads(plan_path.read_text(encoding="utf-8")))
-        metadata = VideoMetadata(
-            **json.loads(metadata_path.read_text(encoding="utf-8")))
-        # بوابة الخصوصية المركزية: غياب keyframes.json أو تلفه أو تكراره
-        # أو بصمة غير مطابقة يحجب اللقطات (كان fail-open)، ونصّ الخطة
-        # يُنقّى ولو حُجبت اللقطة. تدقيق اليوم 2.
-        from document.privacy import (
-            gate_plan_figures,
-            sanitized_output_stem,
-            scrub_metadata,
-            scrub_plan,
-            scrub_transcript,
+        manifest_path = job_dir / "keyframes.json"
+        manifest_before = (manifest_path.read_bytes()
+                           if manifest_path.is_file()
+                           and not manifest_path.is_symlink() else None)
+        staging: Optional[Path] = None
+        try:
+            try:
+                plan = DocumentPlan(
+                    **json.loads(plan_path.read_text(encoding="utf-8")))
+                metadata = VideoMetadata(
+                    **json.loads(metadata_path.read_text(encoding="utf-8")))
+            except Exception as exc:              # noqa: BLE001
+                raise DocumentGenerationError(
+                    "تعذّرت إعادة البناء: الخطة أو بيانات التسجيل المحفوظة "
+                    f"تالفة ({exc}) — لم تُمسّ أي مخرجات قائمة.") from exc
+            # بوابة الخصوصية المركزية: غياب keyframes.json أو تلفه أو
+            # تكراره أو بصمة غير مطابقة يحجب اللقطات (fail-closed)،
+            # ونصّ الخطة يُنقّى ولو حُجبت اللقطة.
+            from document.privacy import (
+                gate_plan_figures,
+                sanitized_output_stem,
+                scrub_metadata,
+                scrub_plan,
+                scrub_transcript,
+            )
+
+            anonymize = getattr(self.config.document, "anonymize_names", False)
+            withhold = getattr(self.config.document,
+                               "withhold_sensitive_screens", False)
+            plan = scrub_plan(plan, anonymize=anonymize)
+            plan, dropped = gate_plan_figures(
+                plan, job_dir, job_dir / "keyframes",
+                anonymize=anonymize, withhold=withhold,
+                manifest_required=True)
+            if dropped:
+                logger.warning(
+                    f"إعادة البناء: حُجبت {dropped} لقطة غير مفحوصة/حساسة "
+                    "ببوابة الخصوصية.")
+            metadata = scrub_metadata(metadata, anonymize=anonymize)
+            target = output_path or (
+                job_dir / f"{safe_output_stem(sanitized_output_stem(Path(metadata.filename).stem, anonymize=anonymize))}.docx")
+            target = Path(target)
+            dest_dir = target.parent
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            stem = target.stem
+
+            # التفريغ وحزمة الدراسة من ملفاتهما الأصلية — تلفهما خطأ
+            # صريح قبل لمس أي مخرج، لا تخطٍّ صامت يفقد TXT/SRT/البطاقات.
+            transcript = None
+            transcription_path = job_dir / "transcription.json"
+            if transcription_path.is_file() \
+                    and not transcription_path.is_symlink():
+                try:
+                    transcript = scrub_transcript(
+                        TranscriptionResult(**json.loads(
+                            transcription_path.read_text(encoding="utf-8"))),
+                        anonymize=anonymize)
+                except Exception as exc:          # noqa: BLE001
+                    raise DocumentGenerationError(
+                        "تعذّرت إعادة البناء: transcription.json تالف "
+                        f"({exc}) — لم تُمسّ أي مخرجات قائمة.") from exc
+            study_pack = None
+            study_path = job_dir / "study.json"
+            if study_path.is_file() and not study_path.is_symlink():
+                try:
+                    from config.schemas import StudyPack
+
+                    study_pack = StudyPack(**json.loads(
+                        study_path.read_text(encoding="utf-8")))
+                except Exception as exc:          # noqa: BLE001
+                    raise DocumentGenerationError(
+                        "تعذّرت إعادة البناء: study.json تالف "
+                        f"({exc}) — لم تُمسّ أي مخرجات قائمة.") from exc
+
+            enabled = list(dict.fromkeys(
+                str(f).strip().lower().lstrip(".")
+                for f in (getattr(self.config.document, "export_formats", [])
+                          or []) if str(f).strip()))
+            prior = {
+                fmt: dest_dir / f"{stem}{suffix}"
+                for fmt, suffix in self._REBUILD_FORMAT_SUFFIXES.items()
+                if (dest_dir / f"{stem}{suffix}").is_file()}
+            prior_subtitles = {
+                fmt: dest_dir / f"{stem}.{fmt}"
+                for fmt in ("srt", "vtt")
+                if (dest_dir / f"{stem}.{fmt}").is_file()}
+
+            # ما يجب أن يخرج فعلًا: المفعّل القابل للإنتاج، وأي صيغة
+            # لها مخرج قائم (اختفاؤها خسارة لا «تخطٍّ»). study/flashcards/
+            # chapters افتراضية في الإعداد فلا تُفرض بلا محتوى لها.
+            required: set = set()
+            for fmt in enabled:
+                if fmt in prior:
+                    required.add(fmt)
+                elif fmt == "study":
+                    if study_pack is not None and not study_pack.is_empty():
+                        required.add(fmt)
+                elif fmt == "flashcards":
+                    if study_pack is not None and study_pack.flashcards:
+                        required.add(fmt)
+                elif fmt == "chapters":
+                    from document.exporters.chapters_export import (
+                        build_chapters,
+                    )
+
+                    if build_chapters(plan, metadata.duration_seconds):
+                        required.add(fmt)
+                else:
+                    required.add(fmt)
+
+            subtitle_requested: List[str] = []
+            subtitle_required: set = set()
+            problems: List[str] = []
+            if getattr(self.config.document, "export_subtitles", True):
+                from document.subtitles import normalize_subtitle_formats
+
+                try:
+                    subtitle_requested = normalize_subtitle_formats(
+                        self.config.document.subtitle_formats)
+                except Exception as exc:          # noqa: BLE001
+                    problems.append(f"إعداد صيغ الترجمة: {exc}")
+                allowed_subs = self._allowed_formats(subtitle_requested)
+                for fmt in subtitle_requested:
+                    if fmt not in allowed_subs:
+                        if fmt in prior_subtitles:
+                            problems.append(
+                                f"{fmt.upper()}: خارج الباقة الحالية "
+                                "ولها ملف قائم لن يُستبدل")
+                    elif transcript is not None and transcript.segments:
+                        subtitle_required.add(fmt)
+                    elif fmt in prior_subtitles:
+                        problems.append(
+                            f"{fmt.upper()}: لا تفريغ محفوظًا لإعادة "
+                            "توليدها ولها ملف قائم لن يُستبدل")
+            if problems:
+                raise DocumentGenerationError(
+                    "تعذّرت إعادة البناء ولم تُمسّ المخرجات القائمة — "
+                    + "؛ ".join(problems))
+
+            # ---- التوليد الكامل في staging ----
+            staging = dest_dir / f".maeen-rebuild-{uuid.uuid4().hex[:12]}"
+            staging.mkdir(parents=True)
+            generator = DocumentGenerator(self.config.document)
+            main_staged = self._generate_document(
+                plan, metadata, job_dir / "keyframes", staging / target.name,
+                generator=generator)
+            main_staged = Path(main_staged)
+            if not main_staged.is_file() or main_staged.stat().st_size == 0:
+                raise DocumentGenerationError(
+                    "تعذّرت إعادة البناء: لم يُنتج المستند الرئيسي — "
+                    "لم تُمسّ أي مخرجات قائمة.")
+
+            if subtitle_required and transcript is not None:
+                from document.subtitles import write_subtitles
+
+                written_subs = write_subtitles(
+                    transcript, main_staged, sorted(subtitle_required),
+                    anonymize=anonymize)
+                got_subs = {p.suffix.lstrip(".").lower()
+                            for p in written_subs}
+                for fmt in sorted(subtitle_required - got_subs):
+                    problems.append(f"{fmt.upper()}: لم يُكتب ملف الترجمة")
+
+            export_formats = list(enabled)
+            if main_staged.suffix.lower() == ".pdf" \
+                    and "pdf" in export_formats:
+                # PDF الرئيسي نفسه هو صيغة PDF؛ لا تحويل ثانٍ من DOCX غائب.
+                export_formats.remove("pdf")
+                required.discard("pdf")
+            report: dict = {}
+            self._write_exports(
+                plan, metadata, job_dir / "keyframes", main_staged, None,
+                docx_path=(main_staged
+                           if main_staged.suffix.lower() == ".docx"
+                           else None),
+                transcript=transcript,
+                source_media=(Path(metadata.path)
+                              if Path(metadata.path).is_file() else None),
+                study_pack=study_pack,
+                formats_override=export_formats, strict_report=report)
+
+            for fmt in report.get("failures", []):
+                reason = (report.get("failure_reasons") or {}).get(fmt, "")
+                problems.append(
+                    f"{fmt.upper()}: تعذّر إخراجها"
+                    + (f" ({reason})" if reason else ""))
+            for fmt, reason in (report.get("unavailable") or {}).items():
+                if fmt in required:
+                    problems.append(f"{fmt.upper()}: {reason}")
+            for fmt, reason in (report.get("skipped") or {}).items():
+                if fmt in required:
+                    problems.append(f"{fmt.upper()}: {reason}")
+
+            staged_files = [p for p in staging.iterdir() if p.is_file()]
+            staged_names = {p.name for p in staged_files}
+            staged_stem = main_staged.stem
+            for fmt in sorted(required):
+                suffix = self._REBUILD_FORMAT_SUFFIXES.get(fmt)
+                if suffix is None:
+                    if fmt not in (report.get("failures") or []):
+                        problems.append(f"{fmt.upper()}: صيغة غير معروفة")
+                    continue
+                name = f"{staged_stem}{suffix}"
+                path = staging / name
+                if name not in staged_names or path.stat().st_size == 0:
+                    if not any(p.startswith(fmt.upper() + ":")
+                               for p in problems):
+                        problems.append(
+                            f"{fmt.upper()}: لم تُنتج الصيغة المفعّلة")
+            if "infographic" in required:
+                # الواجهة تعد بصورة PNG + HTML؛ فشل الرسم كان يُبتلع
+                # ويبقى HTML وحده مع رسالة «تم» (T-17).
+                from screenguide.infographic import _qt_ready
+
+                png_name = f"{staged_stem}.infographic.png"
+                if _qt_ready() and png_name not in staged_names:
+                    problems.append(
+                        "INFOGRAPHIC: تعذّر رسم صورة PNG للإنفوجرافيك")
+            if problems:
+                raise DocumentGenerationError(
+                    "تعذّرت إعادة البناء ولم تُمسّ المخرجات القائمة — "
+                    + "؛ ".join(dict.fromkeys(problems)))
+
+            # ---- الاستبدال مع تراجع كامل عند أي فشل ----
+            committed = self._commit_rebuilt_outputs(
+                staging, staged_files, dest_dir)
+            final = dest_dir / main_staged.name
+            try:
+                self._update_job_state_after_rebuild(
+                    job_dir, metadata, committed, final)
+            except Exception as exc:              # noqa: BLE001
+                raise DocumentGenerationError(
+                    "استُبدلت المخرجات بنسخ جديدة كاملة، لكن تعذّر تحديث "
+                    f"job_state.json ({exc}) — الملفات الجديدة في مكانها "
+                    "والحالة تحتاج إصلاحًا.") from exc
+            logger.info(
+                f"أُعيد بناء المستند وكل الصيغ المفعّلة: {final} "
+                f"({len(committed)} ملفًا)")
+            return final
+        except BaseException:
+            # بيان اللقطات قد تعيد بوابة الخصوصية كتابته أثناء التوليد؛
+            # عند الفشل يعود كما كان حتى تبقى الحالة والمخرجات متسقة.
+            try:
+                if manifest_before is None:
+                    if manifest_path.is_file() \
+                            and not manifest_path.is_symlink():
+                        manifest_path.unlink()
+                elif not manifest_path.is_file() \
+                        or manifest_path.read_bytes() != manifest_before:
+                    atomic_write_text(
+                        manifest_path, manifest_before.decode("utf-8"))
+            except Exception as exc:              # noqa: BLE001
+                logger.warning(f"تعذّرت استعادة بيان اللقطات: {exc}")
+            raise
+        finally:
+            if staging is not None and staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+
+    @staticmethod
+    def _commit_rebuilt_outputs(staging: Path, staged_files: List[Path],
+                                dest_dir: Path) -> Dict[str, Path]:
+        """يستبدل المخرجات بالبدائل المكتملة، ويتراجع كليًا عند الفشل.
+
+        الأصول القائمة تُنقل أولًا إلى نسخة احتياطية داخل staging
+        (نفس القرص)؛ فشل نقل أيٍّ منها — كملف مقفول في Word — يوقف
+        العملية قبل استبدال أي ملف ويعيد ما نُقل. فشل أثناء إدخال
+        الجدد يحذف ما دخل ويعيد الأصول كلها.
+        """
+        backup_dir = staging / ".backup"
+        backup_dir.mkdir(exist_ok=True)
+        backed_up: List[Path] = []
+        committed: Dict[str, Path] = {}
+        try:
+            for staged in staged_files:
+                dest = dest_dir / staged.name
+                if dest.exists():
+                    if not dest.is_file() or dest.is_symlink():
+                        raise DocumentGenerationError(
+                            f"تعذّرت إعادة البناء: «{dest.name}» ليس ملفًا "
+                            "عاديًا — لم تُمسّ المخرجات القائمة.")
+                    dest.replace(backup_dir / staged.name)
+                    backed_up.append(dest)
+            for staged in staged_files:
+                dest = dest_dir / staged.name
+                staged.replace(dest)
+                committed[staged.name] = dest
+        except BaseException as exc:
+            for dest in committed.values():
+                dest.unlink(missing_ok=True)
+            for dest in backed_up:
+                backup = backup_dir / dest.name
+                if backup.exists() and not dest.exists():
+                    backup.replace(dest)
+            if isinstance(exc, DocumentGenerationError):
+                raise
+            raise DocumentGenerationError(
+                "تعذّر استبدال المخرجات بالنسخ الجديدة "
+                f"({type(exc).__name__}: {exc}) — أُعيدت المخرجات "
+                "القائمة كما كانت. إن كان ملف مفتوحًا في Word أغلقه "
+                "ثم أعد البناء.") from exc
+        return committed
+
+    @staticmethod
+    def _update_job_state_after_rebuild(job_dir: Path, metadata,
+                                        committed: Dict[str, Path],
+                                        final: Path) -> None:
+        """حالة حقيقية بعد إعادة البناء — بلا ``create_or_resume``.
+
+        تلك الدالة تعزل المخرجات إلى ``stale-*`` عند اختلاف بصمة
+        المصدر أو فساد الحالة (سبب T-17)، فلا تُستدعى هنا أبدًا.
+        الحالة الصالحة تُحفظ بهويتها وبصماتها، والتالفة/الغائبة تُبنى
+        من الملفات الموجودة فعلًا: ``completed`` وartifacts ببصمات
+        حقيقية، لا ``queued`` فارغة فوق مخرجات كاملة.
+        """
+        from datetime import datetime, timezone
+
+        from core.job_state import (
+            ArtifactRef,
+            JobState,
+            JobStatus,
+            file_checksum,
         )
 
-        anonymize = getattr(self.config.document, "anonymize_names", False)
-        withhold = getattr(self.config.document,
-                           "withhold_sensitive_screens", False)
-        plan = scrub_plan(plan, anonymize=anonymize)
-        plan, dropped = gate_plan_figures(
-            plan, job_dir, job_dir / "keyframes",
-            anonymize=anonymize, withhold=withhold, manifest_required=True)
-        if dropped:
-            logger.warning(
-                f"إعادة البناء: حُجبت {dropped} لقطة غير مفحوصة/حساسة "
-                "ببوابة الخصوصية.")
-        metadata = scrub_metadata(metadata, anonymize=anonymize)
-        target = output_path or (job_dir / f"{safe_output_stem(sanitized_output_stem(Path(metadata.filename).stem, anonymize=anonymize))}.docx")
-
-        # القالب يُبنى من الإعداد الحالي — وهذا بيت القصيد. المجانية:
-        # PDF موسوم فقط ولا DOCX في مجلد المخرجات.
-        generator = DocumentGenerator(self.config.document)
-        target = self._generate_document(
-            plan, metadata, job_dir / "keyframes", target,
-            generator=generator)
-        # كما في مرحلة المستند: التجريد أعاد كتابة بيان اللقطات،
-        # فبصمة سجلّ المهمة تُحدَّث وإلا سقط الاستئناف التالي.
-        if (job_dir / JobManager.STATE_FILENAME).is_file():
+        state_path = job_dir / JobManager.STATE_FILENAME
+        raw: dict = {}
+        state = None
+        if state_path.is_file() and not state_path.is_symlink():
             try:
-                JobManager.create_or_resume(
-                    job_dir, Path(metadata.path)).refresh_artifact_checksum(
-                        "keyframes")
-            except Exception as exc:          # noqa: BLE001
-                logger.warning(f"تعذّر تحديث بصمة بيان اللقطات: {exc}")
-        logger.info(f"أُعيد بناء المستند: {target}")
+                raw = json.loads(state_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    state = JobState(**raw)
+            except Exception:                     # noqa: BLE001
+                state = None
+        if state is None:
+            source = Path(metadata.path)
+            state = JobState(
+                job_id=str(raw.get("job_id") or job_dir.name),
+                video_path=str(raw.get("video_path") or metadata.path),
+                source_fingerprint=(
+                    raw.get("source_fingerprint")
+                    or (source_fingerprint(source)
+                        if source.is_file() else None)))
+        state.status = JobStatus.COMPLETED
+        state.stage = None
+        state.progress = 100.0
+        state.last_error = None
+        state.last_error_timestamp = None
 
-        transcript = None
-        transcription_path = job_dir / "transcription.json"
-        if transcription_path.exists():
-            try:
-                transcript = TranscriptionResult(**json.loads(
-                    transcription_path.read_text(encoding="utf-8")))
-                from document.subtitles import write_subtitles
-                formats = self._allowed_formats(
-                    self.config.document.subtitle_formats)
-                if self.config.document.export_subtitles and formats:
-                    transcript = scrub_transcript(
-                        transcript, anonymize=anonymize)
-                    write_subtitles(transcript, target, formats,
-                                    anonymize=anonymize)
-            except Exception as exc:
-                logger.warning(f"تعذّرت إعادة كتابة الترجمات: {exc}")
+        evidenced = {Stage.METADATA, Stage.MATCHING, Stage.DOCUMENT}
+        if (job_dir / "transcription.json").is_file():
+            evidenced.add(Stage.TRANSCRIPTION)
+        if (job_dir / "keyframes.json").is_file():
+            evidenced.add(Stage.KEYFRAMES)
+        done = set(state.completed_stages) | evidenced
+        state.completed_stages = [s for s in Stage if s in done]
 
-        # وهذا بيت القصيد من المُصيِّرات: صفحة HTML وشرائح وفصول
-        # وPDF كلّها تُبنى من الخطة المحفوظة في ثوانٍ — بلا تفريغ ولا
-        # كشف مشاهد. من ملك ``plan.json`` ملك كل الصيغ.
-        if target.suffix.lower() == ".docx":
-            self._write_exports(plan, metadata, job_dir / "keyframes", target,
-                                None, docx_path=target, transcript=transcript)
-        return target
+        # artifacts حقيقية فقط: مرجع لملف اختفى يُحذف، وكل ملف موجود
+        # يُسجَّل ببصمته الحالية مع حفظ بصمة معالجته السابقة إن وُجدت.
+        artifacts: Dict[str, ArtifactRef] = {}
+
+        def register(key: str, path: Path) -> None:
+            if not path.is_file() or path.is_symlink():
+                return
+            old = state.artifacts.get(key)
+            artifacts[key] = ArtifactRef(
+                filename=(str(path.relative_to(job_dir))
+                          if path.is_relative_to(job_dir) else str(path)),
+                checksum=file_checksum(path),
+                created_at=datetime.now(timezone.utc).isoformat(),
+                processing_fingerprint=(
+                    old.processing_fingerprint if old else None),
+                fingerprint_config=old.fingerprint_config if old else None)
+
+        for key, filename in (
+                ("metadata", "metadata.json"),
+                ("transcription", "transcription.json"),
+                ("scenes", "scenes.json"),
+                ("keyframes", "keyframes.json"),
+                ("plan", "plan.json"),
+                ("study", "study.json"),
+                ("quality", "quality.json"),
+                ("audio", "audio.wav")):
+            register(key, job_dir / filename)
+        stem = final.stem
+        for name, path in sorted(committed.items()):
+            if path == final:
+                register("document", path)
+            elif name in (f"{stem}.srt", f"{stem}.vtt"):
+                register(f"subtitles_{path.suffix.lstrip('.')}", path)
+            else:
+                suffix = name[len(stem) + 1:] if name.startswith(
+                    stem + ".") else path.suffix.lstrip(".")
+                register(f"export_{suffix.replace('.', '_')}", path)
+        # مخرجات قائمة لم تشملها إعادة البناء (صيغة عُطّلت لاحقًا)
+        # تبقى مسجّلة ما دامت موجودة فعلًا.
+        for key, ref in state.artifacts.items():
+            if key in artifacts:
+                continue
+            raw_path = Path(ref.filename)
+            path = raw_path if raw_path.is_absolute() else job_dir / raw_path
+            if path.is_file() and not path.is_symlink() \
+                    and file_checksum(path) == ref.checksum:
+                artifacts[key] = ref
+        state.artifacts = artifacts
+        JobManager(job_dir, state).persist()
+
 
     def merge_documents(self, job_dirs: List[Path], output_path: Path,
                         title: str = "") -> Path:
