@@ -241,6 +241,12 @@ def _extra_sensitive(items: list[dict]) -> list[tuple[str, list[dict]]]:
         while stop < len(items) and (stop == index and iban
                                      or (_DIGIT_GROUP.match(texts[stop])
                                          and not _DATE_LIKE.match(texts[stop]))):
+            if stop > index and digits >= 9 and _digits(texts[stop]) <= 3:
+                # هوية اكتملت (≥9 أرقام) ثم خلية قصيرة بعدها في سطر
+                # OCR نفسه: درجة/حالة مجاورة لا ذيل هوية (T-15 حالة 4:
+                # عمود الدرجات يبقى). هاتف مقسوم يصل 9+ بمجموعات
+                # أطول أو قبل اكتماله، فلا ينقطع هنا.
+                break
             if _digits(texts[stop]) < 2 and stop > index:
                 # رقم منفرد داخل مجموعة مقسومة («100 1 22 157» هوية
                 # مقصوصة) لا يقطعها إن تلاه رقم آخر.
@@ -347,9 +353,9 @@ _ROW_KEEP_WORDS = {"حاضر", "غائب", "متأخر", "حاضرة", "غائب
                    "متاخر", "غايب", "سعر", "الكمية", "المبلغ", "الإجمالي",
                    "تاريخ", "الإصدار", "الخطوة", "الفاتورة", "مجموع",
                    "search", "home", "dashboard", "reports", "settings",
-                   "students", "teachers", "grade", "status", "name",
+                   "students", "student", "teachers", "grade", "status", "name",
                    "attendance", "الرئيسية", "الإعدادات", "التقارير",
-                   "الطلاب", "المعلمين", "الحضور", "الدرجات", "الجدول",
+                   "الطلاب", "الطالب", "الطالبة", "المعلمين", "الحضور", "الدرجات", "الجدول",
                    "الفصل", "المدرسة", "البحث", "القائمة", "الملفات",
                    "الرسائل", "الإشعارات", "الحساب", "الدروس", "الواجبات"}
 _ARABIC_WORD = re.compile(r"^[\u0600-\u06FF]{2,}$")
@@ -670,7 +676,9 @@ def _unread_rows(bands: list[dict], words=(), name_span=None) -> list[dict]:
             overlap = (min(word["top"] + word["height"],
                            band["top"] + band["height"])
                        - max(word["top"], band["top"]))
-            if overlap < 0.5 * min(word["height"], band["height"]):
+            if overlap < 0.25 * min(word["height"], band["height"]):
+                # ترويسة مقروءة يلامسها الشريط المستنتج جزئيًا (صف
+                # فوق أول صف هوية) لا تُبتلع: الاستنتاج لما لم يُقرأ.
                 continue
             if word["left"] + word["width"] < band["left"] \
                     or word["left"] > band["left"] + band["width"]:

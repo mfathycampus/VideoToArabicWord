@@ -1560,8 +1560,11 @@ def blur_boxes(image_path: Path, boxes: list[dict], pad: int = 3) -> bool:
     draw = ImageDraw.Draw(image)
     for box in boxes:
         # سقف للهامش: صندوق QR ارتفاعه مئات البكسلات، وهامش ربع ارتفاعه
-        # كان يبتلع شرحًا مشروعًا تحته («امسح الرمز للربط»).
-        margin = max(pad, min(12, int(box["height"]) // 4))
+        # كان يبتلع شرحًا مشروعًا تحته («امسح الرمز للربط»). والصندوق
+        # الطويل أصلًا (منطقة عمود طلاب/وجه موسّع/QR) هامشه pad فقط:
+        # هامش 12 لأعلى كان يبتلع ترويسة الجدول فوق منطقة الأسماء.
+        margin = (pad if int(box["height"]) >= 80
+                  else max(pad, min(12, int(box["height"]) // 4)))
         left = max(0, int(box["left"]) - margin)
         top = max(0, int(box["top"]) - margin)
         right = min(image.width, int(box["left"] + box["width"]) + margin)

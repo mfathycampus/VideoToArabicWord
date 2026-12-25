@@ -27,6 +27,33 @@ def q(text: str, language: str) -> str:
 def instruction(step: RecordedStep, language: str, *, app: Optional[str] = None) -> str:
     """جملة خطوةٍ واحدة. ``app`` يُمرَّر حين تغيّر البرنامج منذ الخطوة السابقة."""
     ar = language == "ar"
+    if getattr(step, "label_redacted", False) \
+            and step.role not in UNNAMED_ROLES and step.role is not None:
+        # اسم العنصر كان اسم شخص فمُوّه في الصورة واستُبدل قبل الحفظ:
+        # جملة عامة مفهومة، لا «اضغط على «العنصر المحدد»» ولا اسم باقٍ.
+        if step.action == TYPE:
+            return ("أدخل البيانات في الحقل المحدد في الصورة." if ar
+                    else "Enter a value in the marked field in the picture.")
+        if step.action == SUBMIT:
+            return ("اضغط مفتاح Enter في الحقل المحدد في الصورة." if ar
+                    else "Press Enter in the marked field in the picture.")
+        if step.action == CHECK:
+            return ("حدد الخيار المحدد في الصورة." if ar
+                    else "Check the marked option in the picture.")
+        if step.action == UNCHECK:
+            return ("ألغِ تحديد الخيار المحدد في الصورة." if ar
+                    else "Uncheck the marked option in the picture.")
+        if step.gesture == "double":
+            return ("انقر نقرًا مزدوجًا على العنصر المحدد في الصورة." if ar
+                    else "Double-click the marked item in the picture.")
+        if step.gesture == "right":
+            return ("انقر بزر الفأرة الأيمن على العنصر المحدد في الصورة." if ar
+                    else "Right-click the marked item in the picture.")
+        if step.gesture == "drag":
+            return ("اسحب العنصر المحدد في الصورة إلى موضعه الجديد." if ar
+                    else "Drag the marked item in the picture to its new place.")
+        return ("اضغط على العنصر المحدد في الصورة." if ar
+                else "Click the marked item in the picture.")
     label = q(step.label, language)
     unnamed = step.role in UNNAMED_ROLES or step.role is None
     where = ""
@@ -114,6 +141,8 @@ def outcome(step: RecordedStep, language: str,
         return None
     ar = language == "ar"
     arrived = (systems or {}).get(step.arrived_at) or step.arrived_at
+    if arrived in ("النافذة", "the window"):
+        return ("تظهر نافذة جديدة." if ar else "A new window opens.")
     where = q(arrived, language)
     if step.arrived_kind == "dialog":
         return f"تظهر نافذة {where}." if ar else f"The {where} dialog opens."
@@ -142,7 +171,7 @@ def start_line(recording: Recording) -> Optional[str]:
     if not recording.steps:
         return None
     first = recording.steps[0].window
-    if not first:
+    if not first or first in ("النافذة", "the window"):
         return None
     ar = recording.language == "ar"
     return (f"ابدأ من نافذة {q(first, recording.language)}." if ar
@@ -154,7 +183,8 @@ def result_lines(recording: Recording) -> List[str]:
     if not recording.steps:
         return []
     last = recording.steps[-1]
-    if last.moved and last.arrived_at:
+    if last.moved and last.arrived_at \
+            and last.arrived_at not in ("النافذة", "the window"):
         ar = recording.language == "ar"
         return [f"تصل إلى {q(last.arrived_at, recording.language)}." if ar
                 else f"You arrive at {q(last.arrived_at, recording.language)}."]
