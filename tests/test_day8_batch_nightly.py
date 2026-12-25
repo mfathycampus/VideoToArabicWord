@@ -144,7 +144,10 @@ def test_cli_gates_batch_and_egress(monkeypatch):
     config.rewrite.enabled = True
     config.rewrite.provider = "anthropic"
     error = cli_gate.egress_consent_error(config, allowed=False)
-    assert "anthropic" in error and "--allow-cloud-egress" in error
+    # لا اسم مزوّد للعميل (محمد 2026-12-25): الوجهة موصوفة بنوعها.
+    assert "anthropic" not in error
+    assert "خدمة معالجة بالذكاء الاصطناعي بمفتاحك" in error
+    assert "--allow-cloud-egress" in error
     assert cli_gate.egress_consent_error(config, allowed=True) == ""
 
 
