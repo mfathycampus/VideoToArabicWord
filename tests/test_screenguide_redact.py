@@ -413,7 +413,8 @@ def test_ocr_failure_empty_arabic_missing_and_face_detector_withhold(tmp_path):
         step = recording.steps[0]
         assert step.shot is None, name
         assert step.index == 1 and step.label == "Save", name
-        assert len(recording.warnings) == 1, name
+        # arabic_missing يُعلن قبل البدء (preflight) وعند حجب الصورة.
+        assert len(recording.warnings) == (2 if name == "arabic_missing" else 1), name
         assert not list((folder / "shots").glob("*.png")), name
 
 

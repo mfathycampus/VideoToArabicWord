@@ -79,10 +79,12 @@ def meeting_grid_evidence(words: list[dict], text: str = "") -> dict:
     from video.redact import looks_like_person_name
 
     names = [t for t in tokens if looks_like_person_name(t)]
+    # T-03 على v1.30.21: شبكة تسرّب منها وجه وأحرف كنية واحدة مقروءة؛
+    # العتبات القديمة (3 أحرف) اشترطت دليلًا أكمل مما يقرأه OCR فعلًا.
     grid = (
         len(truncated) >= 2
-        or len(initials) >= 3
-        or (len(truncated) >= 1 and len(initials) >= 2)
+        or len(initials) >= 2
+        or (len(truncated) >= 1 and len(initials) >= 1)
         or (len(names) >= 2 and len(ui) >= 2)
         or (len(truncated) >= 1 and len(ui) >= 2)
     )
@@ -175,6 +177,15 @@ def _detector():
         _DETECTOR_FAILED = True
         return None
     return _DETECTOR
+
+
+def detector_available() -> bool:
+    """هل كاشف الوجوه قابل للتحميل فعلًا (نموذج + OpenCV)؟
+
+    فحص ما قبل التسجيل/المعالجة: غيابه يجب أن يُعلن قبل العمل لا أن
+    يظهر صفرَ صور بعد «سجّلني» أو وجهًا مكشوفًا في مخرج فيديو.
+    """
+    return _detector() is not None
 
 
 def detect_faces(image_path: Path) -> Optional[List[dict]]:

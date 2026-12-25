@@ -250,7 +250,29 @@ class DocumentGenerator:
                     raise DocumentGenerationError("ملف Word المؤقت تالف.")
                 if "[Content_Types].xml" not in archive.namelist():
                     raise DocumentGenerationError("ملف Word المؤقت ليس حزمة OOXML صالحة.")
-            os.replace(tmp_path, output_path)
+            try:
+                os.replace(tmp_path, output_path)
+            except PermissionError:
+                # T-18 bulk: المستند مفتوح في Word فقفل الاستبدال،
+                # فسقط الملف كله برسالة إنجليزية. البديل الجذري: اسم
+                # جديد بجانبه يصل العميل، لا فشل بعد معالجة كاملة.
+                for suffix in ("-جديد", "-جديد-2", "-جديد-3"):
+                    alternative = output_path.with_name(
+                        f"{output_path.stem}{suffix}{output_path.suffix}")
+                    try:
+                        os.replace(tmp_path, alternative)
+                    except PermissionError:
+                        continue
+                    logger.warning(
+                        f"المستند {output_path.name} مفتوح في Word؛ "
+                        f"حُفظت النسخة الجديدة باسم {alternative.name}")
+                    return alternative
+                raise DocumentGenerationError(
+                    f"المستند «{output_path.name}» مفتوح في Word ولا "
+                    "يمكن استبداله — أغلقه في Word ثم أعد البناء.") from None
+        except DocumentGenerationError:
+            tmp_path.unlink(missing_ok=True)
+            raise
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise

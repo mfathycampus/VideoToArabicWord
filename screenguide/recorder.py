@@ -126,6 +126,13 @@ class ScreenGuideRecorder:
         )
         shots = folder / "shots"
         shots.mkdir(parents=True, exist_ok=True)
+        if self._anonymize:
+            blocked = self._redactor.preflight()
+            if blocked:
+                recording.warnings.append(
+                    "فحص خصوصية صور «سجّلني» غير جاهز قبل البدء: "
+                    f"{privacy.reason_ar(blocked)} — ستُحجب صور الخطوات "
+                    "حتى يُصلح (أعد تثبيت البرنامج)، والخطوات تبقى بنصها.")
         if not self._anonymize:
             recording.warnings.append(
                 "تمويه الأسماء والوجوه مطفأ بإعداداتك؛ "
@@ -324,11 +331,11 @@ class ScreenGuideRecorder:
         self._names.extend(outcome.names)
         if redacted is None:
             recording.warnings.append(
-                "حُجبت صورة النتيجة لتعذّر فحص الخصوصية محليًّا "
-                "(OCR/تمويه أسماء ووجوه)؛ الدليل باقٍ بخطواته."
+                f"حُجبت صورة النتيجة: {privacy.reason_ar(outcome.reason)}؛ "
+                "الدليل باقٍ بخطواته."
                 if final else
-                "حُجبت صورة خطوة لتعذّر فحص الخصوصية محليًّا "
-                "(OCR/تمويه أسماء ووجوه)؛ الخطوة باقية بنصها ورقمها.")
+                f"حُجبت صورة خطوة: {privacy.reason_ar(outcome.reason)}؛ "
+                "الخطوة باقية بنصها ورقمها.")
             return None, False
         return redacted, True
 
