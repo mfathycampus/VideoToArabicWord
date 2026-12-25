@@ -623,3 +623,44 @@ def _fragmented_short():
     for n in range(9):
         turns.append(Turn(1.0 + 1.8 * n, 1.2 + 1.8 * n, 10 + n))
     return sorted(turns, key=lambda t: t.start)
+
+
+# ── الكشف السريع عن صوت واحد ────────────────────────────────────────
+def test_probe_windows_spread_over_speech_not_wall_clock():
+    # كلام 30 دقيقة في مقاطع متصلة: 28 عيّنة موزّعة على المدى كلّه.
+    windows = dz.probe_windows([(0.0, 1800.0)])
+    assert len(windows) == dz.PROBE_MAX_SAMPLES
+    assert windows[0][0] < 60 and windows[-1][1] > 1740
+    assert all(abs((b - a) - dz.PROBE_WINDOW_SECONDS) < 1e-9 for a, b in windows)
+
+
+def test_probe_windows_skip_short_speech():
+    assert dz.probe_windows([(0.0, 60.0)]) == []
+    assert dz.probe_windows([]) == []
+
+
+def test_probe_verdict_one_voice_and_two():
+    same = [[1.0, 0.1], [0.95, 0.2], [1.0, -0.05], [0.9, 0.15]]
+    single, worst = dz.probe_verdict(same)
+    assert single and worst >= dz.PROBE_SAME_SPEAKER_COSINE
+    mixed = same + [[0.05, 1.0]]
+    single, worst = dz.probe_verdict(mixed)
+    assert not single and worst < dz.PROBE_SAME_SPEAKER_COSINE
+    assert dz.probe_verdict([[1.0, 0.0]]) == (False, 0.0)
+
+
+def test_known_single_speaker_skips_diarization_entirely(pipeline_factory):
+    pipeline = pipeline_factory()
+    pipeline.config.speakers.count = 1
+    pipeline.run(VIDEO)
+    assert pipeline_factory.calls == []
+    assert any("تُخطّي التمييز" in note for note in pipeline.last_notes)
+
+
+def test_probe_cli_writes_verdict(tmp_path, monkeypatch):
+    monkeypatch.setattr(dz, "run_probe", lambda wav, windows: (True, 0.71))
+    out = tmp_path / "probe.json"
+    code = dz.cli(["app.py", "--diarize-probe", "x.wav", str(out),
+                   "--windows", "[[0,6],[60,66]]"])
+    assert code == 0
+    assert json.loads(out.read_text(encoding="utf-8")) == {"single": True, "worst": 0.71}

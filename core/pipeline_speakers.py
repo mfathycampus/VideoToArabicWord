@@ -52,6 +52,12 @@ class SpeakersMixin:
         settings = getattr(self.config, "speakers", None)
         if settings is None or not settings.enabled or not transcript.segments:
             return transcript, None
+        if settings.count == 1:
+            # متحدّث واحد معروف: لا أسماء تُضاف أصلًا، فلا تمييز ولا تنزيل نموذج.
+            self._speaker_note(
+                "عدد المتحدّثين واحد — تُخطّي التمييز توفيرًا للوقت، "
+                "والمستند بلا أسماء كما كان سيخرج.")
+            return transcript, None
         from audio import diarization as dz
 
         fp = self._speakers_fp(job)
@@ -63,7 +69,8 @@ class SpeakersMixin:
             else:
                 turns = self._run_diarization(
                     job, video_path, temp_dir, cancel_token, emit,
-                    allow_model_download, clip or ClipRange(start_seconds=0.0))
+                    allow_model_download, clip or ClipRange(start_seconds=0.0),
+                    transcript)
                 job.save_artifact(
                     SPEAKERS_ARTIFACT, "speakers.json",
                     json.dumps({"turns": json.loads(dz.turns_to_json(turns))}),
@@ -105,7 +112,7 @@ class SpeakersMixin:
         return labelled, fp
 
     def _run_diarization(self, job, video_path, temp_dir, cancel_token, emit,
-                         allow_model_download, clip: ClipRange):
+                         allow_model_download, clip: ClipRange, transcript=None):
         from audio import diarization as dz
 
         settings = self.config.speakers
@@ -127,10 +134,18 @@ class SpeakersMixin:
                 normalize=getattr(self.config.application, "normalize_audio", True),
                 audio_index=getattr(self, "_audio_stream_index", 0))
         emit(Stage.TRANSCRIPTION, 0.98, "تمييز المتحدّثين…")
+        # كشف سريع في التقدير التلقائي: عيّنات من كلام التفريغ بزمن الصوت
+        # المستخرج (يبدأ من الصفر)، فإن كان صوتًا واحدًا تُخطّي التمييز الكامل.
+        probe = []
+        if not settings.count and transcript is not None:
+            offset0 = clip.start_seconds or 0.0
+            probe = dz.probe_windows(
+                [(seg.start - offset0, seg.end - offset0)
+                 for seg in transcript.segments])
         turns = dz.diarize(
             audio_path, settings.count, settings.threshold,
             cancel_check=cancel_token.is_cancelled,
-            runner=self.diarization_runner)
+            runner=self.diarization_runner, probe=probe or None)
         # الصوت المستخرج يبدأ من الصفر، والمقاطع بزمن المصدر الأصلي.
         offset = clip.start_seconds or 0.0
         if offset:
