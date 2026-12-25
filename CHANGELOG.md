@@ -1,3 +1,7 @@
+## 1.30.16 — إصدار تلقائي (2026-12-25)
+
+- Merge pull request #114 from mfathycampus/fix/no-cloud-images-text-only-3
+
 ## 1.30.15 — إصدار تلقائي (2026-12-25)
 
 - fix(privacy): اللقطات لا تغادر الجهاز إلا بموافقة صريحة (#107)
