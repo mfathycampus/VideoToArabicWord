@@ -176,6 +176,7 @@ def _load_builtins() -> None:
         pptx_export,
         scorm_export,
         study_export,
+        transcript_text_export,
     )
 
 

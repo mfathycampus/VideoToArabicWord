@@ -161,6 +161,12 @@ def verify(pack: StudyPack, transcript: TranscriptionResult,
         pack.questions, spans, dropped, _texts(transcript),
         " ".join(screen_texts))
     pack.flashcards = _verify_flashcards(pack.flashcards, spans, dropped)
+    # ترتيب زمني صريح: عناصر الدفعة الواحدة قد تصل معكوسة، ورُصدت
+    # 5 انعكاسات في بطاقات اجتماع 85 دقيقة. بلا فرزٍ يقرأ الطالب
+    # النهاية قبل الوسط؛ والمسرد وحده يبقى بترتيبه (قائمة مصطلحات).
+    for items in (pack.objectives, pack.questions, pack.flashcards):
+        items.sort(key=lambda item: (
+            item.source_start is None, item.source_start or 0.0))
     pack.dropped = dropped
     return pack
 
@@ -319,6 +325,18 @@ def _verify_flashcards(items: List[Flashcard], spans,
             continue
         if not _resolve_sources(item, spans):
             dropped.append(f"بطاقة بلا مقطع مصدر موجود: «{front[:40]}»")
+            continue
+        # تكرار قريب: وجهٌ شبه مطابق وظهرٌ مطابق — بطاقتان لمعلومة
+        # واحدة بصياغتين. الشرطان معًا عمدًا: وجهان متشابهان بظهرين
+        # مختلفين (TCP/UDP) بطاقتان شرعيتان لا تُمسّان.
+        tokens = _content_tokens(front)
+        near = any(
+            fold(other.back) == fold(back) and tokens
+            and len(tokens & _content_tokens(other.front))
+            / max(1, len(tokens | _content_tokens(other.front))) >= 0.8
+            for other in kept)
+        if near:
+            dropped.append(f"بطاقة شبه مكرّرة: «{front[:40]}»")
             continue
         item.front, item.back = front, back
         seen.add(key)

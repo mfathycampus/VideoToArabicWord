@@ -431,7 +431,7 @@ class DocumentConfig(BaseModel):
     #: الحزمة التعليمية معطّلة، فوجودهما في الافتراضي بلا كلفة: من
     #: يفعّلها يجد دليله ولا يبحث عن مربّع ثانٍ يفعّله.
     #:
-    #: الصيغ المتاحة: html · pdf · pptx · chapters · study · flashcards · infographic · scorm
+    #: الصيغ المتاحة: html · pdf · pptx · chapters · txt · md · study · flashcards · infographic · scorm
     export_formats: list[str] = Field(
         default_factory=lambda: ["html", "chapters", "study", "flashcards"])
     #: درجة النجاح التي تُبلَّغ لمنصّة التعلّم في حزمة SCORM (1–100). قيمةٌ
