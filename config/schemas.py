@@ -287,6 +287,9 @@ class DocumentPlan(BaseModel):
     # تقرير جودة آخر بناء محفوظ داخل الخطة، اختياري للتوافق مع الخطط القديمة.
     quality_score: Optional[float] = None
     quality_warnings: List[str] = Field(default_factory=list)
+    #: مدة المقطع المعالج فعلًا بالثواني (0 = غير معروف/خطة قديمة).
+    #: الغلاف يعرضها لا مدة الملف الكاملة حين قُصّ النطاق (Q21/Q24).
+    processed_duration_seconds: float = 0.0
 
 
 # ---------------------------------------------------------------------

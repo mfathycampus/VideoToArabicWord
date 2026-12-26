@@ -1320,7 +1320,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         finally:
             reset_ai_checkpoint_store(checkpoint_token)
             usage_stats.record_job(self.config, job_dir, outcome,
-                                   time.monotonic() - started, allow_audio_only)
+                                   time.monotonic() - started, allow_audio_only,
+                                   clip=clip)
 
     def _run_guarded(self, job, video_path, cancel_token, emit,
                      allow_model_download, allow_audio_only, clip,
@@ -1695,6 +1696,10 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             self.last_notes = list(notes) + list(quality.warnings)
             plan.quality_score = quality.overall
             plan.quality_warnings = list(quality.warnings) + notes
+            # مدة المقطع المعالج قبل حفظ الخطة (مراجعة Q22): ضبطها
+            # بعد الحفظ جعل إعادة البناء من plan.json تعيد مدة الملف.
+            plan.processed_duration_seconds = max(
+                0.0, min(clip_end, metadata.duration_seconds) - clip_start)
             job.save_artifact("plan", "plan.json", plan.model_dump_json(indent=2),
                               processing_fingerprint=plan_fp)
             quality_dict = quality.as_dict()
@@ -1717,6 +1722,12 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             job.complete_stage(Stage.MATCHING)
         cancel_token.raise_if_cancelled()
 
+        # خطة مستأنفة قديمة بلا مدة معالجة: تُستكمل هنا للغلاف.
+        if not getattr(plan, "processed_duration_seconds", 0.0):
+            _cs = clip.start_seconds or 0.0
+            _ce = clip.end_seconds or metadata.duration_seconds
+            plan.processed_duration_seconds = max(
+                0.0, min(_ce, metadata.duration_seconds) - _cs)
         # ---------- 8. المستند ----------
         job.begin_stage(Stage.DOCUMENT)
 

@@ -12,25 +12,26 @@ from licensing.state import StateStore
 DAY = 86400
 _REAL_LEASE_USABLE = app_gate._lease_usable
 MATRIX = {
-    # tier: devices, minutes, flashcards, scorm/study, screen_guide, extra, priority
+    # tier: devices, minutes, flashcards, scorm, study/education/guide, extra, priority
+    # D-202 (2026-12-26): الذكاء (99) كل شيء عدا SCORM؛ 600د وجهازان.
     "free": (1, 30, True, True, True, 0, False),
     "solo": (2, 0, True, False, False, 0, False),
-    "managed": (2, 600, True, False, False, 9, False),
+    "managed": (2, 600, True, False, True, 9, True),
     "education": (5, 1800, True, True, True, 9, True),
 }
 
 
 @pytest.mark.parametrize("tier,expected", MATRIX.items())
 def test_plan_matrix_exact(tier, expected):
-    devices, minutes, cards, edu, guide, extra, priority = expected
+    devices, minutes, cards, scorm, edu, extra, priority = expected
     ent = resolve(tier)
     assert ent["devices"] == devices
     assert ent["managed_minutes"] == minutes
     assert ent["flashcards"] is cards and can_export(ent, "flashcards")
-    assert ent["scorm"] is edu and can_export(ent, "scorm") is edu
+    assert ent["scorm"] is scorm and can_export(ent, "scorm") is scorm
     assert can_export(ent, "study") is edu
     assert ent["education"] is edu
-    assert ent["screen_guide"] is guide
+    assert ent["screen_guide"] is edu
     assert ent["extra_hour_price_sar"] == extra
     assert ent["priority_support"] is priority
     for fmt in ("docx", "pdf", "html", "pptx", "chapters", "srt", "vtt",

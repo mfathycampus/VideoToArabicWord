@@ -348,10 +348,9 @@ RETRY_AFTER_SECONDS = 24 * 60 * 60
 def should_attempt(state_path: Path, latest: str,
                    now: float | None = None) -> bool:
     """منع حلقة التحديث دون حبس المستخدم على نسخة قديمة للأبد."""
-    try:
-        state = json.loads(Path(state_path).read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 — لا حالة = لم نحاول
-        return True
+    if update_suppressed(state_path, latest, now=now):
+        return False
+    state = _read_state(state_path)
     if str(state.get("attempted_version") or "") != latest:
         return True
     try:
@@ -364,14 +363,59 @@ def should_attempt(state_path: Path, latest: str,
         >= RETRY_AFTER_SECONDS
 
 
-def record_attempt(state_path: Path, latest: str) -> None:
+def _read_state(state_path: Path) -> dict:
+    try:
+        state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+        return state if isinstance(state, dict) else {}
+    except Exception:  # noqa: BLE001 — لا حالة = لم نحاول
+        return {}
+
+
+def _write_state(state_path: Path, **updates) -> None:
+    """يحدّث حالة التحديث دون محو مفاتيحها الأخرى (محاولة/تأجيل/كتم)."""
     try:
         Path(state_path).parent.mkdir(parents=True, exist_ok=True)
-        Path(state_path).write_text(json.dumps(
-            {"attempted_version": latest, "at": int(time.time())}),
-            encoding="utf-8")
+        state = _read_state(state_path)
+        state.update(updates)
+        # كتابة ذرية: قراءة ممزقة أثناء الكتابة كانت تمحو الكتم.
+        target = Path(state_path)
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(tmp, target)
     except OSError as exc:
-        logger.info("تعذّر تسجيل محاولة التحديث: %s", exc)
+        logger.info("تعذّر تسجيل حالة التحديث: %s", exc)
+
+
+def record_attempt(state_path: Path, latest: str) -> None:
+    _write_state(state_path, attempted_version=latest, at=int(time.time()))
+
+
+def dismiss_version(state_path: Path, latest: str) -> None:
+    """«لا تذكّرني بهذا الإصدار» (Q22): يُكتم هذا الإصدار وحده،
+    وإصدار أحدث منه يعود للظهور."""
+    _write_state(state_path, dismissed_version=latest)
+
+
+def remind_later(state_path: Path, latest: str,
+                 hours: float = 24.0) -> None:
+    """«لاحقًا» (Q22): تأجيل التذكير بهذا الإصدار مدة محددة."""
+    _write_state(state_path, remind_version=latest,
+                 remind_after=int(time.time() + hours * 3600))
+
+
+def update_suppressed(state_path: Path, latest: str,
+                      now: float | None = None) -> bool:
+    """هل كتم المستخدم هذا الإصدار أو أجّله ولم يحن وقته؟"""
+    state = _read_state(state_path)
+    if str(state.get("dismissed_version") or "") == latest:
+        return True
+    if str(state.get("remind_version") or "") == latest:
+        try:
+            return (time.time() if now is None else now) < float(
+                state.get("remind_after") or 0)
+        except (TypeError, ValueError):
+            return False
+    return False
 
 
 def launch_installer(installer: Path) -> None:

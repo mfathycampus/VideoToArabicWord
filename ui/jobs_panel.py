@@ -227,8 +227,24 @@ class JobsPanelMixin:
             QMessageBox.warning(self, "المصدر مفقود",
                                 "لم يعد ملف المصدر في مكانه.")
             return
+        # استعادة نطاق المقطع من اسم مجلد المهمة [clip-30-90] (مراجعة
+        # Q22): بلا هذا يستأنف الاسترداد الملف كاملًا من الصفر في
+        # مجلد مختلف وبلا نقاط حفظ، ويخصم دقائق الملف كله.
+        import re
+
         from core.batch import is_audio
 
+        match = re.search(r"\[clip-(\d+)-(\d+|end)\]", job.job_dir.name)
+        if match:
+            start_s, end_s = int(match.group(1)), match.group(2)
+            self.clip_start_input.setText(
+                f"{start_s // 60:02d}:{start_s % 60:02d}" if start_s else "")
+            self.clip_end_input.setText(
+                "" if end_s == "end" else
+                f"{int(end_s) // 60:02d}:{int(end_s) % 60:02d}")
+        else:
+            self.clip_start_input.setText("")
+            self.clip_end_input.setText("")
         self.video_path = job.source
         self.audio_only = is_audio(job.source)
         self.file_label.setText(

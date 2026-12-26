@@ -484,8 +484,12 @@ class MediaStagesMixin:
         """
         rewrite = self.config.rewrite
         study = getattr(self.config, "study", None)
+        # إظهار نص الشاشة في المستند يحتاج قراءته أصلًا (مراجعة Q22):
+        # بلا هذا كان تفعيل المفتاح وحده يخرج بصمت بلا نص.
         return bool(getattr(rewrite, "enabled", False)
-                    or getattr(study, "enabled", False))
+                    or getattr(study, "enabled", False)
+                    or getattr(self.config.document,
+                               "show_screen_text", False))
 
     @staticmethod
     def _guard_faces(kf, path: Path, words, text) -> tuple:

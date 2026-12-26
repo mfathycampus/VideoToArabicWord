@@ -470,7 +470,14 @@ def _render_facts(ctx: ExportContext) -> str:
         return "".join(f'<span>{_esc(f)}</span>' for f in facts)
     # ما يحتاجه القارئ لا ما يحتاجه المطوّر: الأبعاد والترميز وعدد
     # الأقسام بيانات تشخيص، لا تعريفٌ بالمستند.
-    facts = [f"المدة: {seconds_to_display(meta.duration_seconds)}"]
+    processed = float(getattr(ctx.plan, "processed_duration_seconds", 0.0)
+                      or 0.0)
+    if processed and meta.duration_seconds and \
+            processed < meta.duration_seconds - 1:
+        facts = [f"مدة المقطع المعالج: {seconds_to_display(processed)}",
+                 f"مدة الملف الأصلي: {seconds_to_display(meta.duration_seconds)}"]
+    else:
+        facts = [f"المدة: {seconds_to_display(meta.duration_seconds)}"]
     return "".join(f'<span>{_esc(f)}</span>' for f in facts)
 
 

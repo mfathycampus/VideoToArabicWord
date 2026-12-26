@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QThread
+from PyQt6.QtCore import Qt, QThread, QTimer
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -150,6 +150,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._update_timer = QTimer(self)
         self._update_timer.timeout.connect(self._auto_update_check)
         self._update_timer.start(6 * 60 * 60 * 1000)
+        # مطالبة استرداد ظاهرة عند إعادة الفتح (Q22/T-44): مهمة
+        # توقفت قبل اكتمالها لا تختفي بصمت.
+        QTimer.singleShot(800, self._offer_recovery)
 
     # ------------------------------------------------------------------
     #: 1.22.5 — الاسم الذي ينطقه قارئ الشاشة لكل حقل بلا نصّ عليه. تسميةٌ
@@ -847,6 +850,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                      self._save_config()))
         toggles.addWidget(self.audit_check, 2, 1)
         self._add_audit_buttons(toggles)
+        self._add_privacy_toggles(toggles)
         advanced_layout.addLayout(toggles)
 
         self.export_section_label = QLabel("صيغ إضافية تكمل مستند Word ضمن منظومتك المعرفية:")
@@ -867,6 +871,43 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         audit_export.setToolTip("ينشئ audit.csv بجوار السجل لمراجعة الامتثال.")
         audit_export.clicked.connect(self._export_audit_csv)
         toggles.addWidget(audit_export, 3, 1)
+
+    def _add_privacy_toggles(self, toggles) -> None:
+        """مفاتيح الخصوصية الثلاثة ظاهرة تعمل (Q21/T-60).
+
+        الإعدادات كانت موجودة في ``DocumentConfig`` وتعمل في خط
+        المعالجة، لكن بلا أي مفتاح في الواجهة: مصفوفة خصوصية معلنة
+        لا يراها العميل ولا يستطيع تغييرها. كل مفتاح هنا مربوط
+        بإعداده مباشرة ويُحفظ فورًا.
+        """
+        doc = self.config.document
+        specs = [
+            ("anonymize_check", "تمويه أسماء الأشخاص في اللقطات",
+             "anonymize_names",
+             "يموّه أسماء الأشخاص في اللقطات ويحذفها من نص الشاشة،\n"
+             "ويطلب من الصياغة وصف الدور بدل الاسم. أداة مساعدة لا\n"
+             "ضمان: راجع لقطاتك قبل المشاركة."),
+            ("withhold_check", "حجب شاشات الدخول الحساسة",
+             "withhold_sensitive_screens",
+             "شاشات تسجيل الدخول وكلمات المرور لا تدخل المستند ولا\n"
+             "صيغه ولا تُرسل لأي خدمة؛ تبقى في مجلد المهمة على جهازك."),
+            ("screen_text_check", "إظهار نص الشاشة تحت اللقطات",
+             "show_screen_text",
+             "يطبع نص الشاشة المقروء محليًا كاملًا تحت كل لقطة في\n"
+             "المستند. معطّل افتراضيًا لأنه قد يحمل أسماء أشخاص."),
+        ]
+        row = 4
+        for attr, label, field, tip in specs:
+            check = QCheckBox(label)
+            check.setToolTip(tip)
+            check.setChecked(bool(getattr(doc, field, False)))
+            check.stateChanged.connect(
+                lambda _state, f=field, c=check: (
+                    setattr(self.config.document, f, c.isChecked()),
+                    self._save_config()))
+            setattr(self, attr, check)
+            toggles.addWidget(check, row, 0, 1, 2)
+            row += 1
 
     def _build_run_section(self, layout: QVBoxLayout) -> None:
         """بطاقة المعالجة: زر أساسي كبير، أفعال ثانوية هادئة، تقدّم وحالة."""
@@ -1628,6 +1669,13 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "يتحقق البرنامج عند فتحه من أحدث إصدار على GitHub ويثبّته "
             "تلقائيًا إن وُجد، مع إشعارك قبل التثبيت.")
         column.addWidget(self.update_status)
+        self.update_check_button = QPushButton("فحص التحديث")
+        self.update_check_button.setToolTip(
+            "يتحقق الآن من وجود إصدار أحدث، ويسألك قبل أي تنزيل: "
+            "تثبيت الآن أو لاحقًا أو لا تذكّرني بهذا الإصدار.")
+        self.update_check_button.clicked.connect(
+            lambda: self._auto_update_check(manual=True))
+        column.addWidget(self.update_check_button)
         version = QLabel(f"الإصدار {APP_VERSION}")
         version.setObjectName("sidebarFoot")
         column.addWidget(version)
@@ -1860,22 +1908,46 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         badge.setVisible(True)
 
     # ------------------------------------------------------------------
-    def _auto_update_check(self) -> None:
-        """فحص وتنزيل تلقائي عند الفتح — نسخة Windows المثبَّتة وحدها."""
+    def _auto_update_check(self, manual: bool = False,
+                           download_check=None) -> None:
+        """فحص تحديث: تلقائي عند الفتح، أو يدوي بزر «فحص التحديث».
+
+        اليدوي (Q22) لا ينزّل شيئًا قبل سؤال المستخدم: تثبيت الآن /
+        لاحقًا / لا تذكّرني بهذا الإصدار. التلقائي يحترم الكتم
+        والتأجيل المحفوظين في حالة التحديث.
+        """
         import sys
 
         from utils.bundle import is_frozen
 
         if self._update_thread is not None and self._update_thread.isRunning():
+            if download_check is not None:
+                # خيط الفحص اليدوي يلفظ أنفاسه الأخيرة: أعد المحاولة
+                # بعد قليل بدل ابتلاع اختيار «تثبيت الآن» صامتًا.
+                QTimer.singleShot(
+                    300, lambda: self._auto_update_check(
+                        download_check=download_check))
+            elif manual:
+                self.update_status.setText("فحص التحديث جارٍ بالفعل…")
             return
         if not (sys.platform.startswith("win") and is_frozen()):
+            if manual:
+                self.update_status.setText(
+                    "فحص التحديث متاح في نسخة Windows المثبَّتة.")
             return
+        if not manual and getattr(self, "_update_dialog_open", False):
+            return
+        if manual and download_check is None:
+            self.update_status.setText("جارٍ فحص التحديث…")
         state_path = self.config_path.parent / "update_state.json"
         download_dir = self.config_path.parent / "updates"
         self._update_thread = QThread(self)
-        self._update_worker = AutoUpdateWorker(state_path, download_dir)
+        self._update_worker = AutoUpdateWorker(
+            state_path, download_dir, manual=manual,
+            download_check=download_check)
         self._update_worker.moveToThread(self._update_thread)
         self._update_thread.started.connect(self._update_worker.run)
+        self._update_worker.checked.connect(self._on_manual_update_checked)
         self._update_worker.found.connect(self._on_auto_update_found)
         self._update_worker.progress.connect(self._on_auto_update_progress)
         self._update_worker.ready.connect(self._on_auto_update_ready)
@@ -1885,6 +1957,52 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._update_thread.finished.connect(self._update_thread.deleteLater)
         self._update_thread.finished.connect(self._reset_auto_update)
         self._update_thread.start()
+
+    def _on_manual_update_checked(self, result) -> None:
+        """نتيجة الفحص اليدوي: سؤال صريح قبل أي تنزيل (Q22)."""
+        from utils.updater import dismiss_version, remind_later
+
+        state_path = self.config_path.parent / "update_state.json"
+        if result.error:
+            self.update_status.setText("تعذّر فحص التحديث — تحقق من الاتصال.")
+            self.append_log(f"فحص التحديث اليدوي تعذّر: {result.error}")
+            return
+        if not result.available:
+            self.update_status.setText(
+                f"أنت على أحدث إصدار ({result.current}).")
+            return
+        if not result.installer_url:
+            self.update_status.setText(
+                f"صدر الإصدار {result.latest} بلا مثبِّت متاح بعد.")
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("تحديث متاح")
+        box.setText(f"صدر الإصدار {result.latest} وأنت على {result.current}.")
+        box.setInformativeText(
+            "التثبيت ينزّل المثبِّت ثم يغلق البرنامج ويعيد فتحه "
+            "بالإصدار الجديد؛ إعداداتك والنماذج تبقى كما هي.")
+        install = box.addButton("تثبيت الآن",
+                                QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("لاحقًا", QMessageBox.ButtonRole.RejectRole)
+        never = box.addButton("لا تذكّرني بهذا الإصدار",
+                              QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(install)
+        self._update_dialog_open = True
+        try:
+            box.exec()
+        finally:
+            self._update_dialog_open = False
+        clicked = box.clickedButton()
+        if clicked is install:
+            self._auto_update_check(download_check=result)
+        elif clicked is never:
+            dismiss_version(state_path, result.latest)
+            self.update_status.setText(
+                f"لن نذكّرك بالإصدار {result.latest} مرة أخرى.")
+        else:
+            remind_later(state_path, result.latest)
+            self.update_status.setText(
+                f"سنذكّرك بالإصدار {result.latest} لاحقًا.")
 
     def _on_auto_update_found(self, result) -> None:
         # إشعار غير حاجب: نافذة حوارية هنا كانت توقف التثبيت حتى يضغط
@@ -2489,6 +2607,13 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
     # ------------------------------------------------------------------
     def start(self) -> None:
+        if self.thread is not None and self.thread.isRunning():
+            # حارس بدء (مراجعة Q22): بدء ثانٍ كان يطمس خيط المهمة
+            # الأولى فلا يراه الإغلاق ولا يُلغى.
+            self.append_log("هناك معالجة جارية بالفعل.")
+            return
+        self._shutdown_complete = False
+        self._shutting_down = False
         if self.video_path is None:
             return
         if not self._license_allows_processing():
@@ -2634,6 +2759,14 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         if running and hasattr(self, "dashboard"):
             self.dashboard.refresh()
         self.start_button.setEnabled(not running)
+        # مفاتيح الخصوصية لا تتغير منتصف مهمة (مراجعة Q22): config
+        # مشترك مع خيط المعالجة، وتفعيل التمويه بعد اللقطات يوحي
+        # بحماية لم تحدث.
+        for attr in ("anonymize_check", "withhold_check",
+                     "screen_text_check"):
+            check = getattr(self, attr, None)
+            if check is not None:
+                check.setEnabled(not running)
         self.pause_button.setEnabled(running)
         self.cancel_button.setEnabled(running)
         self.pause_button.setVisible(running)
@@ -2863,29 +2996,140 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         return answer == QMessageBox.StandardButton.Yes
 
     def closeEvent(self, event) -> None:
-        """إغلاق نظيف: تأكيد، ثم حفظ الإعداد، ثم إلغاء تعاوني."""
+        """إغلاق نظيف بلا تجميد الواجهة (Q22/T-44).
+
+        كان ``thread.wait(10000)`` على خيط الواجهة يجمّد النافذة
+        حتى يعلن ويندوز «لا يستجيب» قرابة دقيقة. الآن: تأكيد،
+        حفظ، إلغاء تعاوني، إخفاء النافذة، وانتظار الخيوط بمؤقّت
+        لا يحجب حلقة الأحداث، بسقف 20 ثانية ثم إغلاق قسري.
+        """
+        if getattr(self, "_shutdown_complete", False):
+            event.accept()
+            return
         running = self.thread is not None and self.thread.isRunning()
         if running and not self._confirm_close_while_running():
             event.ignore()
             return
-
-        # الإعداد كان يُحفظ في موضع واحد فقط (بعد نجاح اختبار المفتاح)،
-        # فتضيع كل خيارات المستخدم — النموذج والمحرّك والمزوّد — عند الإغلاق.
         self._save_config()
-        if running:
-            if self.cancel_token is not None:
-                self.cancel_token.cancel()
-            self.thread.quit()
-            self.thread.wait(10000)
-        if self._test_thread is not None and self._test_thread.isRunning():
-            self._test_thread.quit()
-            self._test_thread.wait(3000)
-        if (self._update_thread is not None
-                and self._update_thread.isRunning()):
-            self._update_thread.quit()
-            self._update_thread.wait(3000)
-        credit_thread = getattr(self, "_credit_thread", None)
-        if credit_thread is not None and credit_thread.isRunning():
-            credit_thread.quit()
-            credit_thread.wait(16000)
-        event.accept()
+        threads = [t for t in (
+            self.thread, self._test_thread, self._update_thread,
+            getattr(self, "_credit_thread", None),
+            getattr(self, "_terms_thread", None),
+            getattr(self, "_usage_thread", None),
+            getattr(self, "_check_thread", None),
+            getattr(self, "_probe_thread", None))
+            if t is not None and t.isRunning()]
+        if not threads:
+            event.accept()
+            return
+        event.ignore()
+        self._shutting_down = True
+        if running and self.cancel_token is not None:
+            self.cancel_token.cancel()
+        for thread in threads:
+            thread.quit()
+        self._shutdown_threads = threads
+        self._shutdown_ticks = 0
+        self.hide()
+        QTimer.singleShot(200, self._poll_shutdown)
+
+    def _poll_shutdown(self) -> None:
+        self._shutdown_ticks += 1
+        alive = [t for t in self._shutdown_threads if t.isRunning()]
+        if alive and self._shutdown_ticks < 100:  # 20 ثانية بسقف
+            QTimer.singleShot(200, self._poll_shutdown)
+            return
+        self._shutdown_complete = True
+        self.close()
+
+    def _offer_recovery(self) -> None:
+        """يعرض استئناف أحدث مهمة توقفت قبل اكتمالها (Q22/T-44).
+
+        وعد حوار الإغلاق «إعادة التشغيل تُكمل من حيث توقفت» كان
+        بلا أي مطالبة عند إعادة الفتح. الاستئناف نفسه مبني: إعادة
+        اختيار المصدر ونطاق المقطع والبدء يكملان من المراحل
+        المحفوظة. «تجاهل» يُسجَّل و«لاحقًا» يؤجل يومًا، فلا تتكرر
+        المطالبة لنفس المهمة كل فتح، ولا تحجب مهمة متجاهلة أقدم منها.
+        """
+        import json
+        import time
+
+        if getattr(self, "_shutting_down", False):
+            return
+        if self.thread is not None and self.thread.isRunning():
+            return
+        try:
+            from core.job_registry import list_jobs
+
+            jobs = [j for j in list_jobs(self.config.application.output_dir)
+                    if j.can_resume and j.status in (
+                        "running", "cancel_requested", "paused",
+                        "recoverable", "cancelled", "failed")]
+        except Exception:  # noqa: BLE001 — الاسترداد لا يعطّل الفتح
+            return
+        if not jobs:
+            return
+        dismissed_path = self.config_path.parent / "recovery_dismissed.json"
+        try:
+            raw = json.loads(dismissed_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            raw = []
+        if isinstance(raw, list):
+            state = {"dismissed": [str(x) for x in raw], "later": {}}
+        elif isinstance(raw, dict):
+            state = {"dismissed": [str(x) for x in raw.get("dismissed", [])
+                                   if isinstance(x, str)],
+                     "later": raw.get("later", {})
+                     if isinstance(raw.get("later"), dict) else {}}
+        else:
+            state = {"dismissed": [], "later": {}}
+        now = time.time()
+        job = key = None
+        for candidate in jobs:
+            stamp = (candidate.updated_at.isoformat()
+                     if candidate.updated_at else "")
+            candidate_key = f"{candidate.job_dir.name}|{stamp}"
+            if candidate_key in state["dismissed"]:
+                continue
+            try:
+                if float(state["later"].get(candidate_key, 0)) > now:
+                    continue
+            except (TypeError, ValueError):
+                pass
+            job, key = candidate, candidate_key
+            break
+        if job is None:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("مهمة لم تكتمل")
+        box.setText(
+            f"«{job.name}» توقفت قبل اكتمالها "
+            f"({job.status_label}، {job.progress:.0f}٪).")
+        box.setInformativeText(
+            "المراحل المكتملة محفوظة. الاستئناف الآن يكمل من حيث "
+            "توقفت على الملف نفسه وبنطاقه نفسه.")
+        resume = box.addButton("استئناف الآن",
+                               QMessageBox.ButtonRole.AcceptRole)
+        later = box.addButton("لاحقًا", QMessageBox.ButtonRole.RejectRole)
+        ignore = box.addButton("تجاهل",
+                               QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(resume)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is resume:
+            self._resume_job(job)
+            return
+        if clicked is ignore:
+            state["dismissed"].append(key)
+        elif clicked is later:
+            state["later"][key] = now + 24 * 3600
+        else:
+            return
+        try:
+            dismissed_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dismissed_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(state, ensure_ascii=False),
+                           encoding="utf-8")
+            tmp.replace(dismissed_path)
+        except OSError:
+            pass

@@ -24,7 +24,8 @@ def test_median_resists_rebuilds_and_long_pauses():
     facts = [_fact(9000), _fact(9000), _fact(9000), _fact(60), _fact(40000)]
     speed = measured_processing_ratio(facts, engine="faster-whisper",
                                       model="large-v3-turbo")
-    assert speed.ratio == pytest.approx(2.5) and speed.jobs == 5
+    # إعادة البناء السريعة (نسبة <0.1) تُستبعد أصلًا منذ Q21
+    assert speed.ratio == pytest.approx(2.5) and speed.jobs == 4
 
 
 def test_short_clips_and_recent_window():
