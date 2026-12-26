@@ -236,7 +236,9 @@ class JobsPanelMixin:
 
         from core.batch import is_audio
 
-        match = re.search(r"\[clip-(\d+)-(\d+|end)\]", job.job_dir.name)
+        job_dir = getattr(job, "job_dir", None)
+        match = re.search(r"\[clip-(\d+)-(\d+|end)\]",
+                          job_dir.name if job_dir is not None else "")
         if match:
             start_s, end_s = int(match.group(1)), match.group(2)
             self.clip_start_input.setText(

@@ -116,12 +116,3 @@ def pytest_collectreport(report):
     sys.__stdout__.write(
         f"\n::error title=COLLECT FAILED::{report.nodeid}\n")
     sys.__stdout__.flush()
-
-
-def pytest_runtest_logreport(report):
-    # تشخيص مؤقت CI ويندوز PR #134: أسماء الفاشلة تصل تعليق PR.
-    if report.failed:
-        line = f"FAILED {report.nodeid}\n{report.longreprtext[-1500:]}\n---\n"
-        print(f"::error title=FAILED::{report.nodeid}")
-        with open("ci-failures.txt", "a", encoding="utf-8") as fh:
-            fh.write(line)

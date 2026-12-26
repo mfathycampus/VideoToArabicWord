@@ -609,9 +609,11 @@ def test_deleted_first_last_and_stale_outputs(tmp_path):
 def test_entitlements_screen_guide_free_and_education():
     from licensing.entitlements import resolve
     assert resolve("free")["screen_guide"] is True
-    for tier in ("solo", "managed"):
-        ent = resolve(tier, {"entitlements": {"screen_guide": True,
-                                              "screen_guide_trial_uses": 3}})
-        assert ent["screen_guide"] is False
-        assert ent["screen_guide_trial_uses"] == 0
+    # D-202 (2026-12-26): «سجّلني» مفتوحة في الذكاء (99)؛ الأساسية
+    # (70) وحدها المدفوعة المقفولة، وعقد موقّع لا يوسّعها.
+    ent = resolve("solo", {"entitlements": {"screen_guide": True,
+                                            "screen_guide_trial_uses": 3}})
+    assert ent["screen_guide"] is False
+    assert ent["screen_guide_trial_uses"] == 0
+    assert resolve("managed")["screen_guide"] is True
     assert resolve("education")["screen_guide"] is True
