@@ -29,7 +29,33 @@ from video.scene_detector import Scene
 _MIN_FREE_BYTES = 2 * 1024 ** 3
 
 
-def safe_output_stem(stem: str, max_bytes: int = 180) -> str:
+#: حدّ مسار ويندوز الكلاسيكي MAX_PATH=260 وحدة UTF-16؛ نعمل بهامش
+#: أمان لأن أعمق مخرج ليس المستند نفسه بل لواحقه ومجلداته الفرعية
+#: (``.chapters.txt`` و``<stem>_files/<صورة>`` ومؤقّتات ذرّية).
+WINDOWS_PATH_BUDGET = 240
+#: ما يُحجز بعد جذع الاسم لأطول لاحقة/تفرّع معروف.
+OUTPUT_PATH_RESERVE = 36
+#: أدنى جذع مخرج مقبول (٣ أحرف + ذيل بصمة ٩): الأرضية القديمة ٢٤
+#: كانت تكسر الميزانية صامتًا عند قاعدة عميقة بدل تقصير الجذع.
+MIN_OUTPUT_STEM_UNITS = 12
+#: أدنى اسم مجلد مهمة (البصمة ٢٠ حرفًا هي الهوية): الأرضية
+#: القديمة ١٦ كانت تكسر الميزانية صامتًا عند قاعدة عميقة.
+MIN_JOB_NAME_CHARS = 4
+#: حدّ ويندوز الفعلي القابل للاستعمال، وأعمق لاحقة حقيقية لمستند
+#: قائم (``.infographic.html`` ١٧، ``_files/<صورة>`` نحو ٢٤):
+#: إعادة بناء مستند قائم باسمه تُفحص بهذا لا بميزانية الأمان ٢٤٠،
+#: فلا تُكسر إعادة بناء صالحة على ويندوز (مثبتة باختبار T-17).
+WINDOWS_MAX_PATH = 259
+EXISTING_OUTPUT_RESERVE = 24
+
+
+def path_units(text: str) -> int:
+    """طول النص بوحدات UTF-16 كما يحسبه ويندوز في MAX_PATH."""
+    return len(str(text).encode("utf-16-le")) // 2
+
+
+def safe_output_stem(stem: str, max_bytes: int = 180,
+                     max_chars: int | None = None) -> str:
     """اسم مستند لا يكسر حدّ مكوّن المسار (255 بايت) ولا ويندوز.
 
     مجلد المهمة يُقصّ إلى 80 حرفًا، لكن اسم المستند كان يُبنى من
@@ -37,14 +63,69 @@ def safe_output_stem(stem: str, max_bytes: int = 180) -> str:
     بايتان) يكسر الحفظ في آخر مرحلة بعد معالجة كاملة. القصّ بالبايت
     لا بالحرف، وبذيل بصمة قصير حتى لا يتصادم اسمان قصّا للبادئة
     نفسها. الأسماء العادية تُعاد كما هي.
+
+    ``max_chars`` سقف إضافي بوحدات UTF-16 يفرضه طول المسار الكلي
+    (D-198 حيًّا 2026-12-26: اسم Teams طويل ~150 حرفًا + مجلد مهمة
+    80 + قاعدة إخراج عادية تجاوز 260 فسقط الحفظ رغم قصّ البايتات
+    إلى 180 — البايت سقف مكوّن، والمسار الكلي سقف آخر مستقل).
     """
     encoded = stem.encode("utf-8")
-    if len(encoded) <= max_bytes:
+    if len(encoded) <= max_bytes and (
+            max_chars is None or path_units(stem) <= max_chars):
         return stem
-    suffix = "-" + hashlib.sha1(encoded).hexdigest()[:8]
+    digest = hashlib.sha1(encoded).hexdigest()
+    suffix = "-" + digest[:8]
+    if max_chars is not None and max_chars <= len(suffix):
+        # ميزانية أضيق من ذيل البصمة نفسه: بصمة خالصة بطول
+        # الميزانية تبقى مميِّزة ولا تتجاوز السقف أبدًا.
+        return digest[:max(1, max_chars)]
     budget = max_bytes - len(suffix.encode("utf-8"))
     trimmed = encoded[:budget].decode("utf-8", errors="ignore").rstrip(" .-_")
+    if max_chars is not None:
+        char_budget = max(1, max_chars - len(suffix))
+        while trimmed and path_units(trimmed) > char_budget:
+            trimmed = trimmed[:-1].rstrip(" .-_")
     return (trimmed or "مستند") + suffix
+
+
+def fit_output_stem(job_dir: Path, stem: str) -> str:
+    """جذع مخرج يُبقي أعمق مسار معروف داخل ميزانية ويندوز.
+
+    يُحسب من طول مجلد المهمة الفعلي لا من ثابت: قاعدة إخراج عميقة
+    أو مجلد مهمة طويل يقصّان الجذع أكثر، واسم Teams الطويل يُختصر
+    تلقائيًا بذيل بصمة بدل أن يفشل الحفظ ويطلب إعادة تسمية يدوية.
+    """
+    budget = (WINDOWS_PATH_BUDGET - path_units(str(job_dir))
+              - 1 - OUTPUT_PATH_RESERVE)
+    return safe_output_stem(stem, max_chars=max(MIN_OUTPUT_STEM_UNITS, budget))
+
+
+def validate_output_path(job_dir: Path, stem: str | None = None,
+                         *, existing: bool = False,
+                         reserve: int | None = None) -> None:
+    """فحص عمق مبكر قبل المعالجة (مراجعة D-198، D-92).
+
+    قاعدة إخراج عميقة جدًّا لا ينقذها أي تقصير (بصمة مجلد المهمة
+    ٢٠ حرفًا + أدنى جذع + حجز أعمق لاحقة): كانت تفشل عند الحفظ
+    بعد معالجة كاملة. الآن توقف قبل البدء برسالة صريحة قابلة
+    للتنفيذ. ``stem`` فعلي يُفحص كما هو لا بأدنى جذع؛ و``existing``
+    (مستند قائم يُعاد بناؤه باسمه، ملحوظة ب) يُفحص بحدّ ويندوز
+    الفعلي وأعمق لاحقة حقيقية لا بميزانية أمان الأسماء الجديدة،
+    فإن تجاوز الحدّ الفعلي أوقف مبكرًا بالرسالة نفسها.
+    """
+    stem_units = (path_units(stem) if stem is not None
+                  else MIN_OUTPUT_STEM_UNITS)
+    if reserve is None:
+        reserve = (EXISTING_OUTPUT_RESERVE if existing
+                   else OUTPUT_PATH_RESERVE)
+    limit = WINDOWS_MAX_PATH if existing else WINDOWS_PATH_BUDGET
+    deepest = path_units(str(job_dir)) + 1 + stem_units + reserve
+    if deepest > limit:
+        raise MediaValidationError(
+            "مسار مجلد الإخراج طويل جدًّا لحفظ المخرجات بأمان على "
+            "ويندوز — اختر مجلد إخراج أقرب للجذر (مثل "
+            "C:\\MaeenOutput) ثم أعد المحاولة. لم تبدأ المعالجة "
+            "ولم يُفقد شيء.")
 
 
 class MediaStagesMixin:
@@ -212,9 +293,11 @@ class MediaStagesMixin:
                 "ومجلد المراقبة لا يقبلانه — أعد تسميته إلى .mp4 إن "
                 "كان فيديو MP4 أو حوّله إلى MP4 (H.264).")
         if len(video_path.stem.encode("utf-8")) > 180:
-            logger.warning(
-                "اسم الملف طويل جدًا وقد يتجاوز حدّ نظام التشغيل عند "
-                "حفظ المستند — قصّر الاسم قبل المعالجة إن أمكن.")
+            # لا طلب إعادة تسمية يدوية (D-198): اسم مخرج مختصر
+            # تلقائيًا بميزانية المسار الكلي في fit_output_stem.
+            logger.info(
+                "اسم الملف طويل؛ سيُختصر اسم المستند الناتج تلقائيًا "
+                "ليبقى مسار الحفظ داخل حدّ ويندوز.")
 
         # فحص فك الترميز فعليًا قبل بدء العمل (المواصفة §22: "Invalid video
         # → Fail before pipeline"). ``validate_readable`` كانت مكتوبة ولا

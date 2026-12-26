@@ -535,7 +535,10 @@ def test_typing_after_tab_and_paste_and_button_space(tmp_path):
         ScreenEvent(kind="shortcut", at_ms=3500, keys="Ctrl+V", frame=frame(),
                     window=EXCEL,
                     target=ScreenTarget(name="Last name", role="textbox")),
-        ScreenEvent(kind="type", at_ms=5000, frame=frame(), window=EXCEL,
+        # مسافة على زر: المصدر يسمّيها Space (بلا محتوى) فهي تفعيل
+        # لا كتابة — كتابة بلا حقل كحاسبة T-61 خطوة إدخال لا نقرة.
+        ScreenEvent(kind="type", keys="Space", at_ms=5000, frame=frame(),
+                    window=EXCEL,
                     target=ScreenTarget(name="Save", role="button")),
     ]
     recording, _, _ = record(tmp_path, events)

@@ -178,8 +178,8 @@ class RewritePanelMixin:
         model = (self.config.rewrite.model or "").strip()
         index = combo.findData(model)
         if index < 0:
-            # نموذج مخصّص مكتوب في ملف الإعداد: يُعرض كما هو ولا يُمسح بصمت.
-            combo.addItem(f"مخصّص — {model}", model)
+            # نموذج مخصّص في ملف الإعداد: قيمته تُحفظ ولا يُعرض اسمه (T-56).
+            combo.addItem("مخصّص (من ملف الإعداد)", model)
             index = combo.count() - 1
         combo.blockSignals(True)
         combo.setCurrentIndex(index)
@@ -215,7 +215,11 @@ class RewritePanelMixin:
 
     def _sync_compat_box(self) -> None:
         """يُظهر الحقول اللازمة للمزوّد المختار ويضبط تسمياتها وأمثلتها."""
-        from ai.providers import CONFIGURABLE_PROVIDERS, compat_preset
+        from ai.providers import (
+            CONFIGURABLE_PROVIDERS,
+            api_key_placeholder,
+            compat_preset,
+        )
 
         name = self.provider_combo.currentData()
         enabled = self.rewrite_check.isChecked()
@@ -232,26 +236,26 @@ class RewritePanelMixin:
             widget.setVisible(azure)
         if azure:
             self.base_url_label.setText("عنوان المورد (Endpoint):")
-            self.base_url_input.setPlaceholderText("https://اسم-المورد.openai.azure.com")
+            self.base_url_input.setPlaceholderText("https://اسم-المورد.نطاق-الجهة")
             self.base_url_input.setReadOnly(False)
             self.model_label.setText("اسم النشر (Deployment):")
-            self.model_input.setPlaceholderText("الاسم الذي أعطته الجهة للنموذج في Azure")
-            self.api_key_input.setPlaceholderText("مفتاح المورد من Azure  (يُحفظ مشفّرًا على جهازك)")
+            self.model_input.setPlaceholderText("الاسم الذي أعطته الجهة للنموذج")
+            self.api_key_input.setPlaceholderText(api_key_placeholder(name))
             return
         preset = compat_preset(self.preset_combo.currentData())
         custom = preset is None or not preset.base_url
         self.base_url_label.setText("عنوان الخادم:")
         self.base_url_input.setReadOnly(not custom)
         self.base_url_input.setPlaceholderText(
-            "https://خادم-الجهة/v1  (يتبع واجهة OpenAI)" if custom else "")
+            "https://خادم-الجهة/v1" if custom else "")
         self.model_label.setText("النموذج:")
         hint = preset.model_hint if preset else ""
         self.model_input.setPlaceholderText(
             f"مثال: {hint}" if hint else "اسم النموذج كما في حساب الجهة")
         key_hint = preset.key_hint if preset else ""
-        if name == "openai_compatible":
-            self.api_key_input.setPlaceholderText(
-                f"{key_hint}  (مفتاح الجهة — يُحفظ مشفّرًا على جهازك)".strip())
+        # بلا شرط: التبديل من مسار الجهة لمسار آخر يعيد النص العام،
+        # فلا تبقى بادئة مفتاح الجهة ظاهرة في حقل مفتاح الوصول (T-56).
+        self.api_key_input.setPlaceholderText(api_key_placeholder(name, key_hint))
 
     def _missing_compat_fields(self) -> list:
         from ai.providers import CONFIGURABLE_PROVIDERS
@@ -333,7 +337,7 @@ class RewritePanelMixin:
             "لا يُرسَل الفيديو ولا الصوت ولا صور الشاشة أبدًا — الصور "
             "تُقرأ على جهازك ويُرسل نصّها فقط. يسجّل الخادم وقت العملية "
             "وحجمها لخصم الرصيد.\n\n"
-            "إن كانت المادة سرّية فاختر النموذج المحلي (Ollama) فلا يغادر "
+            "إن كانت المادة سرّية فاختر النموذج المحلي فلا يغادر "
             "النصّ جهازك.\n\n"
             "سياسة الخصوصية والشروط في صفحتي /privacy و/terms على الخادم "
             "(تصلك من مزوّد الخدمة).")
@@ -349,6 +353,15 @@ class RewritePanelMixin:
     # استهلاك المهمة الواحدة: الفرق بين الرصيد قبلها وبعدها.
     def mark_job_credit_start(self) -> None:
         self._job_credit_start = getattr(self, "_credit_minutes", None)
+        # هل المهمة على المسار المُدار أصلًا؟ الخصم خادمي للمعالجة
+        # بالذكاء الاصطناعي المُدارة فقط؛ المحلي/بمفتاح العميل لا
+        # يخصم من رصيد الباقة (مصفوفة الباقات: solo صفر دقائق
+        # ومحلي كامل، ونفاد الرصيد لا يقفل المحلي) — D-198.
+        selected = getattr(self, "_managed_selected", None)
+        self._job_was_managed = bool(selected()) if selected else False
+        # بداية جديدة تلغي أي تقرير معلّق من مهمة سابقة: لا يُنسب
+        # نزول رصيد قديم لهذه المهمة ولا العكس.
+        self._job_report_pending = False
 
     def report_job_usage(self) -> None:
         """بعد كل مهمة: قراءة رصيد جديدة من الخادم وتحديث أعلى النافذة."""
@@ -368,8 +381,31 @@ class RewritePanelMixin:
         from licensing.client import format_credit_minutes
 
         used = max(0.0, start - minutes)
-        self.append_log(f"استهلكت هذه المهمة نحو {used:.1f} دقيقة من رصيدك "
-                        f"(المتبقي {format_credit_minutes(minutes)}).")
+        was_managed = getattr(self, "_job_was_managed", False)
+        self._job_was_managed = False
+        # حقيقة الرصيد تتغلب على العلم (مراجعة D-198 المستقلة):
+        # نزول فعلي يُبلَّغ استهلاكًا ولو كان العلم كاذبًا/قديمًا
+        # (دفعة خُصمت ثم فشلت، أو مسار تبدّل أثناء المهمة)، فلا
+        # يقول السجلّ «لم تُخصم» والرصيد نزل فعلًا.
+        if used > 0:
+            amount = f"{used:.1f}" if used >= 0.05 else "أقل من 0.1"
+            self.append_log(
+                f"استهلكت هذه المهمة نحو {amount} دقيقة ذكاء اصطناعي "
+                f"من رصيدك (المتبقي {format_credit_minutes(minutes)}).")
+            return
+        if was_managed:
+            # مُدار بلا خصم (بديل بمفتاح العميل/فشل/تراجع للنص
+            # الخام): «استهلكت 0.0» إيهام، والصريح أنه لم يُخصم شيء.
+            self.append_log(
+                "لم يُخصم شيء من رصيد دقائق الذكاء الاصطناعي في هذه "
+                f"المهمة (المتبقي {format_credit_minutes(minutes)} دقيقة).")
+            return
+        # صفر هنا ليس عيب خصم: لا مسار مُدار في هذه المهمة،
+        # وقول «استهلكت 0.0» وحده أوهم أن الخصم تعطّل (D-198).
+        self.append_log(
+            "لم تُخصم دقائق ذكاء اصطناعي من رصيدك في هذه المهمة "
+            "(المعالجة المحلية/بمفتاحك لا تخصم من دقائق الباقة؛ "
+            f"المتبقي {format_credit_minutes(minutes)} دقيقة).")
 
     def show_usage_dialog(self) -> None:
         thread = QThread(self)
@@ -434,7 +470,7 @@ class RewritePanelMixin:
             "يقرأ التفريغ ويكتب أهداف تعلّم وأسئلة تقييم ومسردًا وبطاقات\n"
             "مراجعة. كل عنصر يحمل مرجعه إلى المقطع الذي بُني منه، وما لا\n"
             "يُثبت مصدره يُسقَط.\n\n"
-            "المزوّد المحلي (Ollama) مجاني ولا يغادر النصّ جهازك.\n"
+            "النموذج المحلي مجاني ولا يغادر النصّ جهازك.\n"
             "وبلا أي مزوّد تخرج قائمة مصطلحات وحدها — مفيدة للمراجعة\n"
             "ولخانة «مصطلحات المادة».")
         self.study_check.setChecked(self.config.study.enabled)
@@ -615,7 +651,7 @@ class RewritePanelMixin:
             hint = ""
             if not available:
                 if name == "ollama":
-                    hint = "\nثبّت Ollama ثم:  ollama pull qwen2.5:7b-instruct"
+                    hint = "\nثبّت النموذج المحلي على جهازك ثم أعد فتح هذه اللوحة."
                 elif name == "maeen_managed":
                     hint = ("\nفعّل كودًا من باقة «مُدار» من نافذة التفعيل، "
                             "ثم أعد فتح هذه اللوحة.")
@@ -623,8 +659,8 @@ class RewritePanelMixin:
                     missing = self._missing_compat_fields()
                     hint = (("\nأكمل: " + "، ".join(missing)) if missing else
                             "\nألصق المفتاح في الحقل أعلاه ثم اضغط «اختبار وحفظ».")
-            model = getattr(provider, "model", "")
-            model_line = f"  النموذج: {model}" if model else ""
+            # T-56: اسم النموذج/المزوّد لا يظهر للعميل؛ الحالة والخصوصية فقط.
+            model_line = ""
         except Exception as exc:
             status, note, hint, model_line = f"خطأ: {exc}", "", "", ""
         self._sync_credit(name, available)
@@ -838,13 +874,13 @@ class RewritePanelMixin:
         self._emit_job_usage(minutes)
         self._refresh_header_credit()
         if minutes <= 0:
-            text = ("الدقائق المتبقية: نفدت ✗ — اشحن الرصيد (يظهر زرّ «شحن الرصيد» "
+            text = ("دقائق الذكاء الاصطناعي المتبقية: نفدت ✗ — اشحن الرصيد (يظهر زرّ «شحن الرصيد» "
                     "عند بدء معالجة بلا رصيد).")
         elif minutes < LOW_CREDIT_MINUTES:
-            text = (f"الدقائق المتبقية: {format_credit_minutes(minutes)} "
+            text = (f"دقائق الذكاء الاصطناعي المتبقية: {format_credit_minutes(minutes)} "
                     "دقيقة ⚠ توشك على النفاد.")
         else:
-            text = f"الدقائق المتبقية: {format_credit_minutes(minutes)} دقيقة"
+            text = f"دقائق الذكاء الاصطناعي المتبقية: {format_credit_minutes(minutes)} دقيقة"
         self._apply_credit_text(text)
 
     def _credit_failed(self, error: str) -> None:
@@ -856,7 +892,7 @@ class RewritePanelMixin:
         self._refresh_header_credit()
         known = getattr(self, "_credit_minutes", None)
         if known is not None:
-            text = (f"الدقائق المتبقية: {format_credit_minutes(known)} دقيقة "
+            text = (f"دقائق الذكاء الاصطناعي المتبقية: {format_credit_minutes(known)} دقيقة "
                     f"(آخر معروف — تعذّرت قراءة حديثة: {error[:70]})")
         else:
             text = f"تعذّرت قراءة الرصيد: {error[:90]}"

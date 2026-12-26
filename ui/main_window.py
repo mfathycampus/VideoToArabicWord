@@ -592,7 +592,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.provider_combo.setMinimumContentsLength(16)
         self.provider_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        from ai.providers import provider_choices
+        from ai.providers import GENERIC_API_KEY_PLACEHOLDER, provider_choices
         for value, label in provider_choices(self._managed_allowed()):
             self.provider_combo.addItem(label, value)
         current = self.provider_combo.findData(self.config.rewrite.provider)
@@ -623,7 +623,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         key_row.addWidget(QLabel("مفتاح الوصول:"))
         self.api_key_input = QLineEdit()
         self.api_key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.api_key_input.setPlaceholderText("sk-ant-api03-…  (يُحفظ على جهازك)")
+        self.api_key_input.setPlaceholderText(GENERIC_API_KEY_PLACEHOLDER)
         self.api_key_input.setText(self.config.rewrite.api_key)
         self.api_key_input.textChanged.connect(self._on_key_typed)
         key_row.addWidget(self.api_key_input, 1)
@@ -640,7 +640,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         workspace_row.addWidget(QLabel("معرّف مساحة العمل:"))
         self.workspace_input = QLineEdit()
         self.workspace_input.setPlaceholderText(
-            "wrkspc_…  (اتركه فارغًا إلا إن طلبه الخطأ)")
+            "اتركه فارغًا إلا إن طلبه الخطأ")
         self.workspace_input.setText(self.config.rewrite.workspace_id)
         self.workspace_input.textChanged.connect(
             lambda t: setattr(self.config.rewrite, "workspace_id", t.strip()))
@@ -659,7 +659,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             self.TIMEOUT_RANGE[1], int(self.config.rewrite.timeout_seconds or 180))))
         self.timeout_spin.setToolTip(
             "كم ينتظر البرنامج ردّ النموذج على الدفعة الواحدة قبل أن يعيد المحاولة.\n"
-            "ارفعها إن كان النموذج محلّيًّا (Ollama) على جهاز بلا كرت شاشة.\n"
+            "ارفعها إن كان النموذج محلّيًّا على جهاز بلا كرت شاشة.\n"
             "تسري على إعادة الصياغة والحزمة التعليمية. «معين المُدار» لا ينتظر\n"
             "أقل من 320 ثانية أيًّا كانت القيمة.")
         self.timeout_spin.valueChanged.connect(self._on_timeout_changed)
@@ -673,7 +673,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "كتابة المستند من لقطات الشاشة والكلام معًا (محليًا فقط)")
         self.vision_check.setChecked(bool(getattr(self.config.rewrite, "send_images", True)))
         self.vision_check.setToolTip(
-            "يعمل مع نموذج مرئي على جهازك نفسه (مثل Ollama محلي): يرى "
+            "يعمل مع نموذج مرئي محلي على جهازك نفسه: يرى "
             "الشاشة فيسمّي القوائم والأزرار كما تظهر. الصور لا تُرسل إلى "
             "أي مزوّد سحابي أبدًا — عند المعالجة السحابية تُقرأ اللقطات "
             "محليًا ويُرسل نصّها (OCR) مع نص التفريغ فقط.")
@@ -1842,7 +1842,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 from_lease = credit is not None
             if credit is not None:
                 stale = from_lease or getattr(self, "_credit_stale", False)
-                text += (f"  ·  الدقائق المتبقية: "
+                text += (f"  ·  دقائق الذكاء الاصطناعي المتبقية: "
                          f"{format_credit_minutes(credit)} دقيقة"
                          + (" (آخر معروف)" if stale else "")
                          + (" ⚠" if credit < 5 else ""))
@@ -2286,9 +2286,26 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         """
         if self.video_path is None:
             raise ValueError("لم يُختَر ملف بعد.")
+        # كاش بهوية الملف: _reset_buttons بعد كل مهمة يستدعي
+        # _refresh_estimate على خيط الواجهة، وprobe_raw عملية ffprobe
+        # متزامنة بمهلة 60 ثانية — إعادة تشغيلها على الملف نفسه بعد
+        # الاكتمال تجميدٌ بلا معلومة جديدة (T-36). تغيّر الحجم أو
+        # وقت التعديل يُبطل الكاش فورًا.
+        try:
+            stat = self.video_path.stat()
+            key = (str(self.video_path), stat.st_size, stat.st_mtime_ns,
+                   bool(self.audio_only))
+        except OSError:
+            key = None
+        cached = getattr(self, "_duration_cache", None)
+        if key is not None and cached is not None and cached[0] == key:
+            return cached[1]
         facts = extract_video_facts(probe_raw(self.video_path),
                                     allow_audio_only=self.audio_only)
-        return float(facts["duration_seconds"])
+        duration = float(facts["duration_seconds"])
+        if key is not None:
+            self._duration_cache = (key, duration)
+        return duration
 
     def _set_estimate(self, text: str) -> None:
         """سطر التقدير يظهر فقط حين له نص — فراغه كان يطيل بطاقة المعالجة."""
@@ -2685,17 +2702,33 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._after_job()
         self._refresh_upgrade_banner(after_job=True)
         warnings = getattr(self, "_job_warnings", [])
+        # حوار غير modal عمدًا (T-36، v1.30.27): الحوار modal السابق
+        # كان يُفتح داخل on_completed قبل معالجة finished، فتدخل
+        # إعادة ضبط الأزرار والتقدير (ffprobe متزامن) حلقته المتداخلة
+        # وتبقى الواجهة كلها أسيرة الحوار؛ علّقت واجهة حقيقية بعد
+        # اكتمال ملف صوتي قصير بلا كلام وبقيت >338 ثانية لا تستجيب.
+        # النتيجة معروضة أصلًا في شريط الحالة والسجل وزر الفتح، فلا
+        # حاجة لحبس الواجهة خلف إقرار. مرجع قوي حتى الإغلاق.
         if warnings:
-            QMessageBox.warning(
-                self, "اكتملت المعالجة — مع تنبيه",
+            box = QMessageBox(
+                QMessageBox.Icon.Warning, "اكتملت المعالجة — مع تنبيه",
                 f"تم إنشاء المستند:\n{path}\n\n"
-                "لكن بعض خطوات الذكاء الاصطناعي لم تتم:\n• "
-                + "\n• ".join(warnings))
+                "تنبيهات:\n• " + "\n• ".join(warnings), parent=self)
         else:
-            QMessageBox.information(self, "اكتملت المعالجة",
-                                    f"تم إنشاء المستند:\n{path}")
+            box = QMessageBox(
+                QMessageBox.Icon.Information, "اكتملت المعالجة",
+                f"تم إنشاء المستند:\n{path}", parent=self)
+        box.setModal(False)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._completion_box = box
+        box.show()
+        box.raise_()
+        box.activateWindow()
 
     def on_failed(self, error: str) -> None:
+        # شريط عند 96% بعد فشل مضلل (D-198 حيًّا): الفشل ليس
+        # اكتمالًا وشيكًا، فيُصفَّر الشريط ويبقى سبب الفشل وحده.
+        self.progress.setValue(0)
         self.status_label.setText("فشلت المعالجة.")
         self.append_log(f"خطأ: {error}")
         self.report_job_usage()
@@ -2703,16 +2736,31 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._after_job()
         target = self._topup_target(error)
         if target is None:
-            QMessageBox.critical(self, "خطأ", error)
+            # غير modal كحوار الاكتمال: الخطأ في السجل وشريط الحالة،
+            # وحبس الواجهة خلف إقرار لا يضيف شيئًا (T-36).
+            box = QMessageBox(QMessageBox.Icon.Critical, "خطأ", error,
+                              parent=self)
+            box.setModal(False)
+            box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            self._completion_box = box
+            box.show()
+            box.raise_()
+            box.activateWindow()
             return
         label, url = target
         box = QMessageBox(QMessageBox.Icon.Critical, "الرصيد لا يكفي", error,
                           parent=self)
         topup = box.addButton(label, QMessageBox.ButtonRole.AcceptRole)
         box.addButton("إغلاق", QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        if box.clickedButton() is topup:
-            self._open_topup(url)
+        box.setModal(False)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._completion_box = box
+        box.buttonClicked.connect(
+            lambda clicked, _topup=topup, _url=url:
+            self._open_topup(_url) if clicked is _topup else None)
+        box.show()
+        box.raise_()
+        box.activateWindow()
 
     def _topup_target(self, error: str):
         """(نصّ الزرّ، الرابط أو ``""``) إن كان الفشل نفاد رصيد — 1.22.1.
@@ -2763,12 +2811,22 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         from PyQt6.QtWidgets import QApplication
 
         QApplication.clipboard().setText(self._topup_request())
-        QMessageBox.information(
-            self, "نُسخ طلب الشحن",
+        # غير modal كحوار الخطأ نفسه (T-36): تأكيد النسخ لا يحبس
+        # الواجهة خلف إقرار.
+        box = QMessageBox(
+            QMessageBox.Icon.Information, "نُسخ طلب الشحن",
             "نُسخ طلب الشحن (الكود وبصمة الجهاز). أرسله إلى مزوّد البرنامج، "
-            "وبعد الشحن اضغط «ابدأ المعالجة» على الملف نفسه.")
+            "وبعد الشحن اضغط «ابدأ المعالجة» على الملف نفسه.",
+            parent=self)
+        box.setModal(False)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._completion_box = box
+        box.show()
+        box.raise_()
+        box.activateWindow()
 
     def on_cancelled(self) -> None:
+        self.progress.setValue(0)
         self.status_label.setText("أُلغيت المعالجة. يمكن استئنافها لاحقًا.")
         self.append_log("أُلغيت المعالجة — المراحل المكتملة محفوظة.")
         self.report_job_usage()

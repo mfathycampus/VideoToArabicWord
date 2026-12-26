@@ -311,8 +311,15 @@ class ScreenGuideDialog(QDialog):
                 on_step=lambda p: progress(
                     0.0, f"step\t{p.steps}\t{p.label}\t{p.action}"),
                 should_stop=self._cancel.is_cancelled)
-        except BaseException:
+        except BaseException as exc:
             shutil.rmtree(temp, ignore_errors=True)
+            from screenguide.recorder import RecordingCancelled
+
+            if isinstance(exc, RecordingCancelled):
+                # الإلغاء المقصود ليس فشلًا (T-16: كان يصل _on_failed
+                # برسالة فارغة فيُعرض حوار 108px بلا نص).
+                return {"cancelled": True, "recording": None,
+                        "outputs": None, "replaced": None}
             raise
         finally:
             self._source = None
@@ -343,6 +350,13 @@ class ScreenGuideDialog(QDialog):
 
     def _on_recorded(self, result) -> None:
         self._recording = False
+        if result.get("cancelled"):
+            self.pages.setCurrentIndex(PAGE_SETUP)
+            self.status.setText(
+                "أُلغي التسجيل ولم يُحفظ أي إجراء في الدليل.")
+            self._refresh_setup()
+            self._refresh_buttons()
+            return
         recording = result["recording"]
         if not recording.steps:
             self.pages.setCurrentIndex(PAGE_SETUP)
@@ -671,6 +685,9 @@ class ScreenGuideDialog(QDialog):
         if self.guide is not None:
             self._refresh_review()
         self.finish_button.setEnabled(self._recording)
+        # زر الإلغاء يُعاد تفعيله مع كل جلسة جديدة (T-16 ملحقة: كان
+        # يبقى معطّلًا بعد إلغاء أول فلا إلغاء للجلسة الثانية).
+        self.cancel_button.setEnabled(self._recording)
         self.close_button.setEnabled(not self._recording)
 
     def _on_task_finished(self) -> None:
@@ -698,7 +715,9 @@ class ScreenGuideDialog(QDialog):
             self._recording = False
             self.pages.setCurrentIndex(PAGE_SETUP)
         self.status.setText("")
-        QMessageBox.warning(self, "سجّلني", message)
+        QMessageBox.warning(
+            self, "سجّلني",
+            (message or "").strip() or "حدث خطأ غير متوقع. أعد المحاولة.")
 
     # ================================================================ الإغلاق
     def reject(self) -> None:

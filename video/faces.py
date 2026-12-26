@@ -98,6 +98,23 @@ def _calculator_context(tokens: List[str]) -> bool:
     digits = [token for token in upper
               if token.isdigit() or token in {"+", "-", "=", "%", ".", "÷", "×"}]
     titled = bool(_CALCULATOR_TITLES & {token.lower() for token in tokens})
+    # T-15/T-16/T-61 على v1.30.27: حاسبة 760×900 نظيفة حُجبت كل
+    # صورها «شبكة اجتماع». أزرار الذاكرة الرمادية (MC/MR بلا ذاكرة)
+    # يفوتها OCR فلا يبقى إلا MS وCE أحرفَ كنية، وصفوف الأرقام
+    # تُقرأ مدمجة («789») فلا تبلغ عدّ الرموز المنفردة عتباته. العدّ
+    # هنا بأحرف الأرقام لا برموزها، وتعبير العرض/التاريخ («77+3=80»)
+    # توقيع حاسبة لا بطاقة مشارك. الاستبعاد يمسّ أزرار الحاسبة
+    # وحدها؛ أي أحرف/أسماء شبكة أخرى تبقى دليلًا كما هي.
+    digit_chars = 0
+    has_operator = bool(operators) or bool(
+        {"+", "-", "=", "%", "÷", "×", "*"} & set(upper))
+    for token in upper:
+        if token.isdigit():
+            digit_chars += len(token)
+        elif re.fullmatch(r"[0-9+\-*/=.,%()]+", token) \
+                and any(char.isdigit() for char in token):
+            digit_chars += sum(char.isdigit() for char in token)
+            has_operator = True
     return bool(
         (len(memory) >= 2 and operators)
         or len(memory) >= 3
@@ -110,6 +127,11 @@ def _calculator_context(tokens: List[str]) -> bool:
         # مشاركين أبدًا — الأرقام المنفردة بهذا العدد توقيع حاسبة.
         or ("CE" in upper and len(digits) >= 8)
         or (len(digits) >= 12 and ("=" in upper or "%" in upper))
+        # حاسبة صغيرة بأزرار رمادية فائتة وصفوف مدمجة (v1.30.27).
+        or (len(memory) >= 1 and "CE" in upper and digit_chars >= 6)
+        or (len(memory) >= 2 and digit_chars >= 6)
+        or ("CE" in upper and digit_chars >= 9 and has_operator)
+        or (digit_chars >= 12 and has_operator)
     )
 
 

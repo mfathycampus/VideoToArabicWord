@@ -32,17 +32,13 @@ def _window(tmp_path):
     return MainWindow(AppConfig(), tmp_path / "c.yaml")
 
 
-def _click(monkeypatch, button_text):
-    from PyQt6.QtWidgets import QMessageBox
-    shown = {}
-
-    def exec_(box):
-        shown["buttons"] = [b.text() for b in box.buttons()]
-        target = next((b for b in box.buttons() if b.text() == button_text), None)
-        monkeypatch.setattr(box, "clickedButton", lambda: target)
-        return 0
-
-    monkeypatch.setattr(QMessageBox, "exec", exec_)
+def _click(window, button_text):
+    """حوار الخطأ غير modal (T-36): يُعرض ويبقى، والنقر زرّه فعليًا."""
+    box = window._completion_box
+    shown = {"buttons": [b.text() for b in box.buttons()]}
+    target = next((b for b in box.buttons() if b.text() == button_text), None)
+    assert target is not None, shown
+    target.click()
     return shown
 
 
@@ -53,15 +49,15 @@ def test_provider_billing_error_opens_its_billing_page(qapp, monkeypatch, tmp_pa
     window.config.rewrite.provider = "anthropic"
     opened = []
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
-    shown = _click(monkeypatch, "شحن الرصيد")
     window.on_failed(format_error_for_user(ProviderBillingError("نفد رصيد حساب Anthropic")))
+    shown = _click(window, "شحن الرصيد")
     assert "شحن الرصيد" in shown["buttons"]
     assert opened == ["https://console.anthropic.com/settings/billing"]
     window.close()
 
 
 def test_managed_without_topup_page_copies_a_request(qapp, monkeypatch, tmp_path):
-    from PyQt6.QtWidgets import QApplication, QMessageBox
+    from PyQt6.QtWidgets import QApplication
 
     from ai.providers import CreditExhaustedError
     from licensing import app_gate
@@ -70,23 +66,21 @@ def test_managed_without_topup_page_copies_a_request(qapp, monkeypatch, tmp_path
     monkeypatch.setattr("licensing.keys.TOPUP_WHATSAPP", "")
     monkeypatch.setattr(app_gate, "current_code", lambda: "VTAW-M")
     monkeypatch.setattr(app_gate, "device_id", lambda: "DEV")
-    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
     window = _window(tmp_path)
-    _click(monkeypatch, "نسخ طلب الشحن")
     window.on_failed(format_error_for_user(CreditExhaustedError()))
+    _click(window, "نسخ طلب الشحن")
     copied = QApplication.clipboard().text()
     assert "VTAW-M" in copied and "DEV" in copied
     window.close()
 
 
 def test_other_errors_keep_the_plain_dialog(qapp, monkeypatch, tmp_path):
-    from PyQt6.QtWidgets import QMessageBox
-
-    seen = []
-    monkeypatch.setattr(QMessageBox, "critical", lambda *a, **k: seen.append(a[2]))
     window = _window(tmp_path)
     window.on_failed("[E4001] فشل التفريغ")
-    assert seen == ["[E4001] فشل التفريغ"]
+    box = window._completion_box
+    assert box.windowTitle() == "خطأ"
+    assert box.text() == "[E4001] فشل التفريغ"
+    assert not box.isModal()          # T-36: لا حبس للواجهة خلف إقرار
     window.close()
 
 
@@ -106,8 +100,8 @@ def test_managed_with_whatsapp_opens_a_ready_request(qapp, monkeypatch, tmp_path
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString(
         url.ComponentFormattingOption.FullyDecoded)))
     window = _window(tmp_path)
-    shown = _click(monkeypatch, "طلب الشحن عبر واتساب")
     window.on_failed(format_error_for_user(CreditExhaustedError()))
+    shown = _click(window, "طلب الشحن عبر واتساب")
     assert "طلب الشحن عبر واتساب" in shown["buttons"]
     assert opened and opened[0].startswith("https://wa.me/966500000000?text=")
     # اليوم السابع: الكود وبصمة الجهاز لا يسافران في رابط واتساب.

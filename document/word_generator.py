@@ -166,7 +166,8 @@ class DocumentGenerator:
         props.modified = _now
 
         cover_kwargs = {}
-        if metadata is not None and not metadata.has_video:
+        if (metadata is not None and not metadata.has_video
+                and plan.generated_by != RECORDED):
             # غلاف مستند صوتي لا يعلن «محتوى مرئي» لم يحدث.
             cover_kwargs["kicker"] = "تفريغ تسجيل صوتي"
         if plan.subtitle and _authored(plan):
@@ -302,12 +303,16 @@ class DocumentGenerator:
         المستند الذي كتبه المؤلّف المرئي. ومن كتب نصًّا خاصًّا يبقى نصّه.
         """
         text = (self.config.footer_text or "").strip()
+        # T-16 حيًّا: دليل «سجّلني» has_video=False لأنه بلا ملف فيديو،
+        # ففحص الصوتي أولًا سمّاه «تقرير تفريغ تسجيل صوتي». نوع
+        # المستند المسجَّل يُفحص قبل «لا فيديو» — لا فيديو لا يعني صوتي.
+        if text in ("", LEGACY_FOOTER) and plan.generated_by == RECORDED:
+            return (plan.subtitle.split(" — ")[0] if plan.subtitle
+                    else "دليل إجرائي مصوّر")
         if (text in ("", LEGACY_FOOTER) and metadata is not None
                 and not metadata.has_video):
             return "تقرير تفريغ تسجيل صوتي"
         if text in ("", LEGACY_FOOTER) and plan.subtitle and _authored(plan):
-            if plan.generated_by == RECORDED:
-                return plan.subtitle.split(" — ")[0]
             return plan.subtitle
         return text or LEGACY_FOOTER
 

@@ -119,8 +119,9 @@ def test_anthropic_without_key_gives_actionable_message(monkeypatch):
     with pytest.raises(RewriteUnavailableError) as info:
         provider.complete("s", "u")
     message = str(info.value)
-    assert "ANTHROPIC_API_KEY" in message
-    assert "setx" in message, "الرسالة يجب أن تعطي الأمر الفعلي"
+    # T-56: رسالة قابلة للتنفيذ دون اسم مزوّد أو بادئة مفتاح.
+    assert "مفتاح الوصول" in message
+    assert "ANTHROPIC" not in message and "sk-ant" not in message
 
 
 @pytest.mark.parametrize("code,marker", [
@@ -204,7 +205,8 @@ def test_missing_workspace_error_is_explained(server, monkeypatch):
             AnthropicProvider(base_url=server).complete("s", "u")
         message = str(info.value)
         assert "مساحة العمل" in message
-        assert "wrkspc_" in message
+        # T-56: الإرشاد يبقى، بادئة المعرّف الخاصة بالمزوّد لا تظهر.
+        assert "wrkspc_" not in message
     finally:
         Handler.status = 200
         Handler.body = {"content": [{"type": "text", "text": '{"title":"عنوان"}'}]}

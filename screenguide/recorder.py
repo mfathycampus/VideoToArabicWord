@@ -506,6 +506,10 @@ class ScreenGuideRecorder:
 _ACTIONS = {"click": CLICK, "type": TYPE, "enter": SUBMIT, "shortcut": SUBMIT}
 
 
+#: أدوار حقل إدخال حقيقي: الكتابة/Enter فيها باسم الحقل.
+_FIELD_ROLES = ("textbox", "searchbox", "combobox", "cell")
+
+
 def _describe(event: ScreenEvent, window_label: str) -> Tuple[str, str, str]:
     """فعل الخطوة، ودور العنصر، والكلمات التي تسمّيه."""
     target = event.target
@@ -513,16 +517,39 @@ def _describe(event: ScreenEvent, window_label: str) -> Tuple[str, str, str]:
     role = target.role or "pane"
     if role in ("text", "cell") and (len(name) > 40 or any(c.isdigit() for c in name)):
         name = ""  # محتوى مستند/خلية ليس اسم عنصر
+    if name and re.fullmatch(r"[0-9+\-*/=.,%()\s]+", name) \
+            and any(c.isdigit() for c in name):
+        # تعبير عرض/تاريخ حاسبة («77+3=80») محتوى لا اسم عنصر:
+        # سحب عبر منطقة العرض سُمّي به على الجهاز (T-61 v1.30.27)
+        # فصار «اسحب 77+3=80». الموضع المحدد في الصورة هو الصدق.
+        name = ""
     if event.kind == "shortcut":
-        if event.keys == "Ctrl+V" and role in ("textbox", "searchbox",
-                                                "combobox", "cell") and name:
+        if event.keys == "Ctrl+V" and role in _FIELD_ROLES and name:
             return TYPE, role, name
         return SUBMIT, "shortcut", event.keys[:60] or "?"
+    if event.kind == "type":
+        # T-61 v1.30.27: كتابة «+3» بعد نقر مزدوج Seven وكتابة «9»
+        # في حاسبة بلا حقل نصي حُوّلت نقرةً على العنصر المركّز
+        # («اضغط على Seven» زائدة و«اضغط على 77+3=80») فاختفت
+        # الكتابة نفسها. الكتابة في برنامج بلا حقل إدخال بيانات في
+        # نافذته، لا نقرة على ما صادف تركيزه. الاستثناءان الحقيقيان:
+        # مسافة تفعّل زرًا/خيارًا (المصدر يسمّيها Space بلا محتوى)،
+        # وكتابة بحث في قائمة تختار بندها.
+        if role in _FIELD_ROLES and name:
+            return TYPE, role, name
+        if event.keys == "Space" and role in (
+                "button", "checkbox", "radio", "switch", "tab",
+                "menuitem") and name:
+            return CLICK, role, name
+        if role in ("option", "treeitem") and name:
+            return CLICK, role, name
+        return TYPE, "pane", window_label
+    if event.kind == "enter":
+        # Enter والتركيز على زر Seven ليس «في حقل Seven» (T-61).
+        if role in _FIELD_ROLES and name:
+            return SUBMIT, role, name
+        return SUBMIT, "pane", window_label
     action = _ACTIONS.get(event.kind, CLICK)
-    if event.kind == "type" and role not in (
-            "textbox", "searchbox", "combobox", "cell", "pane", "window", "client"):
-        # مسافة على زر أو بحث بالكتابة في قائمة: تفعيل/اختيار لا إدخال بيانات.
-        action = CLICK
     if event.window.protected or not name or role in UNNAMED_ROLES:
         # لا شيء مقروء تحت المؤشر — برنامجٌ بصلاحيات مدير، أو لا يصف نفسه.
         # تُسمّى النافذة، ورقم الخطوة على الصورة يُظهر الموضع.
