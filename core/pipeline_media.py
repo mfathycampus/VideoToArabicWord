@@ -386,8 +386,13 @@ class MediaStagesMixin:
             if bytes_ok:
                 for kf in keyframes:
                     if getattr(kf, "purged_unproven", False):
-                        # حُذفت قصدًا fail-closed (D-258) وخُتم حذفها
-                        # في البيان: غيابها مقصود، لا إعادة استخراج.
+                        # حُذفت fail-closed (D-258). إن كانت غير مفحوصة
+                        # والفحص مطلوب الآن، إعادة الاستخراج وحدها
+                        # تعيد إمكان فحصها؛ غير ذلك غيابها مقصود.
+                        if (not kf.privacy_scanned
+                                and self._privacy_scan_required()):
+                            bytes_ok = False
+                            break
                         continue
                     path = safe_image_path(images_dir, kf.filename)
                     if path is None:

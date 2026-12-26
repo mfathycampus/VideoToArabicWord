@@ -48,7 +48,7 @@ def test_search_note_arabic_plural_all_counts():
         + f"\nconsole.log(JSON.stringify({counts}.map(hitsNote)));"
     )
     out = subprocess.run(
-        ["node", "-e", script], capture_output=True, text=True, timeout=30,
+        ["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=30,
     )
     assert out.returncode == 0, out.stderr
     got = dict(zip(counts, json.loads(out.stdout)))

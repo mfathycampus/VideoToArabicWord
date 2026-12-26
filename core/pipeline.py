@@ -931,7 +931,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
 
             for fmt in report.get("failures", []):
                 reason = (report.get("failure_reasons") or {}).get(fmt, "")
-                if fmt in required:
+                if fmt in required or fmt not in self._REBUILD_FORMAT_SUFFIXES:
                     problems.append(
                         f"{fmt.upper()}: تعذّر إخراجها"
                         + (f" ({reason})" if reason else ""))

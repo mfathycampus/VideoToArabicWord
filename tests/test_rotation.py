@@ -66,7 +66,10 @@ def test_extracted_keyframes_match_ffmpeg_orientation(tmp_path, name):
     video = CORPUS / name
     if not video.exists():
         pytest.skip(f"{name} غير موجود")
-    pipeline = VideoToDocPipeline(tmp_path / "out", AppConfig(),
+    config = AppConfig()
+    config.document.anonymize_names = False
+    config.document.withhold_sensitive_screens = False
+    pipeline = VideoToDocPipeline(tmp_path / "out", config,
                                   transcriber=StubTranscriber(),
                                   model_manager=StubModelManager())
     pipeline.run(video)
