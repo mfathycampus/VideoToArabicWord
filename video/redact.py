@@ -800,30 +800,32 @@ def _avatar_disc_boxes(image, calculator: bool,
     # طمس زر حاسبة أهون من كشف أحرف مشارك).
     small = [b for b in found if b["_d"] <= 125]
     min_keys, min_rows = (6, 2) if calculator else (10, 3)
-    if len(small) >= min_keys:
+    digit_tokens = []
+    for word in words:
+        token = str(word.get("text", "")).strip()
+        if token and all(ch in "0123456789٠١٢٣٤٥٦٧٨٩.=%+-×x÷⌫"
+                         for ch in token) and any(
+                ch.isdigit() or ch == "=" for ch in token):
+            digit_tokens.append((
+                word["left"] + word["width"] / 2,
+                word["top"] + word["height"] / 2))
+    # مراجعة PR #133 الثالثة: الاستبعاد لكل قرص بدليل رقمه وحده لا
+    # حذف الجملة؛ شاشة مختلطة (مفاتيح حاسبة حقيقية بجانب شبكة
+    # مشاركين) كانت تحذف أفاتارات الشبكة مع الأزرار عند بلوغ عتبة
+    # جماعية. القرص بلا دليل رقم يُطمس fail-closed دائمًا.
+    keyed = [b for b in small if any(
+        abs(tx - b["_cx"]) <= 0.6 * b["_d"]
+        and abs(ty - b["_cy"]) <= 0.6 * b["_d"]
+        for tx, ty in digit_tokens)]
+    if len(keyed) >= min_keys:
         rows_y: list[float] = []
-        for b in sorted(small, key=lambda b: b["_cy"]):
+        for b in sorted(keyed, key=lambda b: b["_cy"]):
             if not rows_y or b["_cy"] - rows_y[-1] > 0.5 * b["_d"]:
                 rows_y.append(b["_cy"])
-        diameters = [b["_d"] for b in small]
-        digit_tokens = []
-        for word in words:
-            token = str(word.get("text", "")).strip()
-            if token and all(ch in "0123456789٠١٢٣٤٥٦٧٨٩.=%+-×x÷⌫"
-                             for ch in token) and any(
-                    ch.isdigit() or ch == "=" for ch in token):
-                digit_tokens.append((
-                    word["left"] + word["width"] / 2,
-                    word["top"] + word["height"] / 2))
-        with_digit = sum(
-            1 for b in small if any(
-                abs(tx - b["_cx"]) <= 0.6 * b["_d"]
-                and abs(ty - b["_cy"]) <= 0.6 * b["_d"]
-                for tx, ty in digit_tokens))
+        diameters = [b["_d"] for b in keyed]
         if len(rows_y) >= min_rows and \
-                max(diameters) <= 1.15 * min(diameters) and \
-                with_digit >= 0.6 * len(small):
-            found = [b for b in found if b not in small]
+                max(diameters) <= 1.15 * min(diameters):
+            found = [b for b in found if b not in keyed]
     for box in found:
         for key in ("_d", "_cx", "_cy"):
             box.pop(key, None)

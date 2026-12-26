@@ -233,6 +233,49 @@ def test_small_avatar_grid_beside_calculator_context_covered(tmp_path):
     assert len(avatar_initials_boxes(path, words)) >= 6
 
 
+def test_mixed_keypad_and_avatar_grid_only_keyed_excluded(tmp_path):
+    """مراجعة PR #133 الثالثة: شاشة مختلطة — مفاتيح حاسبة حقيقية
+    بأرقام مقروءة بجانب شبكة 6 مشاركين صغيرة الأقراص وفوات OCR
+    لأحرفهم. الاستبعاد لكل قرص بدليل رقمه؛ الأفاتارات تُغطى كلها
+    ولا تُحذف مع الأزرار بعتبة جماعية."""
+    path = tmp_path / "mixed.png"
+    image = Image.new("RGB", (1920, 1000), (24, 24, 28))
+    draw = ImageDraw.Draw(image)
+    colors = [(243, 213, 215), (190, 220, 245), (200, 240, 210),
+              (245, 230, 190), (220, 205, 245), (245, 205, 205)]
+    for i, color in enumerate(colors):
+        x, y = 60 + (i % 3) * 340, 60 + (i // 3) * 340
+        draw.rectangle([x - 40, y - 40, x + 240, y + 240],
+                       fill=(38, 38, 42))
+        draw.ellipse([x, y, x + 100, y + 100], fill=color)
+        draw.text((x + 50, y + 50), "ZQ", fill=(40, 40, 40),
+                  font=font(34), anchor="mm")
+    draw.rectangle([1150, 40, 1880, 960], fill=(245, 245, 245))
+    words = [w("MS", 1200, 70, 34, 18), w("CE", 1300, 70, 34, 18)]
+    for i in range(12):
+        x, y = 1250 + (i % 3) * 180, 150 + (i // 3) * 190
+        draw.ellipse([x, y, x + 100, y + 100], fill=(205, 212, 225))
+        draw.text((x + 50, y + 50), str(i % 10), fill=(20, 20, 20),
+                  font=font(40), anchor="mm")
+        words.append(w(str(i % 10), x + 38, y + 32, 24, 36))
+    image.save(path)
+    boxes = avatar_initials_boxes(path, words)
+    covered = sum(
+        1 for i in range(6)
+        if any(b["left"] <= 110 + (i % 3) * 340
+               <= b["left"] + b["width"]
+               and b["top"] <= 110 + (i // 3) * 340
+               <= b["top"] + b["height"] for b in boxes))
+    assert covered == 6, f"avatar coverage {covered}/6"
+    keyed_covered = sum(
+        1 for i in range(12)
+        if any(b["left"] <= 1300 + (i % 3) * 180
+               <= b["left"] + b["width"]
+               and b["top"] <= 200 + (i // 3) * 190
+               <= b["top"] + b["height"] for b in boxes))
+    assert keyed_covered == 0, f"keypad masked {keyed_covered}/12"
+
+
 def test_clean_explanation_charts_and_acronym_untouched(tmp_path):
     path = tmp_path / "clean.png"
     image = Image.new("RGB", (1280, 800), (255, 255, 255))
