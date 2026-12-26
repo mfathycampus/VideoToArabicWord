@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import cast
 
 import cv2
 import numpy as np
@@ -58,7 +59,7 @@ def measure(frame_bgr: np.ndarray) -> FrameQuality:
     # الشواذ النسبية في المنتقي فيغيب قسم داكن كامل بصمت. بعتبتين
     # أخفض للإطارات الداكنة فقط ترجع الكثافة 2.6% — بمستوى الفاتح —
     # والإطار الداكن الفارغ يبقى صفرًا (لا تدرّج أصلًا).
-    if float(np.mean(gray)) < 80.0:
+    if float(np.mean(cast("np.ndarray", gray))) < 80.0:
         edges = cv2.Canny(gray, 20, 60)
     else:
         edges = cv2.Canny(gray, 60, 160)
@@ -68,8 +69,8 @@ def measure(frame_bgr: np.ndarray) -> FrameQuality:
     nonzero = probabilities[probabilities > 0]
 
     return FrameQuality(
-        brightness=float(np.mean(gray)),
-        contrast=float(np.std(gray)),
+        brightness=float(np.mean(cast("np.ndarray", gray))),
+        contrast=float(np.std(cast("np.ndarray", gray))),
         sharpness=float(cv2.Laplacian(gray, cv2.CV_64F).var()),
         content_density=float(np.count_nonzero(edges)) / float(edges.size),
         dominant_color_ratio=float(histogram.max() / total),

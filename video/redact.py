@@ -28,7 +28,7 @@ from __future__ import annotations
 import re
 from collections import OrderedDict
 from pathlib import Path
-from typing import Iterable, List
+from typing import Any, Iterable, List
 
 from utils.logger import logger
 
@@ -2413,7 +2413,7 @@ def blur_boxes(image_path: Path, boxes: list[dict], pad: int = 3) -> bool:
         # كتلة سوداء قبيحة على واجهة بيضاء (مخرج 2026-12-24).
         # التغطية كاملة كما هي — المستطيل كله يُملأ، والإطار المدوَّر
         # زينة فوقه لا بديل عنه، فلا ينجو بكسل من الأصل.
-        ring = []
+        ring: list[Any] = []
         for x in range(max(0, left - 2), min(image.width, right + 2), 4):
             if top >= 2:
                 ring.append(original.getpixel((x, top - 2)))
@@ -2428,7 +2428,10 @@ def blur_boxes(image_path: Path, boxes: list[dict], pad: int = 3) -> bool:
             # لون خلفية معروف من الكاشف (شريط أزرق/قطعة عنابية): وسيط
             # المحيط هنا يخلط أبيض المحتوى أسفل الشريط فيخرج رقعة
             # بيضاء قبيحة فوق شريط داكن (T-03 v1.30.26).
-            fill = tuple(int(c) for c in box["fill"][:3])
+            raw_fill = box["fill"]
+            channels: tuple = tuple(raw_fill) if isinstance(raw_fill, tuple) else ()
+            fill = (tuple(int(c) for c in channels[:3])
+                    if channels else (38, 42, 52))
         elif ring:
             fill = tuple(sorted(px[ch] for px in ring)[len(ring) // 2]
                          for ch in range(3))

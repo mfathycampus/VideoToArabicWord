@@ -158,7 +158,8 @@ def managed_credit_exhausted(known_minutes, stale: bool = False) -> bool:
         return False
     if managed_credit_unknown(known_minutes, stale):
         return True
-    return client.valid_credit_minutes(known_minutes) <= 0
+    valid = client.valid_credit_minutes(known_minutes)
+    return valid is None or valid <= 0
 
 
 def managed_credit_insufficient(known_minutes, needed_minutes,
@@ -176,7 +177,8 @@ def managed_credit_insufficient(known_minutes, needed_minutes,
     needed = client.valid_credit_minutes(needed_minutes)
     if needed is None or needed <= 0:
         return True
-    return client.valid_credit_minutes(known_minutes) < needed
+    valid = client.valid_credit_minutes(known_minutes)
+    return valid is None or valid < needed
 
 
 def entitlements() -> dict:

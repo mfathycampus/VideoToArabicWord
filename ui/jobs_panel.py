@@ -22,6 +22,11 @@ from utils.cancellation import CancellationToken
 
 
 class JobsPanelMixin:
+    _rebuild_thread: QThread | None
+    _rebuild_worker: Any
+
+    def _pipeline_thread_finished(self, thread, worker) -> None:  # noqa: D102
+        raise NotImplementedError
     # يملكها الصنف المضيف؛ تُعلَن هنا لفحص الأنواع (تعليقات أنواع بلا قيم، لا أثر لها وقت التشغيل).
     _confirm_egress: Any
     _current_clip: Any
