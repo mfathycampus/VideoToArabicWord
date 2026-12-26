@@ -132,8 +132,12 @@ def test_confirming_closes_and_cancels(app, monkeypatch):
     event = _Event()
     window.closeEvent(event)
 
-    assert event.accepted is True
+    # Q22/T-44: الإغلاق لا يحجب الواجهة بـwait؛ يُرفض الحدث أولًا،
+    # تختفي النافذة، ويُستكمل الإغلاق بمؤقّت بعد انتهاء الخيوط.
+    assert event.accepted is False
     assert window.cancel_token.cancelled, "أُغلقت النافذة بلا إلغاء تعاوني"
+    window._poll_shutdown()
+    assert window._shutdown_complete
     window.thread = None
 
 

@@ -77,5 +77,12 @@ def test_second_instance_is_refused_and_first_notified():
     first.second_instance.connect(lambda: seen.append(True))
     second = SingleInstanceGuard(name)
     assert not second.acquire()
-    app.processEvents()
+    # أنبوب ويندوز المسمّى غير متزامن: processEvents واحدة قد تسبق
+    # وصول الاتصال، فانتظر بمهلة بدل افتراض التسليم الفوري.
+    import time
+
+    deadline = time.time() + 5
+    while not seen and time.time() < deadline:
+        app.processEvents()
+        time.sleep(0.02)
     assert seen

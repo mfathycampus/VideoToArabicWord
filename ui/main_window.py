@@ -3060,6 +3060,10 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         if getattr(self, "_shutting_down", False):
             return
+        if not self.isVisible():
+            # نافذة لم تُعرض بعد (أو اختبار يبنيها مخفية): مطالبة
+            # حوارية هنا تحجب بلا مستخدم يراها.
+            return
         if self.thread is not None and self.thread.isRunning():
             return
         try:

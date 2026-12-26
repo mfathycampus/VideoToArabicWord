@@ -16,7 +16,7 @@ MATRIX = {
     # D-202 (2026-12-26): الذكاء (99) كل شيء عدا SCORM؛ 600د وجهازان.
     "free": (1, 30, True, True, True, 0, False),
     "solo": (2, 0, True, False, False, 0, False),
-    "managed": (2, 600, True, False, True, 9, True),
+    "managed": (2, 600, True, False, True, 9, False),
     "education": (5, 1800, True, True, True, 9, True),
 }
 

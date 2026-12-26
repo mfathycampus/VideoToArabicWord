@@ -32,7 +32,8 @@ ALL_EXPORTS = ["docx", "pdf", "html", "pptx", "chapters", "srt", "vtt",
 BASIC_EXPORTS = [e for e in ALL_EXPORTS if e not in ("scorm", "study")]
 # حسم محمد 2026-12-26 (D-202): باقة الذكاء الاصطناعي (99) كل شيء مفتوح
 # عدا SCORM وحده — «سجّلني» ودليل المذاكرة والأسئلة مفتوحة، 600 دقيقة
-# وجهازان. SCORM وحده للتعليمية والفرق (199) مع 1800 دقيقة و5 أجهزة.
+# وجهازان. SCORM ودعم الأولوية للتعليمية والفرق (199) وحدها
+# (حسم محمد 2026-12-26 10:24) مع 1800 دقيقة و5 أجهزة.
 MANAGED_EXPORTS = [e for e in ALL_EXPORTS if e != "scorm"]
 
 # solo=الأساسية، managed=الذكاء الاصطناعي، education=التعليمية والفرق.
@@ -53,7 +54,7 @@ TIER_ENTITLEMENTS: dict[str, Entitlements] = {
              "screen_guide": False, "screen_guide_trial_uses": 0,
              "watermark": False, "devices": 2, "managed_minutes": 0},
     "managed": {"exports": MANAGED_EXPORTS, "scorm": False, "study": True, "education": True,
-                "flashcards": True, "priority_support": True,
+                "flashcards": True, "priority_support": False,
                 "extra_hour_price_sar": 9, "batch": True,
                 "translation": True, "screen_guide": True,
                 "screen_guide_trial_uses": 0, "watermark": False,
@@ -152,9 +153,10 @@ def feature_allowed(ent: Entitlements, feature: str) -> bool:
 def upgrade_message(feature: str) -> str:
     """رسالة ترقية صادقة لما هو خارج الباقة الحالية.
 
-    سلم محمد 2026-12-26 (D-202): SCORM وحده للتعليمية والفرق (199)؛
-    «سجّلني» ودليل المذاكرة والأسئلة والحزمة التعليمية ودعم الأولوية
-    تفتح من الذكاء الاصطناعي (99) فأعلى، لا من الأساسية (70).
+    سلم محمد 2026-12-26 (D-202): SCORM ودعم الأولوية للتعليمية
+    والفرق (199) وحدها (دعم الأولوية حسم 10:24)؛ «سجّلني» ودليل
+    المذاكرة والأسئلة والحزمة التعليمية تفتح من الذكاء الاصطناعي
+    (99) فأعلى، لا من الأساسية (70).
     المجانية كاملة الخصائص بسقفها، فتُذكر بصياغة D-201 المقيدة
     «30 دقيقة معالجة بالذكاء الاصطناعي كل شهر» حتى لا تُقرأ الرسالة
     قفلًا لها ولا وعدًا بمعالجة محلية بلا سقف.
@@ -162,11 +164,14 @@ def upgrade_message(feature: str) -> str:
     name = (feature or "").strip().lower().lstrip(".")
     free_note = ("(والمجانية كاملة الخصائص بسقف 30 دقيقة معالجة "
                  "بالذكاء الاصطناعي كل شهر وجهاز واحد)")
+    if name == "priority_support":
+        return ("دعم الأولوية متاح في باقة «التعليمية والفرق» وحدها. "
+                "رقِّ باقتك من https://getmaeen.com لتفعيله.")
     if name == "scorm":
         return (f"{_FEATURE_AR[name]} متاحة في باقة «التعليمية والفرق» "
                 f"{free_note}. رقِّ باقتك من "
                 "https://getmaeen.com لتفعيلها.")
-    if name in ("study", "screen_guide", "education", "priority_support"):
+    if name in ("study", "screen_guide", "education"):
         label = _FEATURE_AR.get(name, name)
         return (f"{label} متاحة في باقة «الذكاء الاصطناعي» فأعلى "
                 f"{free_note}. رقِّ باقتك من "

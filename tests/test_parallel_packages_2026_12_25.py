@@ -14,7 +14,7 @@ MATRIX = {
     # D-202 (2026-12-26): الذكاء (99) كل شيء عدا SCORM وحده.
     "free": (1, 30, True, True, False, 0, True),
     "solo": (2, 0, False, True, False, 0, False),
-    "managed": (2, 600, True, True, True, 9, False),
+    "managed": (2, 600, True, True, False, 9, False),
     "education": (5, 1800, True, True, True, 9, True),
 }
 
@@ -45,11 +45,13 @@ def test_study_falls_back_to_export_for_old_dicts():
 @pytest.mark.parametrize("feature,plan", [
     ("scorm", "التعليمية والفرق"), ("study", "الذكاء الاصطناعي"),
     ("screen_guide", "الذكاء الاصطناعي"), ("education", "الذكاء الاصطناعي"),
-    ("priority_support", "الذكاء الاصطناعي")])
+    ("priority_support", "التعليمية والفرق")])
 def test_upgrade_message_never_promises_basic_opens_education(feature, plan):
-    # D-202: SCORM وحده للتعليمية؛ الباقي يفتح من الذكاء (99) لا الأساسية.
+    # D-202: SCORM ودعم الأولوية للتعليمية وحدها؛ الباقي من الذكاء (99).
     msg = upgrade_message(feature)
     assert plan in msg
+    if feature == "priority_support":
+        assert "الذكاء الاصطناعي" not in msg and "المجانية" not in msg
     assert "يفتحه الاشتراك في «الأساسية»" not in msg
     assert "متاحة في باقة «الأساسية»" not in msg
 

@@ -1,6 +1,6 @@
 """انحدار D-201/D-202 — حسم محمد 2026-12-26.
 
-D-202: باقة الذكاء الاصطناعي (99) كل شيء مفتوح عدا SCORM وحده
+D-202: باقة الذكاء الاصطناعي (99) كل شيء مفتوح عدا SCORM ودعم الأولوية
 (600 دقيقة، جهازان، «سجّلني»/دليل مذاكرة/أسئلة مفتوحة، SCORM مقفول
 برسالة ترقية للتعليمية والفرق). الأساسية (70) تبقى مقفولة
 SCORM/الدليل/«سجّلني»، والتعليمية (199) كل شيء 1800 دقيقة و5 أجهزة.
@@ -21,9 +21,10 @@ def test_managed_99_everything_except_scorm():
     for fmt in ALL_EXPORTS:
         assert can_export(ent, fmt) is (fmt != "scorm"), fmt
     for feature in ("study", "education", "flashcards", "batch",
-                    "translation", "screen_guide", "priority_support"):
+                    "translation", "screen_guide"):
         assert feature_allowed(ent, feature), feature
     assert not feature_allowed(ent, "scorm")
+    assert not feature_allowed(ent, "priority_support")  # 199 وحدها
     assert not ent["watermark"]
 
 
@@ -52,7 +53,7 @@ def test_solo_70_still_locked_and_education_199_full():
 def test_upgrade_messages_free_phrase_restricted_d201(feature):
     msg = upgrade_message(feature)
     assert "30 دقيقة معالجة شهريًا" not in msg
-    if feature not in ("flashcards", "batch", "translation"):
+    if feature not in ("flashcards", "batch", "translation", "priority_support"):
         assert FREE_PHRASE in msg, feature
 
 
