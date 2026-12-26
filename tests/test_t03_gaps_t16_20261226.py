@@ -98,7 +98,7 @@ def test_record_cancel_returns_cancelled_result_not_failure(tmp_path):
         def close(self):
             pass
 
-    dialog = object.__new__(ScreenGuideDialog)
+    dialog = ScreenGuideDialog.__new__(ScreenGuideDialog)
     dialog.config = SimpleNamespace(
         screen_guide=SimpleNamespace(
             max_steps=50, export_formats=None, infographic=False),

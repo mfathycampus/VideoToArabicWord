@@ -2811,10 +2811,19 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         from PyQt6.QtWidgets import QApplication
 
         QApplication.clipboard().setText(self._topup_request())
-        QMessageBox.information(
-            self, "نُسخ طلب الشحن",
+        # غير modal كحوار الخطأ نفسه (T-36): تأكيد النسخ لا يحبس
+        # الواجهة خلف إقرار.
+        box = QMessageBox(
+            QMessageBox.Icon.Information, "نُسخ طلب الشحن",
             "نُسخ طلب الشحن (الكود وبصمة الجهاز). أرسله إلى مزوّد البرنامج، "
-            "وبعد الشحن اضغط «ابدأ المعالجة» على الملف نفسه.")
+            "وبعد الشحن اضغط «ابدأ المعالجة» على الملف نفسه.",
+            parent=self)
+        box.setModal(False)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._completion_box = box
+        box.show()
+        box.raise_()
+        box.activateWindow()
 
     def on_cancelled(self) -> None:
         self.progress.setValue(0)
