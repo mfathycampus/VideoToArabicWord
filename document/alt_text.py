@@ -46,8 +46,13 @@ def _tidy(text: str) -> str:
 
 
 def _from_screen(ocr_text: str) -> str:
+    from document.titles import is_garbage_title
+
     lines = [_tidy(line) for line in (ocr_text or "").splitlines()]
-    lines = [line for line in lines if len(line) >= 2]
+    # سطر شاشة قمامة OCR («الخطوة dll…») لا يدخل النص البديل ولو
+    # بقي في OCR الخام المحفوظ — البديل سطح تصدير كالتسمية (D-270).
+    lines = [line for line in lines
+             if len(line) >= 2 and not is_garbage_title(line)]
     joined = _LINE_JOIN.join(lines)
     return joined if len(joined) >= MIN_OCR_CHARS else ""
 
@@ -68,9 +73,14 @@ def describe(block, number: Optional[int] = None) -> str:
     """
     # البديل سطح تصدير كالتسمية: اسم/بريد/هاتف في OCR الخام لا يخرج فيه.
     from document.privacy import scrub_value
+    from document.titles import is_garbage_title
 
     screen = _from_screen(scrub_value(getattr(block, "ocr_text", "") or ""))
     caption = _tidy(scrub_value(getattr(block, "caption", "") or ""))
+    if caption and is_garbage_title(caption):
+        # تعليق محفوظ مشوّه من خطة قديمة: لا يخرج في البديل ولو لم
+        # يمرّ ببوابة scrub_plan قبل هذا المسار (D-270).
+        caption = ""
     timestamp = getattr(block, "timestamp", None)
 
     if screen and caption:

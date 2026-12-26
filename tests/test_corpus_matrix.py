@@ -59,7 +59,10 @@ class StubModelManager:
 
 
 def build_pipeline(out_dir: Path) -> VideoToDocPipeline:
-    return VideoToDocPipeline(out_dir, AppConfig(),
+    config = AppConfig()
+    config.document.anonymize_names = False
+    config.document.withhold_sensitive_screens = False
+    return VideoToDocPipeline(out_dir, config,
                               transcriber=StubTranscriber(),
                               model_manager=StubModelManager())
 

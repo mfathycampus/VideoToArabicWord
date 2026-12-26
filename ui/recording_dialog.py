@@ -252,6 +252,9 @@ class RecordingDialog(QDialog):
                   self._on_started, "تشغيل أداة التسجيل… (قد يستغرق دقيقة)")
 
     def _on_started(self, _result) -> None:
+        # D-263: إقرار كل تسجيل جديد؛ لا يبقى مفعّلًا لتسجيل ثانٍ
+        # من الحوار نفسه بلا إقرار جديد.
+        self.consent_check.setChecked(False)
         self._timer.start()
         self._tick()
         self._refresh()

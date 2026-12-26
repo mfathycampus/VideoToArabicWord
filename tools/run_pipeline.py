@@ -90,7 +90,7 @@ def main() -> int:
     parser.add_argument(
         "--export", default=None, metavar="صيغ",
         help="صيغ إضافية مفصولة بفواصل: html,pdf,pptx,chapters,txt,md,study,flashcards,infographic,scorm "
-             "(‏pdf يحتاج LibreOffice، و‏pptx تحتاج python-pptx). "
+             "(‏pdf يحتاج Microsoft Word أو LibreOffice، و‏pptx تحتاج python-pptx). "
              "استعمل --export none لتعطيلها كلّها")
     args = parser.parse_args()
 
@@ -213,12 +213,18 @@ def main() -> int:
             print("\nأُلغيت الدفعة. ما اكتمل محفوظ في مجلد الإخراج.")
             return 130
         print()
-        failed = [r for r in results if not r.ok]
+        failed = [r for r in results
+                   if not r.ok and not r.skipped_duplicate]
+        skipped = [r for r in results if r.skipped_duplicate]
         for result in results:
-            mark = "✓" if result.ok else "✗"
+            mark = ("✓" if result.ok
+                    else "⏭" if result.skipped_duplicate else "✗")
             detail = result.output.name if result.ok else result.error
             print(f"  {mark} {result.source.name} — {detail}")
-        print(f"\nنجح {len(results) - len(failed)} من {len(results)}")
+        print(f"\nنجح {len(results) - len(failed) - len(skipped)} "
+              f"من {len(results)}"
+              + (f"، وتُخطي {len(skipped)} مكررًا مطابقًا"
+                 if skipped else ""))
         try:
             from core.course import build_report
             from document.course_report import render_html

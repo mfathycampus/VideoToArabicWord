@@ -43,6 +43,19 @@ def dialogs(monkeypatch):
     monkeypatch.setattr(QMessageBox, "information", note("information"))
     monkeypatch.setattr(QMessageBox, "warning", note("warning"))
     monkeypatch.setattr(QMessageBox, "question", note("question"))
+    # حوارات D-266/D-267 العربية: التأكيد يجيب من answers.question،
+    # ورسائل النجاح/الخطأ تُسجَّل كـinformation/warning.
+    monkeypatch.setattr(
+        jobs_panel, "arabic_question",
+        lambda parent, title, text, **k: (
+            shown.append(("question", title, text)),
+            answers.question == Yes)[1])
+    monkeypatch.setattr(
+        jobs_panel, "arabic_information",
+        lambda parent, title, text: shown.append(("information", title, text)))
+    monkeypatch.setattr(
+        jobs_panel, "arabic_warning",
+        lambda parent, title, text: shown.append(("warning", title, text)))
     monkeypatch.setattr(jobs_panel.QFileDialog, "getExistingDirectory",
                         lambda *a, **k: answers.folder)
     from PyQt6.QtWidgets import QInputDialog
@@ -80,6 +93,8 @@ class FakePipeline:
 def pipeline(monkeypatch):
     FakePipeline.outcome, FakePipeline.calls = None, []
     monkeypatch.setattr(jobs_panel, "VideoToDocPipeline", FakePipeline)
+    import ui.worker
+    monkeypatch.setattr(ui.worker, "VideoToDocPipeline", FakePipeline)
     return FakePipeline
 
 
@@ -180,19 +195,46 @@ def test_batch_file_and_completion_reports(window, dialogs):
 
 
 # ── المهامّ السابقة ──────────────────────────────────────────────────
-def test_rebuild_job(window, dialogs, pipeline, tmp_path):
+def _wait_rebuild(app, window):
+    import time
+
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        app.processEvents()
+        thread = getattr(window, "_rebuild_thread", None)
+        if thread is None or not thread.isRunning():
+            app.processEvents()
+            return
+        time.sleep(0.01)
+    raise AssertionError("إعادة البناء لم تنتهِ")
+
+
+def test_rebuild_job_confirms_then_runs_in_background(
+        app, window, dialogs, pipeline, tmp_path):
     pipeline.outcome = tmp_path / "out" / "x.docx"
     window._rebuild_job(SimpleNamespace(job_dir=tmp_path / "job"))
+    # D-267: تأكيد عربي قبل أي تنفيذ.
+    assert dialogs.shown[0][0] == "question"
+    assert "إعادة بناء المستند" in dialogs.shown[0][1]
+    _wait_rebuild(app, window)
     assert pipeline.calls == [("rebuild", tmp_path / "job")]
     assert dialogs.shown[-1][0] == "information"
+    # اسم الملف وحده، لا مسار مستخدم الجهاز.
+    assert str(tmp_path) not in dialogs.shown[-1][2]
     assert window.log_lines[-1].startswith("أُعيد بناء المستند")
 
 
-def test_rebuild_job_failure_warns(window, dialogs, pipeline, tmp_path):
+def test_rebuild_job_declined_does_nothing(window, dialogs, pipeline, tmp_path):
+    dialogs.question = No
+    window._rebuild_job(SimpleNamespace(job_dir=tmp_path / "job"))
+    assert pipeline.calls == []
+
+
+def test_rebuild_job_failure_warns(app, window, dialogs, pipeline, tmp_path):
     pipeline.outcome = RuntimeError("لا خطة محفوظة")
     window._rebuild_job(SimpleNamespace(job_dir=tmp_path / "job"))
-    assert dialogs.shown == [("warning", "تعذّرت إعادة البناء", "لا خطة محفوظة")]
-    assert window.log_lines == []
+    _wait_rebuild(app, window)
+    assert dialogs.shown[-1] == ("warning", "تعذّرت إعادة البناء", "لا خطة محفوظة")
 
 
 def test_resume_job_with_a_missing_source(window, dialogs, tmp_path):
@@ -272,17 +314,18 @@ def test_rebuild_without_a_video_does_nothing(window, pipeline):
     assert pipeline.calls == []
 
 
-def test_rebuild_current_document(window, dialogs, pipeline, tmp_path):
+def test_rebuild_current_document(app, window, dialogs, pipeline, tmp_path):
     window.video_path = tmp_path / "talk.mp4"
     pipeline.outcome = tmp_path / "talk.docx"
     window.rebuild_document()
+    _wait_rebuild(app, window)
     out = window.config.application.output_dir
     assert pipeline.calls == [("rebuild", out / "job-talk")]
     assert window.rebuild_button.isEnabled()
-    assert window.result_path == tmp_path / "talk.docx"
+    assert window.result_path == out / "job-talk" / "talk.docx"
 
 
-def test_rebuild_failure_reenables_the_button(window, dialogs, pipeline,
+def test_rebuild_failure_reenables_the_button(app, window, dialogs, pipeline,
                                               monkeypatch, tmp_path):
     window.video_path = tmp_path / "talk.mp4"
     pipeline.outcome = RuntimeError("تالف")
@@ -292,6 +335,7 @@ def test_rebuild_failure_reenables_the_button(window, dialogs, pipeline,
 
     monkeypatch.setattr(window, "_current_clip", bad_clip)
     window.rebuild_document()
+    _wait_rebuild(app, window)
     assert window.rebuild_button.isEnabled()      # الفشل لا يترك الزرّ معطّلًا
     assert window.log_lines[-1] == "تعذّرت إعادة البناء: تالف"
 

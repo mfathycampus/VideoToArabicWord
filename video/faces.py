@@ -190,10 +190,17 @@ def meeting_grid_evidence(words: list[dict], text: str = "") -> dict:
     names = [t for t in tokens if looks_like_person_name(t)]
     # T-03 على v1.30.21: شبكة تسرّب منها وجه وأحرف كنية واحدة مقروءة؛
     # العتبات القديمة (3 أحرف) اشترطت دليلًا أكمل مما يقرأه OCR فعلًا.
+    # D-259/D-260: حاسبة مكبّرة نظيفة حُجبت «شبكة اجتماع» على
+    # v1.30.29 رغم سياق الحاسبة المثبت وصفر واجهة اجتماع — الباقي
+    # أحرف/أسماء مقصوصة من شريط المهام وجوار النافذة لا بطاقات
+    # مشاركين. بسياق حاسبة وصفر واجهة اجتماع لا تُثبت الأحرف
+    # والأسماء المقصوصة وحدها شبكة؛ وجهان كبيران يبقيان حجبًا في
+    # ``is_meeting_grid_faces``، وأي واجهة اجتماع تعيد الحكم كاملًا.
+    chrome_only = calculator and not ui
     grid = (
-        len(truncated) >= 2
-        or len(tile_initials) >= 2
-        or (len(truncated) >= 1 and len(initials) >= 1)
+        (not chrome_only and len(truncated) >= 2)
+        or (not chrome_only and len(tile_initials) >= 2)
+        or (not chrome_only and len(truncated) >= 1 and len(initials) >= 1)
         or (len(names) >= 2 and len(ui) >= 2)
         or (len(truncated) >= 1 and len(ui) >= 2)
         or (len(large_tile_initials) >= 1

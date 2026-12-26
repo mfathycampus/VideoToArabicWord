@@ -79,10 +79,10 @@ def import_custom_logo(source: Path, directory: Optional[Path] = None) -> Path:
     target_dir = Path(directory or branding_dir())
     target_dir.mkdir(parents=True, exist_ok=True)
     try:
-        with Image.open(source) as image:
-            image.load()
-            mode = "RGBA" if image.mode in ("RGBA", "LA", "P") else "RGB"
-            image = image.convert(mode)
+        with Image.open(source) as opened:
+            opened.load()
+            mode = "RGBA" if opened.mode in ("RGBA", "LA", "P") else "RGB"
+            image = opened.convert(mode)
     except Exception as exc:                          # noqa: BLE001
         raise ValueError(f"تعذّرت قراءة الصورة: {Path(source).name}") from exc
     if image.width < 16 or image.height < 16:

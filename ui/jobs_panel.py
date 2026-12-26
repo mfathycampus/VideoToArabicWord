@@ -10,17 +10,23 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from PyQt6.QtCore import QThread
+from PyQt6.QtCore import Qt, QThread
 from PyQt6.QtWidgets import (
     QFileDialog,
     QMessageBox,
 )
 
 from core.pipeline import VideoToDocPipeline
+from ui.dialogs import arabic_information, arabic_question, arabic_warning
 from utils.cancellation import CancellationToken
 
 
 class JobsPanelMixin:
+    _rebuild_thread: QThread | None
+    _rebuild_worker: Any
+
+    def _pipeline_thread_finished(self, thread, worker) -> None:  # noqa: D102
+        raise NotImplementedError
     # يملكها الصنف المضيف؛ تُعلَن هنا لفحص الأنواع (تعليقات أنواع بلا قيم، لا أثر لها وقت التشغيل).
     _confirm_egress: Any
     _current_clip: Any
@@ -74,9 +80,10 @@ class JobsPanelMixin:
                 "لم يُعثر على ملفات فيديو أو صوت في هذا المجلد.")
             return
 
-        from core.batch import batch_estimate
+        from core.batch import batch_estimate, find_duplicates
 
         _count, _size = batch_estimate(sources)
+        duplicates = find_duplicates(sources)
         media_minutes, unknown = self._batch_media_minutes(sources)
         credit_note = ""
         if media_minutes is not None:
@@ -92,6 +99,10 @@ class JobsPanelMixin:
             f"واحدًا تلو الآخر. {credit_note}\n"
             + "\n".join(f"  • {p.name}" for p in sources[:8])
             + (f"\n  … و{len(sources) - 8} غيرها" if len(sources) > 8 else "")
+            + (f"\nتنبيه: {len(duplicates)} ملفًا مكرر مطابق بالمحتوى "
+               "لملف آخر في الدفعة، سيُتخطى ولن يُعالج مرتين: "
+               + "، ".join(p.name for p in list(duplicates)[:5])
+               if duplicates else "")
             + ("\nلن يُعالج لامتداد غير مدعوم: "
                + "، ".join(p.name for p in ignored[:5]) if ignored else "")
             + "\nالمستوى الأول من المجلد فقط؛ المجلدات الفرعية لا تُعالج."
@@ -131,9 +142,27 @@ class JobsPanelMixin:
         # معروف صفر أو أقل من مجموع مدد الملفات يوقفها قبل البدء.
         if self._managed_selected():
             known = getattr(self, "_credit_minutes", None)
+            stale = bool(getattr(self, "_credit_stale", False))
             needed, _unknown = self._batch_media_minutes(sources)
-            if (app_gate.managed_credit_exhausted(known)
-                    or app_gate.managed_credit_insufficient(known, needed)):
+            if _unknown:
+                needed = None   # مدة مجهولة لبعض الملفات: حد صارم D-214
+            if (app_gate.managed_credit_exhausted(known, stale)
+                    or app_gate.managed_credit_insufficient(
+                        known, needed, stale)):
+                # D-214 fail-closed كالمهمة الواحدة: غير المعروف/القديم
+                # يمنع الدفعة صفر خصم وتُطلب قراءة حديثة فورًا.
+                if app_gate.managed_credit_unknown(known, stale):
+                    fetch = getattr(self, "_fetch_credit", None)
+                    if fetch is not None:
+                        fetch()
+                    QMessageBox.warning(
+                        self, "تعذّرت قراءة رصيد الدقائق",
+                        "تعذّرت قراءة حديثة لرصيد دقائق المعالجة "
+                        "بالذكاء الاصطناعي، فلن تبدأ الدفعة المُدارة "
+                        "حتى تنجح القراءة — بلا أي خصم. تحقّق من "
+                        "الإنترنت وأعد المحاولة بعد لحظات، أو اختر "
+                        "المعالجة المحلية/بمفتاحك إن كانت باقتك تسمح.")
+                    return
                 detail = ""
                 if known is not None and needed:
                     detail = (f" المتبقي {float(known):.0f} دقيقة ومجموع "
@@ -169,9 +198,12 @@ class JobsPanelMixin:
         self.worker.completed.connect(self.on_batch_completed)
         self.worker.failed.connect(self.on_failed)
         self.worker.finished.connect(self.thread.quit)
-        self.worker.finished.connect(self.worker.deleteLater)
-        self.thread.finished.connect(self.thread.deleteLater)
-        self.thread.finished.connect(self._reset_buttons)
+        # نفس تنظيف المهمة الواحدة (D-243): المراجع تُمسح بعد انتهاء
+        # الخيط فعلًا، فلا تحجب بدءًا تاليًا ولا تُكتب فوق عامل حي.
+        batch_thread, batch_worker = self.thread, self.worker
+        self.thread.finished.connect(
+            lambda t=batch_thread, w=batch_worker:
+            self._pipeline_thread_finished(t, w))
 
         # بداية رصيد الدفعة تُعلَّم هنا كالمهمة الواحدة: بلا هذا
         # كان فشل الدفعة بعد خصم مُدار يُبلَّغ بعلم وبداية قديمين
@@ -181,16 +213,22 @@ class JobsPanelMixin:
         self.append_log(f"بدأت معالجة {len(sources)} ملفًا…")
         self.thread.start()
 
-    def on_batch_file_done(self, name: str, ok: bool, detail: str) -> None:
-        self.append_log(f"{'✓' if ok else '✗'} {name} — {detail}")
+    def on_batch_file_done(self, name: str, ok: bool, detail: str,
+                           skipped_duplicate: bool = False) -> None:
+        mark = "✓" if ok else "⏭" if skipped_duplicate else "✗"
+        self.append_log(f"{mark} {name} — {detail}")
 
-    def on_batch_completed(self, succeeded: int, total: int) -> None:
+    def on_batch_completed(self, succeeded: int, total: int,
+                           skipped_duplicate: int = 0) -> None:
         self.progress.setValue(100)
         self.report_job_usage()
-        self.status_label.setText(f"اكتملت الدفعة: {succeeded} من {total}.")
+        skipped_note = (f"، وتُخطي {skipped_duplicate} مكررًا مطابقًا"
+                        if skipped_duplicate else "")
+        self.status_label.setText(
+            f"اكتملت الدفعة: {succeeded} من {total}{skipped_note}.")
         QMessageBox.information(
             self, "اكتملت الدفعة",
-            f"نجح {succeeded} من {total}.\n"
+            f"نجح {succeeded} من {total}{skipped_note}.\n"
             f"المخرجات في:\n{self.config.application.output_dir}")
 
     # ------------------------------------------------------------------
@@ -212,16 +250,69 @@ class JobsPanelMixin:
         dialog.open_guide(job.guide_title)
         dialog.exec()
 
+    def _confirm_rebuild(self) -> bool:
+        """تأكيد عربي قبل إعادة البناء — لا تنفيذ فوري بنقرة (D-267)."""
+        return arabic_question(
+            self, "إعادة بناء المستند",
+            "ستُعاد توليد مخرجات هذه المهمّة من الخطة والتفريغ المحفوظين "
+            "بالإعدادات الحالية، وتُستبدل النسخ القائمة بالجديدة. "
+            "لن تُخصم دقائق معالجة بالذكاء الاصطناعي.\n\n"
+            "إن كان أحد المخرجات مفتوحًا في Word فأغلقه أولًا حتى لا "
+            "يتعذّر الاستبدال.\n\nهل نبدأ إعادة البناء؟",
+            yes="نعم، أعد البناء", no="إلغاء")
+
+    def _start_rebuild(self, job_dir, on_done=None) -> None:
+        """إعادة بناء في خيط خلفي بتقدّم عربي — الواجهة لا تتجمّد."""
+        from ui.worker import RebuildWorker
+
+        self._rebuild_thread = QThread(self)
+        self._rebuild_worker = RebuildWorker(
+            self.config.application.output_dir, self.config, job_dir)
+        self._rebuild_worker.moveToThread(self._rebuild_thread)
+        self._rebuild_thread.started.connect(self._rebuild_worker.run)
+
+        def _succeeded(name: str) -> None:
+            self.append_log(f"أُعيد بناء المستند: {name}")
+            if on_done is not None:
+                on_done(name)
+            arabic_information(
+                self, "تم", f"أُعيد بناء المستند: {name}")
+
+        def _failed(message: str) -> None:
+            self.append_log(f"تعذّرت إعادة البناء: {message}")
+            arabic_warning(self, "تعذّرت إعادة البناء", message)
+
+        def _finished() -> None:
+            self.status_label.setText("جاهز")
+            self.progress.setRange(0, 100)
+            self.progress.setValue(0)
+            self.rebuild_button.setEnabled(True)
+
+        rebuild_thread = self._rebuild_thread
+        rebuild_worker = self._rebuild_worker
+
+        def _thread_finished() -> None:
+            if self._rebuild_thread is rebuild_thread:
+                self._rebuild_thread = None
+            if self._rebuild_worker is rebuild_worker:
+                self._rebuild_worker = None
+            rebuild_worker.deleteLater()
+            rebuild_thread.deleteLater()
+
+        self._rebuild_worker.succeeded.connect(_succeeded, Qt.ConnectionType.QueuedConnection)
+        self._rebuild_worker.failed.connect(_failed, Qt.ConnectionType.QueuedConnection)
+        self._rebuild_worker.finished.connect(self._rebuild_thread.quit)
+        self._rebuild_worker.finished.connect(_finished, Qt.ConnectionType.QueuedConnection)
+        self._rebuild_thread.finished.connect(_thread_finished, Qt.ConnectionType.QueuedConnection)
+        self.rebuild_button.setEnabled(False)
+        self.status_label.setText("جارٍ إعادة بناء المستند…")
+        self.progress.setRange(0, 0)      # تقدّم غير محدد أثناء العمل
+        self._rebuild_thread.start()
+
     def _rebuild_job(self, job) -> None:
-        pipeline = VideoToDocPipeline(
-            self.config.application.output_dir, self.config)
-        try:
-            result = pipeline.rebuild_document(job.job_dir)
-        except Exception as exc:
-            QMessageBox.warning(self, "تعذّرت إعادة البناء", str(exc))
+        if not self._confirm_rebuild():
             return
-        self.append_log(f"أُعيد بناء المستند: {result}")
-        QMessageBox.information(self, "تم", f"أُعيد بناء المستند:\n{result}")
+        self._start_rebuild(job.job_dir)
 
     def _resume_job(self, job) -> None:
         """يعيد اختيار مصدر المهمة ويبدأ — الاستئناف يتكفّل بالباقي."""
@@ -307,19 +398,14 @@ class JobsPanelMixin:
                                            self._current_clip())
         except ValueError:
             job_dir = pipeline.job_dir_for(self.video_path)
-        self.rebuild_button.setEnabled(False)
-        try:
-            result = pipeline.rebuild_document(job_dir)
-        except Exception as exc:
-            QMessageBox.warning(self, "تعذّرت إعادة البناء", str(exc))
-            self.append_log(f"تعذّرت إعادة البناء: {exc}")
+        if not self._confirm_rebuild():
             return
-        finally:
-            self.rebuild_button.setEnabled(True)
-        self.result_path = result
-        self.open_button.setEnabled(True)
-        self.append_log(f"أُعيد بناء المستند: {result}")
-        QMessageBox.information(self, "تم", f"أُعيد بناء المستند:\n{result}")
+
+        def _done(name: str) -> None:
+            self.result_path = job_dir / name
+            self.open_button.setEnabled(True)
+
+        self._start_rebuild(job_dir, on_done=_done)
 
     def _refresh_rebuild_button(self) -> None:
         """يُفعَّل الزر فقط إن وُجدت خطة محفوظة لهذا الفيديو."""

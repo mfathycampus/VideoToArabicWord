@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 from typing import Callable, List, Optional
@@ -270,6 +271,21 @@ def split_long_segments(segments: List[AudioSegment],
 
 
 class TranscriptionEngine:
+    # نموذج واحد مشترك طوال عمر العملية (D-243): كان كل مهمة تُنشئ
+    # محرّكًا جديدًا وتُفرّغ النموذج الأصلي (CTranslate2/OpenMP) في
+    # خيطها ثم تعيد تحميله في خيط المهمة التالية، وانهار البرنامج
+    # أصليًّا عند بدء المهمة الثانية في الجلسة نفسها مرارًا. يبقى
+    # النموذج محمّلًا بين المهام ويُحرَّر صراحة عند إغلاق النافذة
+    # (release_shared_model) لا في مدمّر نهاية العملية (D-254).
+    _shared_cache: dict = {}
+    _shared_lock = threading.RLock()
+
+    @classmethod
+    def release_shared_model(cls) -> None:
+        with cls._shared_lock:
+            cls._shared_cache.clear()
+        GPUManager.release_memory()
+
     def __init__(self, config: Optional[TranscriptionConfig] = None) -> None:
         self.config = config or TranscriptionConfig()
         # الإنتاج يُسقط النموذج بعد كل مهمة لتحرير VRAM. أدوات القياس
@@ -430,6 +446,14 @@ class TranscriptionEngine:
                 and self._cached[0] == device and self._cached[1] == compute_type):
             return self._cached[2]
         threads = self._resolve_threads()
+        reference = self._model_reference()
+        key = (reference, device, compute_type, threads,
+               str(self.config.download_root or ""))
+        with self._shared_lock:
+            shared = self._shared_cache.get(key)
+        if shared is not None:
+            self._cached = (device, compute_type, shared)
+            return shared
         logger.info(f"تحميل Whisper ({self.config.model_size}) على "
                     f"{device}/{compute_type} · خيوط={threads} · "
                     f"beam={self.config.beam_size}")
@@ -447,7 +471,7 @@ class TranscriptionEngine:
         if device == "cuda":
             gpu_runtime.activate()
         model = WhisperModel(
-            self._model_reference(),
+            reference,
             device=device,
             compute_type=compute_type,
             cpu_threads=self._resolve_threads(),
@@ -455,8 +479,10 @@ class TranscriptionEngine:
             if self.config.download_root else None,
             local_files_only=not self.allow_download,
         )
-        if self.keep_model_loaded:
-            self._cached = (device, compute_type, model)
+        with self._shared_lock:
+            # خيطان حمّلا معًا: الأول يبقى المشترك حتى لا يعيش نموذجان.
+            model = self._shared_cache.setdefault(key, model)
+        self._cached = (device, compute_type, model)
         return model
 
     def transcribe(
@@ -518,7 +544,7 @@ class TranscriptionEngine:
             if _is_gpu_error(exc) and "out of memory" not in str(exc).lower():
                 gpu_runtime.record_failure(self._model_reference(), str(exc))
             self._cached = None            # يحرّر ذاكرة الكرت قبل الإعادة
-            GPUManager.release_memory()
+            self.release_shared_model()
             device, compute_type = GPUManager.resolve_device_config("cpu")
             fallback_used = True
             if progress_callback:
@@ -961,6 +987,12 @@ class TranscriptionEngine:
                 },
             )
         finally:
-            if not self.keep_model_loaded:
+            # النموذج المشترك لا يُفرَّغ بين مهمتين (D-243)؛ تحريره
+            # الصريح عند إغلاق النافذة. غير المشترك يُفرَّغ كما كان.
+            with self._shared_lock:
+                shared = model is not None and any(
+                    cached is model
+                    for cached in self._shared_cache.values())
+            if not shared and not self.keep_model_loaded:
                 del model
                 GPUManager.release_memory()

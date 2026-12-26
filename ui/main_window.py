@@ -44,6 +44,7 @@ from identity import APP_SLOGAN, APP_SLOGAN_SUB
 from ui import theme
 from ui.jobs_panel import JobsPanelMixin
 from ui.rewrite_panel import RewritePanelMixin
+from ui.window_geometry import fit_window_size
 from ui.worker import (
     AutoUpdateWorker,
     PipelineWorker,
@@ -57,6 +58,15 @@ from utils.gpu_manager import GPUManager, cuda_device_count
 from utils.media_probe import extract_video_facts, probe_raw
 from utils.timestamps import humanize_duration
 from version import APP_VERSION
+
+
+def elapsed_label(seconds: float) -> str:
+    """D-247: زمن منقضٍ عربي — نبضٌ يفرّق العمل البطيء من التجمد."""
+    total = max(0, int(seconds))
+    minutes, secs = divmod(total, 60)
+    if minutes:
+        return f"منقضٍ {minutes} دقيقة و{secs} ثانية"
+    return f"منقضٍ {secs} ثانية"
 
 
 def days_label(days: int) -> str:
@@ -131,6 +141,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._terms_worker: Optional[ScreenTermsWorker] = None
         self._update_thread: Optional[QThread] = None
         self._update_worker: Optional[AutoUpdateWorker] = None
+        # حالة الإغلاق معرّفة منذ الولادة: قارئ مباشر قبل أول start()
+        # كان ينهار بـAttributeError (فشل CI ويندوز PR 135).
+        self._shutting_down = False
+        self._shutdown_complete = False
+        self._shutdown_threads: list = []
+        self._shutdown_ticks = 0
         self._build_ui()
         self._refresh_entitlement_locks()
         self._apply_accessibility()
@@ -220,7 +236,15 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.setWindowTitle(f"معين — {APP_SLOGAN}")
         # الحد الأدنى يكفي أضيق مجموعة؛ الباقي يتكفّل به التمرير
         self.setMinimumSize(720, 480)
-        self.resize(1180, 820)
+        # D-246: الحجم الثابت 1180×820 كان يتجاوز منطقة عمل شاشة
+        # 1366×768 (728) فيُقصّ الصف السفلي عند كل فتح؛ يُقاس على
+        # منطقة عمل الشاشة الحالية ولا يتجاوزها.
+        screen = self.screen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            self.resize(*fit_window_size(available.width(), available.height()))
+        else:
+            self.resize(1180, 820)
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
 
         # منطقة تمرير حول المحتوى كله.
@@ -348,9 +372,17 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         browse.setToolTip("المسار الأساسي: فيديو شرح أو اجتماع يصير منظومة معرفية بلقطات وخطوات وصيغ متعددة.")
         browse.clicked.connect(self.choose_file)
         self.browse_button = browse
+        self.clear_source_button = QPushButton("مسح الاختيار")
+        self.clear_source_button.setCursor(
+            Qt.CursorShape.PointingHandCursor)
+        self.clear_source_button.setToolTip(
+            "يمسح الملف المختار ويعطّل «ابدأ المعالجة» حتى تختار غيره.")
+        self.clear_source_button.clicked.connect(self._clear_source)
+        self.clear_source_button.setEnabled(False)
         browse_row = QHBoxLayout()
         browse_row.addStretch(1)
         browse_row.addWidget(browse)
+        browse_row.addWidget(self.clear_source_button)
         browse_row.addStretch(1)
         drop_layout.addLayout(browse_row)
         box.addWidget(drop)
@@ -562,6 +594,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.hf_token_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.hf_token_input.setPlaceholderText(
             "hf_…  (يلزم للنماذج مقيّدة الوصول · يُحفظ على جهازك)")
+        self.hf_token_input.setMinimumWidth(0)
+        self.hf_token_input.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                          QSizePolicy.Policy.Preferred)
         self.hf_token_input.setText(self.config.whisper.hf_token)
         self.hf_token_input.textChanged.connect(self._on_hf_token_typed)
         hf_layout.addWidget(self.hf_token_input, 1)
@@ -719,10 +754,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.clip_end_input.setPlaceholderText("05:00  (اتركه فارغًا للنهاية)")
         self.clip_end_input.setMaximumWidth(160)
         clip_row.addWidget(self.clip_end_input)
-        clip_hint = QLabel("لتجربة الإعدادات بسرعة قبل معالجة الملف كاملًا")
-        clip_hint.setWordWrap(True)
-        clip_hint.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
-        clip_row.addWidget(clip_hint, 1)
+        self.clip_hint = QLabel(
+            "لتجربة الإعدادات بسرعة قبل معالجة الملف كاملًا")
+        _shrinkable(self.clip_hint)
+        self.clip_hint.setStyleSheet(
+            f"color: {theme.MUTED}; font-size: 12px;")
+        clip_row.addWidget(self.clip_hint, 1)
         for field in (self.clip_start_input, self.clip_end_input):
             field.textChanged.connect(self._refresh_estimate)
         advanced_layout.addLayout(clip_row)
@@ -1026,8 +1063,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
          "وتطبيقات الملاحظات. بلا أي اعتماد خارجي."),
         ("pdf", "ملف PDF",
          "يحوّل مستند Word نفسه، فيخرج مطابقًا له تمامًا.\n"
-         "يحتاج LibreOffice مثبَّتًا (مجاني). غيابه يتخطّى هذه الصيغة\n"
-         "وحدها ولا يؤثّر على شيء آخر."),
+         "يحتاج Microsoft Word أو LibreOffice مثبَّتًا (LibreOffice\n"
+         "مجاني). غيابهما معًا يتخطّى هذه الصيغة وحدها ولا يؤثّر\n"
+         "على شيء آخر."),
         ("pptx", "شرائح عرض",
          "شريحة لكل قسم بنقاطه المكثّفة، وشريحة لكل لقطة شاشة،\n"
          "والنصّ الكامل في ملاحظات المتحدّث. يحتاج python-pptx."),
@@ -1126,8 +1164,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         فالترجمة المعلنة بلا سطح عميل. الاختيار الواحد هنا يكتب
         ``translate_to`` (قائمة بلغة واحدة أو فارغة) ويحفظ فورًا؛
         تعدد اللغات يبقى متاحًا من ملف الإعدادات/CLI كما كان.
-        الترجمة تستعمل مزوّد الحزمة التعليمية نفسه، فتفعيلها بلا
-        مزوّد يظهر سببه في ملاحظات نهاية المهمة لا صمتًا.
+        الترجمة تستعمل خدمتها الفعلية (D-273: حزمة تعليمية ← صياغة
+        مفعّلة ← «معين المُدار» برصيد الباقة)، وغيابها يُحذَّر منه
+        قبل بدء المعالجة بخطوة إصلاح عربية لا بعد اكتمالها.
         """
         row = QHBoxLayout()
         row.addWidget(QLabel("ترجمة ملفات الترجمة إلى:"))
@@ -1146,8 +1185,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.translation_combo.setToolTip(
             "يخرج ملف SRT/VTT مترجم بجوار الأصلي بالتوقيتات نفسها.\n"
             "ترجمة ملفات الترجمة فقط، لا المستند كاملًا.\n"
-            "تستعمل مزوّد الحزمة التعليمية أعلاه: يُرسل نص البطاقات\n"
-            "فقط بعد موافقتك، ولا صوت ولا صورة.")
+            "تستعمل خدمة المعالجة المهيّأة عندك (نموذج محلي أو رصيد\n"
+            "باقتك أو مفتاحك): يُرسل نص البطاقات فقط بعد موافقتك،\n"
+            "ولا صوت ولا صورة.")
         self.translation_combo.currentIndexChanged.connect(
             self._on_translation_changed)
         row.addWidget(self.translation_combo)
@@ -1578,9 +1618,22 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._terms_worker.failed.connect(
             lambda message: self.scan_terms_status.setText(message[:80]))
         self._terms_worker.finished.connect(self._terms_thread.quit)
+        terms_thread, terms_worker = self._terms_thread, self._terms_worker
         self._terms_thread.finished.connect(
-            lambda: self.scan_terms_button.setEnabled(True))
+            lambda t=terms_thread, w=terms_worker:
+            self._terms_thread_finished(t, w))
         self._terms_thread.start()
+
+    def _terms_thread_finished(self, thread, worker) -> None:
+        # المراجع لا تُمسح ولا يُعاد استعمالها قبل انتهاء الخيط فعلًا
+        # (D-243): الكتابة فوق مرجع عامل/خيط لم يُنظَّف بعد سباق حذف.
+        if self._terms_thread is thread:
+            self._terms_thread = None
+        if self._terms_worker is worker:
+            self._terms_worker = None
+        worker.deleteLater()
+        thread.deleteLater()
+        self.scan_terms_button.setEnabled(True)
 
     def _on_terms_progress(self, done: int, total: int) -> None:
         self.scan_terms_status.setText(f"جارٍ المسح… {done} من {total} إطارًا")
@@ -2203,11 +2256,14 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 Qt.TransformationMode.SmoothTransformation))
         self.logo_label.setText(
             "يظهر على غلاف مستند Word وفي ترويسة كل صفحة، وفي PDF وصفحة "
-            "الويب وغلاف الشرائح." if logo is not None else
+            "الويب وغلاف الشرائح والإنفوجرافيك." if logo is not None else
             "تخرج المستندات بلا شعار.")
         if hasattr(self, "logo_choose_button"):
             self.logo_choose_button.setText(
                 "تغيير الصورة…" if choice == "custom" else "اختيار صورة…")
+            # D-262: اختيار صورة مفعّل في غير وضعه كان يبدّل الاختيار
+            # ضمنيًا — يُفعَّل في وضع «شعار مؤسّستي» وحده.
+            self.logo_choose_button.setEnabled(choice == "custom")
 
     def _refresh_subject_glossary_label(self) -> None:
         name = getattr(self.config.whisper, "subject_glossary", "") or ""
@@ -2387,15 +2443,42 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         dialog.log_event.connect(self.append_log)
         dialog.exec()
 
-    def _set_source(self, path: Path, audio_only: bool) -> None:
+    def _set_source(self, path: Path, audio_only: bool) -> bool:
+        # D-271+D-261: الرفض عند الاختيار لا عند البدء — ‎.xyz‎ وTXT
+        # كانا يُقبلان ويُوسمان «فيديو» (T-51/T-17)، وصفر بايت كان
+        # ينتظر البدء (T-36). بوابة D-271 أشمل (كل امتداد خارج صيغ
+        # الزر + صفر بايت) فتحل محل بوابة D-261 هنا، والرفض لا يمسّ
+        # اختيارًا سابقًا صالحًا ولا يفعّل البدء لملف مرفوض.
+        from core.batch import source_selection_error
+
+        error = source_selection_error(path, audio_only)
+        if error is not None:
+            QMessageBox.warning(self, "ملف غير مدعوم", error)
+            self.append_log(error)
+            return False
         self.video_path = path
         self.audio_only = audio_only
         kind = "صوت" if audio_only else "فيديو"
         self.file_label.setText(f"{self.video_path.name}   ({kind})")
         self.start_button.setEnabled(True)
+        # حالة مهمة سابقة («فشلت/اكتملت») لا تبقى فوق اختيار جديد.
+        self.status_label.setText("جاهز")
+        self.clear_source_button.setEnabled(True)
         self.append_log(f"تم اختيار ملف {kind}: {self.video_path.name}")
         self._refresh_estimate()
         self._refresh_rebuild_button()
+        return True
+
+    def _clear_source(self) -> None:
+        """مسح الاختيار: لا ملف، لا بدء، لا تقدير قديم (D-261)."""
+        self.video_path = None
+        self.audio_only = False
+        self.file_label.setText("لم يُختَر ملف بعد")
+        self.start_button.setEnabled(False)
+        self.clear_source_button.setEnabled(False)
+        self._set_estimate("")
+        self._refresh_rebuild_button()
+        self.append_log("مُسح اختيار الملف.")
 
     def _source_duration_seconds(self) -> float:
         """مدة الملف المختار بالثواني.
@@ -2440,6 +2523,27 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         تفريغ محاضرة ساعة على المعالج يستغرق ساعات. بلا هذا التقدير يظن
         المستخدم أن البرنامج متجمد ويلغي عملًا سليمًا.
         """
+        # D-263: نطاق قص غير صالح يعطّل «ابدأ المعالجة» ويُحذَّر منه
+        # في الإعدادات نفسها؛ كان الزر يبقى مفعّلًا والحالة «جاهز».
+        try:
+            clip = self._current_clip()
+        except ValueError:
+            hint = getattr(self, "clip_hint", None)
+            if hint is not None:
+                hint.setText(
+                    "⚠ نطاق غير صالح: النهاية يجب أن تكون بعد البداية "
+                    "— صحّح الحقلين أو فرّغهما.")
+            if hasattr(self, "start_button"):
+                self.start_button.setEnabled(False)
+            self._set_estimate(
+                "نطاق غير صالح: النهاية يجب أن تكون بعد البداية.")
+            return
+        hint = getattr(self, "clip_hint", None)
+        if hint is not None:
+            hint.setText("لتجربة الإعدادات بسرعة قبل معالجة الملف كاملًا")
+        if (hasattr(self, "start_button")
+                and not getattr(self, "_processing", False)):
+            self.start_button.setEnabled(self.video_path is not None)
         if self.video_path is None:
             self._set_estimate("")
             return
@@ -2451,18 +2555,14 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         duration = full_duration
         clip_note = ""
-        try:
-            clip = self._current_clip()
-        except ValueError:
-            self._set_estimate(
-                "نطاق غير صالح: النهاية يجب أن تكون بعد البداية.")
-            return
         if clip is not None:
             end = clip.end_seconds if clip.end_seconds is not None else full_duration
             duration = max(0.0, min(end, full_duration) - clip.start_seconds)
             clip_note = (f" (مقطع {humanize_duration(duration)} "
                          f"من أصل {humanize_duration(full_duration)})")
         if duration <= 0:
+            if hasattr(self, "start_button"):
+                self.start_button.setEnabled(False)
             self._set_estimate("النطاق المحدّد خارج مدة الملف.")
             return
 
@@ -2547,6 +2647,36 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         أي وجهة جديدة أو تفعيل لقطات يعيد السؤال. مزوّد المستخدم
         يُسأل كل مهمة. الرفض يعطّل المسارات السحابية لهذه المهمة.
         """
+        # D-273: ترجمة مطلوبة بلا خدمة متاحة تُحذَّر قبل البدء،
+        # لا تُكتشف بعد اكتمال المعالجة 100% بلا ملف مترجم.
+        from ai.translation_provider import (
+            resolve_translation_service,
+            translation_requested,
+        )
+
+        if translation_requested(self.config):
+            service = resolve_translation_service(self.config)
+            if not service.available:
+                answer = QMessageBox.question(
+                    self, "ترجمة ملفات الترجمة غير مهيّأة",
+                    service.unavailable_reason_ar
+                    + "\n\nهل تتابع المعالجة الآن بلا ترجمة؟ "
+                    "اختر «لا» لإلغاء البدء وإصلاح الإعداد أولًا.",
+                    QMessageBox.StandardButton.Yes
+                    | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No)
+                if answer != QMessageBox.StandardButton.Yes:
+                    self.append_log(
+                        "لم تبدأ المعالجة: ترجمة ملفات الترجمة مطلوبة "
+                        "وخدمتها غير مهيّأة.")
+                    return False
+                self.config.document.translate_to = []
+                combo = getattr(self, "translation_combo", None)
+                if combo is not None:
+                    combo.setCurrentIndex(0)
+                self.append_log(
+                    "ستتم المعالجة بلا ترجمة ملفات الترجمة — خدمتها "
+                    "غير مهيّأة على هذا الجهاز.")
         from utils.egress_notice import (
             cloud_egress_labels,
             describe_egress,
@@ -2589,13 +2719,29 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         return True
 
     def _managed_selected(self) -> bool:
-        """هل مسار مُدار مختار فعلًا (صياغة أو حزمة تعليمية)؟"""
-        return bool(
-            (self.rewrite_check.isChecked()
-             and self.provider_combo.currentData() == "maeen_managed")
-            or (getattr(self, "study_check", None) is not None
-                and self.study_check.isChecked()
-                and self.study_provider.currentData() == "maeen_managed"))
+        """هل مسار مُدار سيُستعمل فعلًا (صياغة/حزمة/ترجمة D-273)؟"""
+        if bool(
+                (self.rewrite_check.isChecked()
+                 and self.provider_combo.currentData() == "maeen_managed")
+                or (getattr(self, "study_check", None) is not None
+                    and self.study_check.isChecked()
+                    and self.study_provider.currentData()
+                    == "maeen_managed")):
+            return True
+        # ترجمة وحدها قد تستهلك رصيد الباقة؛ حارس الرصيد وتقرير
+        # الاستهلاك يجب أن يرياها وإلا بدأت ثم رفضها الخادم.
+        try:
+            from ai.translation_provider import (
+                resolve_translation_service,
+                translation_requested,
+            )
+
+            return bool(
+                translation_requested(self.config)
+                and resolve_translation_service(self.config).source
+                == "managed")
+        except Exception:                              # noqa: BLE001
+            return False
 
     def _job_media_minutes(self):
         """دقائق وسائط المهمة (بالمقطع المحدد) أو ``None`` إن تعذّر."""
@@ -2611,23 +2757,56 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
     # ------------------------------------------------------------------
     def start(self) -> None:
-        if self.thread is not None and self.thread.isRunning():
-            # حارس بدء (مراجعة Q22): بدء ثانٍ كان يطمس خيط المهمة
-            # الأولى فلا يراه الإغلاق ولا يُلغى.
-            self.append_log("هناك معالجة جارية بالفعل.")
+        if self.thread is not None:
+            # D-243/Q22: مهمة ثانية لا تبدأ فوق خيط سابق لم ينتهِ
+            # تنظيفه. المرجع يُمسح في _pipeline_thread_finished وحده؛
+            # الكتابة فوقه هنا كانت تُسقط عاملًا/خيطًا لم يُحذف بعد
+            # فينهار البرنامج أصليًّا ويضيع اختيار الملف.
+            self.status_label.setText(
+                "جارٍ إنهاء المهمة السابقة — انتظر لحظة ثم اضغط "
+                "«ابدأ المعالجة» على الملف نفسه.")
+            self.append_log(
+                "لم تبدأ مهمة جديدة: خيط المهمة السابقة لم ينتهِ بعد. "
+                "اختيار الملف محفوظ.")
             return
         self._shutdown_complete = False
         self._shutting_down = False
         if self.video_path is None:
             return
+        # D-271 دفاع ثانٍ: الملف قد يتغيّر بعد اختياره (يُفرَّغ أو
+        # يُستبدل) — إعادة التحقق قبل أي خيط/فك ترميز، والاختيار
+        # يبقى كما هو عند الرفض فلا يضيع ولا ينهار البرنامج.
+        from core.batch import source_selection_error
+
+        error = source_selection_error(self.video_path, self.audio_only)
+        if error is not None:
+            QMessageBox.warning(self, "ملف غير مدعوم", error)
+            self.append_log(error)
+            self.status_label.setText("جاهز")
+            return
         if not self._license_allows_processing():
             return
         from licensing import app_gate
         known = getattr(self, "_credit_minutes", None)
+        stale = bool(getattr(self, "_credit_stale", False))
         needed = self._job_media_minutes()
         if self._managed_selected() and (
-                app_gate.managed_credit_exhausted(known)
-                or app_gate.managed_credit_insufficient(known, needed)):
+                app_gate.managed_credit_exhausted(known, stale)
+                or app_gate.managed_credit_insufficient(known, needed, stale)):
+            # D-214 fail-closed: رصيد غير مقروء/آخر معروف قديم يمنع
+            # البدء صفر خصم، وتُطلب قراءة حديثة فورًا لإعادة المحاولة.
+            if app_gate.managed_credit_unknown(known, stale):
+                fetch = getattr(self, "_fetch_credit", None)
+                if fetch is not None:
+                    fetch()
+                QMessageBox.warning(
+                    self, "تعذّرت قراءة رصيد الدقائق",
+                    "تعذّرت قراءة حديثة لرصيد دقائق المعالجة بالذكاء "
+                    "الاصطناعي، فلن تبدأ المهمة المُدارة حتى تنجح "
+                    "القراءة — بلا أي خصم. تحقّق من الإنترنت وأعد "
+                    "المحاولة بعد لحظات، أو اختر المعالجة "
+                    "المحلية/بمفتاحك إن كانت باقتك تسمح.")
+                return
             detail = ""
             if known is not None and needed:
                 detail = (f" المتبقي {float(known):.0f} دقيقة والمهمة "
@@ -2740,9 +2919,10 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.worker.failed.connect(self.on_failed)
         self.worker.cancelled.connect(self.on_cancelled)
         self.worker.finished.connect(self.thread.quit)
-        self.worker.finished.connect(self.worker.deleteLater)
-        self.thread.finished.connect(self.thread.deleteLater)
-        self.thread.finished.connect(self._reset_buttons)
+        pipeline_thread, pipeline_worker = self.thread, self.worker
+        self.thread.finished.connect(
+            lambda t=pipeline_thread, w=pipeline_worker:
+            self._pipeline_thread_finished(t, w))
 
         self._set_running(True)
         self.append_log("بدأت المعالجة…")
@@ -2757,9 +2937,30 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.thread.start()
 
 
+    def _pipeline_thread_finished(self, thread, worker) -> None:
+        """تنظيف ما بعد المهمة — بعد انتهاء الخيط فعلًا لا قبله.
+
+        كان ``worker.deleteLater`` مربوطًا بإشارة انتهاء العامل وسباقًا
+        مع ``thread.quit``، ومرجعا الخيط/العامل يبقيان مشيرين إلى
+        محذوفَين حتى تكتب المهمة التالية فوقهما (D-243 انهيار البدء
+        الثاني) أو تُدمَّر النافذة فوقهما (D-254 انهيار الإغلاق).
+        هنا وحده تُمسح المراجع وتعود الأزرار، فلا بدء ثانٍ قبلها.
+        """
+        if self.thread is thread:
+            self.thread = None
+        if self.worker is worker:
+            self.worker = None
+        worker.deleteLater()
+        thread.deleteLater()
+        self._reset_buttons()
+
     def _set_running(self, running: bool) -> None:
         # الإحصاءات تعرض المهمّة الجارية «قيد المعالجة» لا «لم تكتمل».
         self._processing = running
+        if running:
+            import time as _time
+
+            self._job_started_monotonic = _time.monotonic()
         if running and hasattr(self, "dashboard"):
             self.dashboard.refresh()
         self.start_button.setEnabled(not running)
@@ -2816,6 +3017,11 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
     # ------------------------------------------------------------------
     def on_progress(self, percent: float, message: str) -> None:
         self.progress.setValue(int(percent))
+        started = getattr(self, "_job_started_monotonic", None)
+        if started is not None:
+            import time as _time
+
+            message = f"{message} ({elapsed_label(_time.monotonic() - started)})"
         if self.cancel_token is not None and self.cancel_token.is_paused():
             # لا يمحو تقدّمٌ متأخر حالةَ الإيقاف الظاهرة (كانفا 2026-12-25).
             self.status_label.setText(
@@ -2832,7 +3038,11 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.result_path = Path(path)
         self.progress.setVisible(True)
         self.progress.setValue(100)
-        self.status_label.setText("اكتملت المعالجة بنجاح.")
+        # D-249: حالة صادقة — «بنجاح» مع تنبيهات جوهرية تكذب على العميل.
+        warnings_now = getattr(self, "_job_warnings", [])
+        self.status_label.setText(
+            "اكتملت المعالجة مع تنبيهات — راجعها قبل الاعتماد."
+            if warnings_now else "اكتملت المعالجة بنجاح.")
         self.open_button.setEnabled(True)
         self.append_log(f"تم إنشاء المستند: {path}")
         self.report_job_usage()
@@ -2999,13 +3209,33 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             QMessageBox.StandardButton.No)
         return answer == QMessageBox.StandardButton.Yes
 
-    def closeEvent(self, event) -> None:
-        """إغلاق نظيف بلا تجميد الواجهة (Q22/T-44).
+    def _known_threads(self):
+        """كل خيوط QThread ابن النافذة ومهلة إيقاف كلٍّ منها.
 
-        كان ``thread.wait(10000)`` على خيط الواجهة يجمّد النافذة
-        حتى يعلن ويندوز «لا يستجيب» قرابة دقيقة. الآن: تأكيد،
-        حفظ، إلغاء تعاوني، إخفاء النافذة، وانتظار الخيوط بمؤقّت
-        لا يحجب حلقة الأحداث، بسقف 20 ثانية ثم إغلاق قسري.
+        كانت خيوط المصطلحات/الاستعمال/الفحص/الدفعات/إعادة البناء خارج
+        حساب الإغلاق، ومهلات الباقي تُتجاهل نتيجتها: تُقبل النافذة
+        وتُدمَّر فوق خيط حي فينهار البرنامج أصليًّا (D-254).
+        """
+        return [
+            (self.thread, 10000),
+            (getattr(self, "_test_thread", None), 3000),
+            (getattr(self, "_terms_thread", None), 3000),
+            (getattr(self, "_update_thread", None), 3000),
+            (getattr(self, "_credit_thread", None), 16000),
+            (getattr(self, "_usage_thread", None), 3000),
+            (getattr(self, "_check_thread", None), 3000),
+            (getattr(self, "_probe_thread", None), 3000),
+            (getattr(self, "_rebuild_thread", None), 10000),
+        ]
+
+    def closeEvent(self, event) -> None:
+        """إغلاق نظيف بلا تجميد ولا تدمير فوق خيط حي (Q22/D-254).
+
+        تأكيد، حفظ، إلغاء تعاوني، إخفاء النافذة، وانتظار كل
+        الخيوط المعروفة بمؤقّت لا يحجب حلقة الأحداث بسقف 20
+        ثانية. إن بقي خيط حيًّا بعد السقف لا يُفرض الإغلاق:
+        تعود النافذة ظاهرة ويُقال للمستخدم أن يغلق مرة أخرى،
+        فلا تُدمَّر النافذة فوق خيط حي فينهار البرنامج أصليًّا.
         """
         if getattr(self, "_shutdown_complete", False):
             event.accept()
@@ -3015,15 +3245,13 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             event.ignore()
             return
         self._save_config()
-        threads = [t for t in (
-            self.thread, self._test_thread, self._update_thread,
-            getattr(self, "_credit_thread", None),
-            getattr(self, "_terms_thread", None),
-            getattr(self, "_usage_thread", None),
-            getattr(self, "_check_thread", None),
-            getattr(self, "_probe_thread", None))
-            if t is not None and t.isRunning()]
+        timer = getattr(self, "_update_timer", None)
+        if timer is not None:
+            timer.stop()
+        threads = [t for t, _timeout in self._known_threads()
+                   if t is not None and t.isRunning()]
         if not threads:
+            self._release_shared_model()
             event.accept()
             return
         event.ignore()
@@ -3034,15 +3262,41 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             thread.quit()
         self._shutdown_threads = threads
         self._shutdown_ticks = 0
+        self.status_label.setText(
+            "جارٍ إنهاء العمل الخلفي قبل الإغلاق — عملك محفوظ.")
         self.hide()
         QTimer.singleShot(200, self._poll_shutdown)
 
+    def _release_shared_model(self) -> None:
+        """تحرير نموذج التفريغ المشترك صراحة بعد وقوف كل خيط."""
+        try:
+            from audio.transcriber import TranscriptionEngine
+
+            TranscriptionEngine.release_shared_model()
+        except Exception:                              # noqa: BLE001
+            pass
+
     def _poll_shutdown(self) -> None:
+        if not getattr(self, "_shutting_down", False):
+            # مؤقّت متأخر بعد إجهاض الإغلاق: لا يُعيد إظهار نافذة أُغلقت.
+            return
         self._shutdown_ticks += 1
         alive = [t for t in self._shutdown_threads if t.isRunning()]
         if alive and self._shutdown_ticks < 100:  # 20 ثانية بسقف
             QTimer.singleShot(200, self._poll_shutdown)
             return
+        if alive:
+            # D-254: لا إغلاق قسري فوق خيط حي مهما طال الانتظار.
+            self._shutting_down = False
+            self.show()
+            self.status_label.setText(
+                "لم يُغلق «معين» بعد — عمل خلفي ما زال يُنهي نفسه. "
+                "انتظر لحظات ثم أغلق مرة أخرى؛ عملك محفوظ.")
+            self.append_log(
+                "أُجّل الإغلاق: خيط خلفي لم يقف في مهلته، "
+                "فلم تُدمَّر النافذة فوقه.")
+            return
+        self._release_shared_model()
         self._shutdown_complete = True
         self.close()
 

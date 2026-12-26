@@ -582,3 +582,89 @@ def strip_referenced_images_in_place(plan, images_dir) -> int:
             except Exception as exc:
                 logger.warning("تعذّر تحديث بصمات البيان بعد التجريد: %s", exc)
     return len(stripped)
+
+
+_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+
+
+def _mark_purged_in_manifest(job_dir: Path, names) -> None:
+    """يسجّل الحذف المقصود في ``keyframes.json`` (D-258).
+
+    بلا هذا الختم يرى الاستئناف اللقطات المحذوفة «صورًا مفقودة»
+    فيعيد استخراجها وبناء الخطة في كل تشغيل، ثم يحذفها من جديد —
+    حلقة لا تنتهي. الختم يجعل الغياب حالة مقصودة موثّقة.
+    """
+    path = Path(job_dir) / "keyframes.json"
+    if path.is_symlink() or not path.is_file():
+        return
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        entries = stored.get("keyframes", [])
+        if not isinstance(entries, list):
+            return
+        wanted = set(names)
+        changed = False
+        for entry in entries:
+            if (isinstance(entry, dict)
+                    and Path(str(entry.get("filename", ""))).name in wanted
+                    and not entry.get("purged_unproven")):
+                entry["purged_unproven"] = True
+                changed = True
+        if changed:
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(stored, ensure_ascii=False,
+                                      indent=2), encoding="utf-8")
+            tmp.replace(path)
+    except Exception:                                   # noqa: BLE001
+        logger.warning("تعذّر ختم حذف اللقطات في بيانها — الاستئناف "
+                       "قد يعيد استخراجها.", exc_info=True)
+
+
+def purge_unproven_keyframe_files(job_dir: Path, images_dir: Path, *,
+                                  anonymize: bool, withhold: bool) -> int:
+    """يحذف كل ملف صورة خام غير مثبت الأمان من مجلد اللقطات (D-258).
+
+    حيًّا على v1.30.29 (2026-12-26): إعادة بناء Perform فحصت/أعادت
+    كتابة 16 لقطة مرجعية في الخطة وبقيت 25 لقطة خام قديمة لم تُمسّ
+    في مجلد مخرجات العميل — البوابة تحكم ما يدخل المستند، لا ما
+    يبقى ملفًّا خامًا بجوار المخرجات. العقد fail-closed: متى فُعّلت
+    الحماية (تمويه/حجب) لا يبقى في ``keyframes/`` إلا ملف مثبت
+    ببيان وبصمة بايتات وختم خوارزمية حالي (أو مشتقّ مثبت من أمّ
+    آمنة)؛ كل ما عداه — غير مسجّل، بصمة غير مطابقة، حساس محجوب،
+    فحص فاشل/غير حاسم، رابط رمزي — يُحذف. بلا حماية مفعّلة لا حذف.
+    يعيد عدد المحذوفات؛ فشل حذف ملف يُرفع لا يُبتلع صامتًا.
+    """
+    if not (anonymize or withhold):
+        return 0
+    images_dir = Path(images_dir)
+    if images_dir.is_symlink() or not images_dir.is_dir():
+        return 0
+    manifest = load_keyframe_manifest(Path(job_dir)) or {}
+    purged = 0
+    purged_names: list = []
+    for path in sorted(images_dir.iterdir()):
+        if path.suffix.lower() not in _IMAGE_SUFFIXES:
+            continue
+        if path.is_symlink():
+            path.unlink()
+            purged += 1
+            purged_names.append(path.name)
+            continue
+        if not path.is_file():
+            continue
+        if figure_is_safe(manifest.get(path.name), path,
+                          anonymize=anonymize, withhold=withhold):
+            continue
+        if _derived_is_safe(images_dir, path.name, manifest,
+                            anonymize=anonymize, withhold=withhold):
+            continue
+        path.unlink()
+        purged += 1
+        purged_names.append(path.name)
+    if purged_names:
+        _mark_purged_in_manifest(Path(job_dir), purged_names)
+    if purged:
+        logger.warning(
+            f"حُذفت {purged} لقطة خام غير مثبتة الأمان من مجلد "
+            "اللقطات (D-258 fail-closed).")
+    return purged

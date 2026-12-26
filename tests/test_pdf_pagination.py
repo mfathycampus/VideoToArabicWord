@@ -123,8 +123,8 @@ def test_core_properties_are_professional(tmp_path):
     assert props.language == "ar"
 
 
-def test_toc_has_page_number_fields_links_and_update_on_open(tmp_path):
-    """الفهرس: PAGEREF + علامات + روابط + updateFields + بديل خط."""
+def test_toc_has_page_number_fields_links_and_no_update_on_open(tmp_path):
+    """الفهرس: PAGEREF + علامات + روابط + بديل خط؛ D-245: لا updateFields."""
     import re
 
     Image.new("RGB", (1280, 720), (235, 242, 240)).save(tmp_path / "1.png")
@@ -151,7 +151,9 @@ def test_toc_has_page_number_fields_links_and_update_on_open(tmp_path):
     for name in ("_MaeenAbstract", "_MaeenToc1", "_MaeenToc3"):
         assert f'w:name="{name}"' in body
         assert f'w:anchor="{name}"' in body
-    assert 'w:updateFields w:val="true"' in settings
+    # D-245: updateFields أطلق حوار Word عند أول فتح عند العميل
+    assert "w:updateFields" not in settings
+    assert "w:dirty" not in body
     assert re.search(r'w:name="Arial">\s*<w:altName w:val="Liberation Sans"',
                      fonts)
 

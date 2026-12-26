@@ -87,3 +87,4 @@ class FasterWhisperEngine(ASREngine):
         if self._engine is not None:
             self._engine.keep_model_loaded = False
             self._engine._cached = None
+            self._engine.release_shared_model()

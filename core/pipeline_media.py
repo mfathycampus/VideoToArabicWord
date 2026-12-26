@@ -279,19 +279,17 @@ class MediaStagesMixin:
                 "الملف فارغ (0 بايت) — لم يكتمل نسخه أو تصديره على "
                 "الأرجح؛ انسخه من جديد ثم حاول مجددًا.")
 
-        # امتداد غير معروف اختاره المستخدم صراحةً من «كل الملفات»:
-        # المحتوى هو الحكم (فيديو MP4 بامتداد .xyz يُفكّ ويُعالج)،
-        # لكن لا بصمت — الدفعات والمراقب يتجاهلان الامتداد نفسه
-        # ويُبلّغان عنه، فيعرف المستخدم لماذا اختلف السلوك.
-        from core.batch import MEDIA_SUFFIXES
+        # D-271: امتداد غير مدعوم يُرفض هنا قبل أي فك ترميز، لا
+        # يُترك للمحتوى — ‎.xyz‎ نصي أسقط البرنامج كاملًا عند البدء
+        # بلا رسالة (T-51 حيًا)، والواجهة ترفضه عند الاختيار أصلًا؛
+        # هذا دفاع لمن وصل الـpipeline من مسار آخر. الرسالة تسمّي
+        # الصيغ المدعومة بحسب نوع المصدر.
+        from core.batch import source_selection_error
 
-        suffix = video_path.suffix.lower()
-        if suffix not in MEDIA_SUFFIXES:
-            logger.warning(
-                f"امتداد غير معروف ({suffix or 'بلا امتداد'}): يُفحص "
-                "محتوى الملف ويُعالج إن كان فيديو صالحًا. الدفعات "
-                "ومجلد المراقبة لا يقبلانه — أعد تسميته إلى .mp4 إن "
-                "كان فيديو MP4 أو حوّله إلى MP4 (H.264).")
+        selection_error = source_selection_error(
+            video_path, audio_only=allow_audio_only)
+        if selection_error is not None:
+            raise MediaValidationError(selection_error)
         if len(video_path.stem.encode("utf-8")) > 180:
             # لا طلب إعادة تسمية يدوية (D-198): اسم مخرج مختصر
             # تلقائيًا بميزانية المسار الكلي في fit_output_stem.
@@ -387,6 +385,19 @@ class MediaStagesMixin:
             bytes_ok = len(names) == len(set(names))
             if bytes_ok:
                 for kf in keyframes:
+                    if getattr(kf, "purged_unproven", False):
+                        # حُذفت fail-closed (D-258) وغيابها مقصود مختوم.
+                        # إعادة استخراجها وهي غير مفحوصة وOCR غائب
+                        # حلقة لا تنتهي: تُستخرج وتُحذف وتُبطل الخطة
+                        # في كل تشغيل. أما إن صار OCR متاحًا الآن فإعادة
+                        # الاستخراج وحدها تعيد إمكان فحصها فتُطلب.
+                        if not kf.privacy_scanned \
+                                and self._privacy_scan_required():
+                            from video.ocr import is_available
+                            if is_available():
+                                bytes_ok = False
+                                break
+                        continue
                     path = safe_image_path(images_dir, kf.filename)
                     if path is None:
                         bytes_ok = False
@@ -406,7 +417,9 @@ class MediaStagesMixin:
                     "لقطات محفوظة لا تطابق بصماتها — إعادة الاستخراج "
                     "بدل استئناف بايتات لم تُفحص.")
                 job.invalidate_from(Stage.KEYFRAMES)
-            elif all((images_dir / k.filename).exists() for k in keyframes):
+            elif all((images_dir / k.filename).exists()
+                     or getattr(k, "purged_unproven", False)
+                     for k in keyframes):
                 # مهمّة مستأنفة من قبل 1.19.1 (أو بلا Tesseract حينها): لقطاتها
                 # لم تُفحص. تُفحص الآن بدل أن يُعاد استعمالها كما هي.
                 anonymize = getattr(self.config.document,
@@ -415,10 +428,11 @@ class MediaStagesMixin:
                 # قالت أعلامها عكس ذلك: تُعاد قراءتها وتمويهها في
                 # مكانها (ما بقي ظاهرًا من تسرب أمس يلتقطه اليوم).
                 unscanned = [k for k in keyframes
-                             if not k.privacy_scanned
+                             if not getattr(k, "purged_unproven", False)
+                             and (not k.privacy_scanned
                              or k.redaction_algorithm
                              != REDACTION_ALGORITHM_VERSION
-                             or (anonymize and not k.redacted)]
+                             or (anonymize and not k.redacted))]
                 if unscanned and (self._privacy_scan_required()
                                   or self._screen_text_needed()):
                     self._run_ocr(unscanned, images_dir, cancel_token, emit)
@@ -738,6 +752,15 @@ class MediaStagesMixin:
                     kf.privacy_scanned = False
                     kf.redacted = False
                     kf.redaction_algorithm = ""
+        if not self.config.frames.enable_ocr:
+            # D-234 (T-60 على v1.30.29): مفتاح OCR مطفأً كان بلا أثر
+            # — القراءة تجري لفحص الخصوصية/الصياغة فيبقى نصّها
+            # محفوظًا في keyframes/plan وHTML كأنه مفعّل. الفحص
+            # الداخلي يبقى (تمويه/حجب لا يسقطان بإطفاء الإثراء)،
+            # لكن النص المقروء لا يُحفظ ولا يخرج: OCR مطفأ = صفر
+            # ocr_text في كل مخرج، ولا تعليق/عنوان مشتق منه.
+            for kf in keyframes:
+                kf.ocr_text = ""
         logins = [k for k in keyframes if "login" in k.sensitive]
         if logins:
             logger.info("شاشات دخول: " + "، ".join(

@@ -109,6 +109,17 @@ _MENU_WORDS = {
 _BROWSER_NAMES = {"chrome", "firefox", "mozilla", "edge", "safari",
                   "opera", "brave", "chromium"}
 
+#: امتدادات ملفات نظام يقفز إليها OCR حين يقرأ كلمة عربية قصيرة
+#: قراءة فاشلة: على الجهاز الثالث 2026-12-26 خرج تعليق لقطة
+#: «الخطوة dll اضغط زر الحفظ» بدل «الخطوة الثالثة…» ومرّ من كل
+#: الفحوص. رمز امتداد عارٍ (بلا نقطة قبله) داخل جملة عربية ليس
+#: مصطلحًا مشروعًا — المشروع يكتبه «.dll» أو اسم ملف كاملًا.
+_EXTENSION_TOKENS = {
+    "dll", "exe", "sys", "bat", "cmd", "msi", "ocx", "cpl", "scr",
+    "drv", "vxd", "ini", "cfg", "dat", "bin", "lib", "tmp", "jar",
+    "com", "pif", "reg", "lnk", "url",
+}
+
 #: بداية رمزية لا يبدأ بها عنوان مقروء («@ = …»): رمزان غريبان فأكثر
 #: قبل أول حرف، أو رمز واحد يليه اسم متصفّح/قائمة.
 _LEADING_JUNK = re.compile(r"^\s*[^\w؀-ۿ]{2,}\s*\S")
@@ -256,6 +267,15 @@ def title_defects(candidate: str, min_chars: int = JUDGE_MIN_CHARS) -> List[str]
         defects.append("قراءة فاشلة")
     if candidate and (len(_JUNK_CHARS.findall(candidate))
                       / len(candidate) > _MAX_JUNK_RATIO):
+        defects.append("قراءة فاشلة")
+    # رمز امتداد عارٍ داخل جملة عربية = كلمة عربية قرأها OCR فاشلًا
+    # («الثالثة» ← dll، D-270). بنقطة قبله («.dll») أو في نص لاتيني
+    # الغالبية يبقى مصطلحًا مشروعًا لا يُرفض.
+    if re.search(r"[؀-ۿ]", candidate) and any(
+            match.group(0).lower() in _EXTENSION_TOKENS
+            and (match.start() == 0
+                 or candidate[match.start() - 1] != ".")
+            for match in re.finditer(r"[A-Za-z]+", candidate)):
         defects.append("قراءة فاشلة")
     if _NAV_SEPARATORS.search(_QUOTED_LABEL.sub(" ", candidate)):
         defects.append("شريط تنقّل")

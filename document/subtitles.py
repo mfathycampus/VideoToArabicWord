@@ -24,12 +24,32 @@ from config.schemas import AudioSegment, TranscriptionResult
 # أقصى طول للسطر الواحد في الترجمة. الأطول منه يُقسَم على سطرين.
 MAX_LINE_CHARS = 42
 MAX_CUE_CHARS = MAX_LINE_CHARS * 2
+# جملة كاملة واحدة أطول من سطرين تُعرض على ثلاثة أسطر بدل قطعها
+# نصفين عبر بطاقتين (D-274)؛ ما فوق ذلك يُقسَّم كما كان.
+MAX_SENTENCE_CUE_CHARS = MAX_LINE_CHARS * 3
 # أقصى مدة لبطاقة واحدة — بطاقة طويلة تبقى على الشاشة بعد انتهاء الكلام
 MAX_CUE_SECONDS = 7.0
 MIN_CUE_SECONDS = 0.7
 
 _GENERIC_SPEAKER = re.compile(
     r"^(?:متحدث|متحدّث|speaker)\s*\d*$", re.IGNORECASE)
+
+# نهاية جملة فعلية لا اختصارًا عابرًا: نقطة/استفهام/تعجب/حذف، وقد
+# يليها قوس أو علامة اقتباس ختامية. البطاقة التي تنتهي هنا تُقرأ وحدة
+# كاملة؛ قطعها قبلها يترك نصف جملة على الشاشة ونصفها في البطاقة التالية.
+_SENTENCE_END = re.compile(r"[.؟?!…]+[»\"”’)]*$")
+
+
+def _ends_sentence(token: str) -> bool:
+    return bool(_SENTENCE_END.search(token or ""))
+
+
+def _is_single_sentence_cue(text: str) -> bool:
+    """جملة واحدة كاملة تستحق بطاقة واحدة ولو على ثلاثة أسطر."""
+    tokens = text.split()
+    return (bool(tokens) and len(text) <= MAX_SENTENCE_CUE_CHARS
+            and _ends_sentence(tokens[-1])
+            and sum(1 for token in tokens if _ends_sentence(token)) == 1)
 
 
 def _finite(value: object) -> Optional[float]:
@@ -75,6 +95,19 @@ def _wrap(text: str, width: int = MAX_LINE_CHARS) -> str:
     words = text.split(" ")
     if len(words) == 1:
         return text
+    if len(text) > width * 2:
+        # جملة كاملة على ثلاثة أسطر متوازنة بدل سطرين فائضين.
+        lines: List[str] = []
+        current = ""
+        for word in words:
+            candidate = f"{current} {word}".strip()
+            if current and len(candidate) > width and len(lines) < 2:
+                lines.append(current)
+                current = word
+            else:
+                current = candidate
+        lines.append(current)
+        return "\n".join(lines)
     best_index = 1
     best_score = None
     for index in range(1, len(words)):
@@ -140,6 +173,24 @@ def _token_chunks(tokens: List[str], parts: int) -> List[List[str]]:
             end += 1
             if size >= target:
                 break
+        # نهاية جملة قريبة من الهدف تسبق التوازن الحسابي: بطاقة تنتهي
+        # عند حدّ جملة تُقرأ كاملة، وبطاقة متوازنة الحروف تقطع الجملة
+        # نصفين (D-274). النافذة واسعة لكنها لا تسرق بطاقة تالية كاملة.
+        limit = len(tokens) - (parts - part - 1)
+        best_end, best_gap = end, None
+        running = 0
+        for candidate in range(start + 1, limit + 1):
+            running += len(tokens[candidate - 1]) + 1
+            if not _ends_sentence(tokens[candidate - 1]):
+                continue
+            if not 0.5 * target <= running <= 1.6 * target:
+                continue
+            gap = abs(running - target)
+            if best_gap is None or gap < best_gap:
+                best_end, best_gap = candidate, gap
+        if best_gap is not None:
+            end = best_end
+            size = sum(len(token) + 1 for token in tokens[start:end])
         chunks.append(tokens[start:end])
         remaining_chars -= size
         start = end
@@ -171,7 +222,13 @@ def _split_by_tokens(start: float, end: float,
             consumed += weight
             piece_end = start + duration * consumed / total_weight
         # كلام قليل في مقطع طويل: لا تبقى كلمة على الشاشة نصف دقيقة.
-        piece_end = min(piece_end, cursor + MAX_CUE_SECONDS)
+        # البطاقة الأخيرة استثناء مقيّد: تجاوز معتدل للسقف حتى نهاية
+        # المقطع أصدق من اختفائها قبل آخر كلام بثوانٍ (D-274)، أما
+        # ذيل صمت طويل فعلًا فيبقى مقصوصًا عند السقف.
+        if index == len(chunks) - 1 and end - cursor <= MAX_CUE_SECONDS * 1.5:
+            piece_end = end
+        else:
+            piece_end = min(piece_end, cursor + MAX_CUE_SECONDS)
         if piece_end <= cursor:
             piece_end = min(end, cursor + MIN_CUE_SECONDS)
         cues.append((cursor, piece_end, piece))
@@ -209,7 +266,8 @@ def _split_segment(segment: AudioSegment
     end = max(start, end)
     if end <= start:
         end = start + MIN_CUE_SECONDS
-    if end - start <= MAX_CUE_SECONDS and len(text) <= MAX_CUE_CHARS:
+    if end - start <= MAX_CUE_SECONDS and (
+            len(text) <= MAX_CUE_CHARS or _is_single_sentence_cue(text)):
         return [(start, end, text)]
 
     words = _valid_words(segment, start, end)
@@ -219,22 +277,54 @@ def _split_segment(segment: AudioSegment
     if (words and end - start > MAX_CUE_SECONDS and len(words) >= 4
             and len(words_text) >= len(text) * 0.8):
         cues: List[Tuple[float, float, str]] = []
-        current: List[str] = []
-        cue_start = words[0][0]
-        cue_end = words[0][1]
-        for word_start, word_end, word_text in words:
-            candidate = " ".join([*current, word_text])
-            if current and (word_end - cue_start > MAX_CUE_SECONDS
-                            or len(candidate) > MAX_CUE_CHARS
-                            or word_start - cue_end > 2.5):
-                cues.append((cue_start, cue_end, " ".join(current)))
-                current, cue_start = [], word_start
-            current.append(word_text)
-            cue_end = word_end
+        current: List[Tuple[float, float, str]] = []
+        for position, word in enumerate(words):
+            word_start, word_end, word_text = word
+            candidate = " ".join(
+                [item[2] for item in current] + [word_text])
+            # جملة واحدة طويلة تُكمل حتى نهايتها ضمن حدّ الثلاثة أسطر
+            # ومرة ونصف سقف المدة، بدل قطعها قبل كلماتها الأخيرة.
+            completes_sentence = False
+            if current and not any(
+                    _ends_sentence(item[2]) for item in current):
+                ahead = [item[2] for item in current]
+                for next_word in words[position:]:
+                    ahead.append(next_word[2])
+                    if _ends_sentence(next_word[2]):
+                        completes_sentence = (
+                            _is_single_sentence_cue(" ".join(ahead))
+                            and next_word[1] - current[0][0]
+                            <= MAX_CUE_SECONDS * 1.5)
+                        break
+            if current and not completes_sentence and (
+                    word_end - current[0][0] > MAX_CUE_SECONDS
+                    or len(candidate) > MAX_CUE_CHARS
+                    or word_start - current[-1][1] > 2.5):
+                # القطع القسري عند آخر نهاية جملة داخل البطاقة، وذيل
+                # الجملة التالية يبدأ البطاقة الجديدة بتوقيت كلماته —
+                # لا نصف جملة هنا ونصفها هناك (D-274). بلا نهاية جملة
+                # في المتناول يبقى القطع كما كان.
+                split_at = None
+                for index in range(len(current) - 1, 0, -1):
+                    if _ends_sentence(current[index - 1][2]):
+                        split_at = index
+                        break
+                if split_at is not None:
+                    head, current = current[:split_at], current[split_at:]
+                    cues.append((head[0][0], head[-1][1],
+                                 " ".join(item[2] for item in head)))
+                else:
+                    cues.append((current[0][0], current[-1][1],
+                                 " ".join(item[2] for item in current)))
+                    current = []
+            current.append(word)
         if current:
-            cues.append((cue_start,
-                         min(cue_end, cue_start + MAX_CUE_SECONDS),
-                         " ".join(current)))
+            text = " ".join(item[2] for item in current)
+            cue_end = current[-1][1]
+            if not (_is_single_sentence_cue(text)
+                    and cue_end - current[0][0] <= MAX_CUE_SECONDS * 1.5):
+                cue_end = min(cue_end, current[0][0] + MAX_CUE_SECONDS)
+            cues.append((current[0][0], cue_end, text))
         return cues
     return _split_by_tokens(start, end, text)
 
@@ -298,7 +388,7 @@ def build_cues(transcript: TranscriptionResult
     # مدتها بدل خروجها فقرة واحدة.
     expanded: List[Tuple[float, float, str]] = []
     for start, end, text in cleaned:
-        if len(text) > MAX_CUE_CHARS:
+        if len(text) > MAX_CUE_CHARS and not _is_single_sentence_cue(text):
             expanded.extend(_split_by_tokens(start, end, text))
         else:
             expanded.append((start, end, text))

@@ -333,7 +333,7 @@ def test_batch_continues_after_a_failing_file(tmp_path, monkeypatch):
 
     sources = [tmp_path / f"{i}.mp4" for i in range(3)]
     for source in sources:
-        source.write_bytes(b"x")
+        source.write_bytes(source.name.encode())  # لا مكرر
 
     class FakePipeline:
         def __init__(self, *_a, **_k):
@@ -362,7 +362,7 @@ def test_batch_stops_on_cancellation(tmp_path, monkeypatch):
 
     sources = [tmp_path / f"{i}.mp4" for i in range(4)]
     for source in sources:
-        source.write_bytes(b"x")
+        source.write_bytes(source.name.encode())  # لا مكرر
     token = CancellationToken()
 
     class FakePipeline:

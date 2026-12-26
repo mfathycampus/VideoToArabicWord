@@ -127,8 +127,10 @@ class JobsDialog(QDialog):
         self.jobs = list_jobs(self.output_dir, include_guides=True)
         self.table.setRowCount(len(self.jobs))
         for row, job in enumerate(self.jobs):
-            updated = (job.updated_at.strftime("%Y-%m-%d %H:%M")
-                       if job.updated_at else "—")
+            moment = job.updated_at
+            if moment is not None and moment.tzinfo is not None:
+                moment = moment.astimezone()   # D-252: لا عرض UTC خامًا
+            updated = moment.strftime("%Y-%m-%d %H:%M") if moment else "—"
             values = (job.name, job.status_label, job.stage or "—",
                       f"{job.progress:.0f}%", updated)
             for column, value in enumerate(values):

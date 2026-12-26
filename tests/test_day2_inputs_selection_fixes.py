@@ -155,15 +155,24 @@ def test_validate_input_generic_failure_is_arabic_not_swallowed(tmp_path, monkey
     assert "MP4" in str(excinfo.value)
 
 
-def test_validate_input_unknown_extension_checked_by_content(tmp_path, monkeypatch):
-    class Ok:
+def test_validate_input_unknown_extension_rejected_before_decode(
+        tmp_path, monkeypatch):
+    # D-271: كان المحتوى هو الحكم فمرّ ‎.xyz‎ حتى فك الترميز وأسقط
+    # البرنامج حيًا عند البدء (T-51)؛ الآن يُرفض قبل أي فك ترميز
+    # برسالة عربية تسمّي الصيغ المدعومة، ولا يُستدعى ffmpeg أصلًا.
+    from core.exceptions import MediaValidationError
+
+    class MustNotDecode:
         def validate_readable(self, path, expect_video=True):
-            return None
+            raise AssertionError("لا فك ترميز لامتداد مرفوض")
 
     source = tmp_path / "تسجيل.xyz"
     source.write_bytes(b"x" * 10)
-    # لا رفض لمجرد الامتداد متى اختاره المستخدم والمحتوى صالح.
-    _validator(tmp_path, Ok(), monkeypatch)._validate_input(source)
+    with pytest.raises(MediaValidationError) as excinfo:
+        _validator(tmp_path, MustNotDecode(), monkeypatch)._validate_input(source)
+    message = str(excinfo.value)
+    assert ".xyz" in message and "غير مدعوم" in message
+    assert ".mp4" in message and ".mkv" in message
 
 
 def test_safe_output_stem_caps_bytes_and_avoids_collisions():

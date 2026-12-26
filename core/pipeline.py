@@ -674,12 +674,14 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             except Exception as exc:              # noqa: BLE001
                 raise DocumentGenerationError(
                     "تعذّرت إعادة البناء: الخطة أو بيانات التسجيل المحفوظة "
-                    f"تالفة ({exc}) — لم تُمسّ أي مخرجات قائمة.") from exc
+                    "تالفة — لم تُمسّ أي مخرجات قائمة. أعد المعالجة "
+                    "كاملة على الملف نفسه ثم أعد البناء.") from exc
             # بوابة الخصوصية المركزية: غياب keyframes.json أو تلفه أو
             # تكراره أو بصمة غير مطابقة يحجب اللقطات (fail-closed)،
             # ونصّ الخطة يُنقّى ولو حُجبت اللقطة.
             from document.privacy import (
                 gate_plan_figures,
+                purge_unproven_keyframe_files,
                 sanitized_output_stem,
                 scrub_metadata,
                 scrub_plan,
@@ -723,6 +725,11 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 logger.warning(
                     f"إعادة البناء: حُجبت {dropped} لقطة حساسة مثبتة "
                     "ببوابة الخصوصية.")
+            # D-258: البوابة تحكم ما يدخل المستند لا ما يبقى خامًا
+            # في مجلد العميل — كل ملف لقطة غير مثبت الأمان يُحذف.
+            purge_unproven_keyframe_files(
+                job_dir, job_dir / "keyframes",
+                anonymize=anonymize, withhold=withhold)
             metadata = scrub_metadata(metadata, anonymize=anonymize)
             # مستند قائم في مجلد المهمة يُستبدل في مكانه باسمه نفسه:
             # اشتقاق جذع أقصر بميزانية D-198 كان سيترك المخرجات
@@ -762,8 +769,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                         anonymize=anonymize)
                 except Exception as exc:          # noqa: BLE001
                     raise DocumentGenerationError(
-                        "تعذّرت إعادة البناء: transcription.json تالف "
-                        f"({exc}) — لم تُمسّ أي مخرجات قائمة.") from exc
+                        "تعذّرت إعادة البناء: ملف التفريغ المحفوظ تالف "
+                        "— لم تُمسّ أي مخرجات قائمة. أعد المعالجة "
+                        "كاملة على الملف نفسه ثم أعد البناء.") from exc
             study_pack = None
             study_path = job_dir / "study.json"
             if study_path.is_file() and not study_path.is_symlink():
@@ -774,8 +782,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                         study_path.read_text(encoding="utf-8")))
                 except Exception as exc:          # noqa: BLE001
                     raise DocumentGenerationError(
-                        "تعذّرت إعادة البناء: study.json تالف "
-                        f"({exc}) — لم تُمسّ أي مخرجات قائمة.") from exc
+                        "تعذّرت إعادة البناء: ملف حزمة الدراسة المحفوظ "
+                        "تالف — لم تُمسّ أي مخرجات قائمة. أعد المعالجة "
+                        "كاملة على الملف نفسه ثم أعد البناء.") from exc
 
             enabled = list(dict.fromkeys(
                 str(f).strip().lower().lstrip(".")
@@ -790,9 +799,12 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 for fmt in ("srt", "vtt")
                 if (dest_dir / f"{stem}.{fmt}").is_file()}
 
-            # ما يجب أن يخرج فعلًا: المفعّل القابل للإنتاج، وأي صيغة
-            # لها مخرج قائم (اختفاؤها خسارة لا «تخطٍّ»). study/flashcards/
-            # chapters افتراضية في الإعداد فلا تُفرض بلا محتوى لها.
+            # ما يجب أن يخرج فعلًا: أي صيغة لها مخرج قائم (اختفاؤها
+            # خسارة لا «تخطٍّ»)، وصيغ المحتوى متى وُجد محتواها.
+            # بقية المفعّل (افتراضيات D-250 كل الصيغ المعلنة) تُنتج
+            # متى أمكن، وفشلها لغياب اعتماد أو قلة محتوى تنبيه لا
+            # إسقاط لإعادة البناء كلها — وإلا فشلت إعادة بناء أي
+            # خطة صغيرة بلا محتوى كافٍ لـTXT/MD.
             required: set = set()
             for fmt in enabled:
                 if fmt in prior:
@@ -810,8 +822,6 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
 
                     if build_chapters(plan, metadata.duration_seconds):
                         required.add(fmt)
-                else:
-                    required.add(fmt)
 
             subtitle_requested: List[str] = []
             subtitle_required: set = set()
@@ -921,9 +931,15 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
 
             for fmt in report.get("failures", []):
                 reason = (report.get("failure_reasons") or {}).get(fmt, "")
-                problems.append(
-                    f"{fmt.upper()}: تعذّر إخراجها"
-                    + (f" ({reason})" if reason else ""))
+                if fmt in required or fmt not in self._REBUILD_FORMAT_SUFFIXES:
+                    problems.append(
+                        f"{fmt.upper()}: تعذّر إخراجها"
+                        + (f" ({reason})" if reason else ""))
+                else:
+                    logger.warning(
+                        f"إعادة البناء: تعذّر إخراج {fmt.upper()}"
+                        + (f" ({reason})" if reason else "")
+                        + " — صيغة مفعّلة بلا مخرج قائم، تنبيه لا فشل.")
             for fmt, reason in (report.get("unavailable") or {}).items():
                 if fmt in required:
                     problems.append(f"{fmt.upper()}: {reason}")
@@ -975,8 +991,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             except Exception as exc:              # noqa: BLE001
                 raise DocumentGenerationError(
                     "استُبدلت المخرجات بنسخ جديدة كاملة، لكن تعذّر تحديث "
-                    f"job_state.json ({exc}) — الملفات الجديدة في مكانها "
-                    "والحالة تحتاج إصلاحًا.") from exc
+                    "حالة المهمّة — الملفات الجديدة في مكانها، وأعد فتح "
+                    "«المهام السابقة» للتحقق من حالتها.") from exc
             logger.info(
                 f"أُعيد بناء المستند وكل الصيغ المفعّلة: {final} "
                 f"({len(committed)} ملفًا)")
@@ -1053,11 +1069,20 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                     backup.replace(dest)
             if isinstance(exc, DocumentGenerationError):
                 raise
+            # D-267: التفصيل التقني في السجلّ وحده؛ العميل يرى عربية
+            # نظيفة بلا اسم استثناء ولا مسار داخلي مؤقّت.
+            logger.warning("فشل استبدال مخرجات إعادة البناء: %r", exc)
+            if isinstance(exc, PermissionError):
+                raise DocumentGenerationError(
+                    "تعذّر استبدال المخرجات لأن أحد ملفاتها مفتوح في "
+                    "برنامج آخر — أُعيدت المخرجات القائمة كما كانت. "
+                    "أغلق الملف في Word أو أي برنامج يفتحه ثم أعد "
+                    "البناء.") from exc
             raise DocumentGenerationError(
-                "تعذّر استبدال المخرجات بالنسخ الجديدة "
-                f"({type(exc).__name__}: {exc}) — أُعيدت المخرجات "
-                "القائمة كما كانت. إن كان ملف مفتوحًا في Word أغلقه "
-                "ثم أعد البناء.") from exc
+                "تعذّر استبدال المخرجات بالنسخ الجديدة — أُعيدت "
+                "المخرجات القائمة كما كانت. تحقّق أن مجلد الحفظ "
+                "قابل للكتابة وأن لا ملف مفتوحًا منه، ثم أعد "
+                "البناء.") from exc
         return committed
 
     @staticmethod

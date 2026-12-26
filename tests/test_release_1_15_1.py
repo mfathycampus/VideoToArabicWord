@@ -77,12 +77,13 @@ def _xml(path: Path, part: str = "word/document.xml") -> str:
 
 
 def test_caption_paragraph_that_feeds_the_figure_index_carries_the_description(tmp_path):
-    """فهرس الأشكال يُبنى من فقرة حقل SEQ — فيجب أن تحمل الوصف لا التوقيت."""
+    """تسمية الشكل تحمل الوصف لا التوقيت، ورقمها ثابت بلا حقل SEQ (D-245)."""
     from docx import Document
 
     document = Document(str(_docx(tmp_path, _guide_plan())))
+    assert not any("SEQ Figure" in p._p.xml for p in document.paragraphs)
     seq = [p for p in document.paragraphs
-           if "SEQ Figure" in p._p.xml and "TOC" not in p._p.xml]
+           if p.text.startswith("شكل ") and "TOC" not in p._p.xml]
     assert len(seq) == 22
     for paragraph in seq:
         assert "نافذة نسخ الاختبار" in paragraph.text

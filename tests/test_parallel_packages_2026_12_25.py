@@ -74,9 +74,10 @@ def test_insufficient_known_credit_blocks_before_start(tier, name):
     assert app_gate.managed_credit_insufficient(0, 1)
     assert not app_gate.managed_credit_insufficient(30, 24.4)
     assert not app_gate.managed_credit_insufficient(24.4, 24.4)
-    # مجهول لا يختلق منعًا؛ الخادم يحسم عند النداء
-    assert not app_gate.managed_credit_insufficient(None, 24.4)
-    assert not app_gate.managed_credit_insufficient(5, None)
+    # D-214 fail-closed: رصيد غير مقروء أو مدة مجهولة يمنعان البدء
+    assert app_gate.managed_credit_insufficient(None, 24.4)
+    assert app_gate.managed_credit_insufficient(5, None)
+    assert app_gate.managed_credit_insufficient(30, 5, stale=True)
 
 
 def test_solo_is_never_blocked_by_managed_credit_guard(tier):

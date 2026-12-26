@@ -60,9 +60,9 @@ def test_batch_reports_each_file_and_the_total(monkeypatch, tmp_path):
     worker.run()
 
     assert got[0] == ("progress", (75.0, "[2/2] b.mp4 — 50%"))
-    assert ("file_done", ("a.mp4", True, "a.docx")) in got
-    assert ("file_done", ("b.mp4", False, "تالف")) in got
-    assert ("completed", (1, 2)) in got
+    assert ("file_done", ("a.mp4", True, "a.docx", False)) in got
+    assert ("file_done", ("b.mp4", False, "تالف", False)) in got
+    assert ("completed", (1, 2, 0)) in got
     assert _kinds(got)[-1] == "finished"
     assert seen["allow_model_download"] is True
     assert seen["transcript_only"] is True and seen["clip"] == (1, 2)

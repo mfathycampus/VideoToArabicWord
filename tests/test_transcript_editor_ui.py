@@ -54,16 +54,63 @@ def test_filter_hides_rows_without_the_text(app, tmp_path):
     assert not any(editor.table.isRowHidden(i) for i in range(3))
 
 
-def test_replace_all_saves_pending_edits_first(app, tmp_path):
+def test_replace_all_is_a_draft_until_explicit_save(app, tmp_path):
+    # D-266 حيًّا: الاستبدال كان يُحفظ تلقائيًا وزر «حفظ» معطّلًا.
     job = _job(tmp_path)
     editor = _editor(job)
     editor.table.item(0, 1).setText("مرحبا")
     editor.find_edit.setText("باور سكول")
     editor.replace_edit.setText("PowerSchool")
     editor.replace_all()
+    assert "استُبدل في 2" in editor.status.text()
+    assert "لم يُحفظ بعد" in editor.status.text()
+    assert editor.save_button.isEnabled()
+    # القرص لم يُمسّ قبل الحفظ الصريح.
+    assert [row.text for row in te.load_segments(job.job_dir)][1] != \
+        "نفتح PowerSchool ثم الدرجات"
+    assert editor.save() == 3
     texts = [row.text for row in te.load_segments(job.job_dir)]
     assert texts == ["مرحبا", "نفتح PowerSchool ثم الدرجات", "PowerSchool مرة أخرى"]
-    assert "استُبدل في 2" in editor.status.text()
+
+
+def test_filter_status_shows_result_count(app, tmp_path):
+    editor = _editor(_job(tmp_path))
+    editor.filter_edit.setText("باور")
+    assert "نتائج البحث: 2 من 3" in editor.status.text()
+
+
+def test_revert_is_a_draft_until_explicit_save(app, tmp_path, monkeypatch):
+    job = _job(tmp_path)
+    te.apply_edits(job.job_dir, {2: "نفتح PowerSchool"})
+    editor = _editor(job)
+    monkeypatch.setattr("ui.transcript_editor.arabic_question",
+                        lambda *a, **k: True)
+    editor.revert()
+    assert editor.table.item(1, 1).text() != "نفتح PowerSchool"
+    assert editor.save_button.isEnabled()
+    # المحفوظ لم يتغيّر قبل «حفظ».
+    assert te.load_segments(job.job_dir)[1].text == "نفتح PowerSchool"
+    editor.save()
+    assert te.load_segments(job.job_dir)[1].text != "نفتح PowerSchool"
+    assert not any(row.edited for row in te.load_segments(job.job_dir))
+
+
+def test_arabic_dialog_buttons_have_no_english(app, monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+
+    from ui.dialogs import arabic_question
+
+    seen = {}
+
+    def fake_exec(box):
+        seen["buttons"] = [b.text() for b in box.buttons()]
+        next(b for b in box.buttons() if b.text() == "نعم، تراجع").click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    assert arabic_question(None, "تراجع", "متابعة؟",
+                           yes="نعم، تراجع", no="لا") is True
+    assert set(seen["buttons"]) == {"نعم، تراجع", "لا"}
 
 
 def test_save_and_rebuild_calls_back_after_saving(app, tmp_path):

@@ -65,6 +65,7 @@ class OutputsMixin:
         """
         from document.privacy import (
             gate_plan_figures,
+            purge_unproven_keyframe_files,
             scrub_metadata,
             scrub_plan,
             strip_referenced_images_in_place,
@@ -81,6 +82,10 @@ class OutputsMixin:
                 anonymize=anonymize, withhold=withhold,
                 manifest_required=False)
             strip_referenced_images_in_place(plan, Path(images_dir))
+            # D-258: لا لقطة خام غير مثبتة تبقى في مجلد المخرجات.
+            purge_unproven_keyframe_files(
+                Path(images_dir).parent, Path(images_dir),
+                anonymize=anonymize, withhold=withhold)
         if metadata is not None:
             metadata = scrub_metadata(metadata, anonymize=anonymize)
         if app_gate.export_allowed("docx"):
@@ -422,7 +427,7 @@ class OutputsMixin:
                 "output: " + app_gate.upgrade_message("translation"))
             return
         try:
-            from ai.providers import provider_from_settings
+            from ai.translation_provider import resolve_translation_service
             from ai.translator import (
                 TranslationConfig,
                 TranslationReport,
@@ -430,16 +435,19 @@ class OutputsMixin:
             )
 
             settings = self.config.study
-            provider = provider_from_settings(settings)
-            if not provider.is_available():
-                provider = self._rewrite_provider_for_study(settings)
-            if provider is None or not provider.is_available():
+            # D-273: سلسلة واحدة (حزمة تعليمية ← صياغة مفعّلة ←
+            # «معين المُدار» برصيد الباقة). كانت الترجمة تقف عند
+            # مزوّد الحزمة/الصياغة فلا تعمل أبدًا لعميل بلا مفتاح
+            # ولا نموذج محلي رغم رصيد باقته.
+            service = resolve_translation_service(self.config)
+            provider = service.provider
+            if provider is None:
                 logger.info(
-                    f"مزوّد الترجمة «{settings.provider}» غير متاح — "
-                    "تُخطّى الترجمة.")
+                    "خدمة الترجمة غير متاحة بأي مسار — تُخطّى الترجمة.")
                 self._note_output_failure(
                     f"output: لم تُكتب الترجمة ({'، '.join(targets)}) — "
-                    "خدمة المعالجة المضبوطة غير متاحة. المستند كُتب كاملًا")
+                    f"{service.unavailable_reason_ar} "
+                    "المستند كُتب كاملًا")
                 return
         except Exception as exc:
             logger.warning(f"تعذّرت الترجمة: {exc}")

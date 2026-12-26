@@ -28,7 +28,7 @@ from __future__ import annotations
 import re
 from collections import OrderedDict
 from pathlib import Path
-from typing import Iterable, List
+from typing import Any, Iterable, List
 
 from utils.logger import logger
 
@@ -177,7 +177,13 @@ _AR_UI_WORDS = {w for w in """
 _AR_WORD = re.compile(r"^[\u0600-\u06FF]{2,}$")
 _AR_LABELS = {"الاسم", "اسم", "المعلم", "المعلمة", "الطالب", "الطالبة",
               "المستخدم", "الموظف", "الموظفة", "المشرف", "المراجع",
-              "المعتمد", "المالك", "التوقيع", "العميل"}
+              "المعتمد", "المالك", "التوقيع", "العميل",
+              # وسوم دور في شريط اسم مشارك (D-234، T-60 على v1.30.29:
+              # «المقدم أحمد التجريبي» بقي ظاهرًا كاملًا): ما بعد الوسم
+              # اسمٌ ولو قرأ OCR الاسم الأول مشوّهًا خارج القائمة.
+              "المقدم", "المقدمة", "المتحدث", "المتحدثة", "المشارك",
+              "المشاركة", "المحاضر", "المضيف", "المضيفة", "الضيف",
+              "الضيفة", "الحاضر", "الحاضرة"}
 
 #: علامات اتجاه ثنائي يزرعها Tesseract حول النص المختلط («‏Noura Alharbi‏»).
 #: بقاؤها ملتصقة بالكلمة كان يُسقط الاسم من كل قاعدة: لا يطابق
@@ -605,6 +611,109 @@ def _top_bar_account_boxes(image, banner: dict | None) -> list[dict]:
     ]
 
 
+def _lower_third_nameplate_boxes(image) -> list[dict]:
+    """لوحة اسم سفلية داكنة بنص فاتح — تُغطّى كلها بلا اعتماد على OCR.
+
+    D-244 حيًّا على الجهاز الثالث v1.30.29 (2026-12-26): شريط سفلي
+    أسود «المقدم أحمد التجريبي» (x≈40..520، y≈600..680 في لقطة
+    1280×720) خرج في DOCX غير مموه رغم أن قاعدة الاسم العربي تلتقط
+    «أحمد التجريبي» لو قرأها OCR — الفشل في قراءة أبيض على أسود أو
+    في وصول الكلمات، لا في قاعدة الاسم. لوحة الاسم السفلية سطح هوية
+    معروف في الاجتماعات والعروض، فتغطيتها fail-closed أرخص من تسرب
+    اسم، كما في شريط الانتحال العلوي. الحدود ضد ابتلاع المحتوى:
+    أسفل 62٪ من اللقطة، عرض 14–72٪ (لا تذييل كامل العرض)، ارتفاع
+    3.5–18٪، جسم داكن متماسك (≥55٪ من الصندوق) وفيه علامات فاتحة
+    بشكل حروف (0.4–30٪) — مستطيل داكن زخرفي بلا نص لا يُمسّ، وزر
+    صغير وشريط علوي/أوسط لا يُمسان.
+    """
+    width, height = image.width, image.height
+    if width < 200 or height < 200:
+        return []
+    pixels = image.load()
+    step = max(1, width // 640)
+    gap = max(12, int(width * 0.02))       # ضربات حروف فاتحة تقطع الشريط
+    # صفوف الحروف الفاتحة تقطع الجسم الداكن أفقيًا بعرض سطر كامل؛
+    # فجوة صفوف بقدر سطر لا تفصل لوحة واحدة (كما شريط الانتحال).
+    row_gap = max(16, int(height * 0.045))
+
+    def dark(x: int, y: int) -> bool:
+        r, g, b = pixels[x, y]
+        return 0.299 * r + 0.587 * g + 0.114 * b <= 80
+
+    # عناقيد قطع أفقية عبر الصفوف: [left, right, top, bottom, rows]
+    clusters: list[list[int]] = []
+    for y in range(int(height * 0.62), height):
+        runs: list[list[int]] = []
+        x = 0
+        while x < width:
+            if not dark(x, y):
+                x += step
+                continue
+            start = last = x
+            x += step
+            while x < width and x - last <= gap:
+                if dark(x, y):
+                    last = x
+                x += step
+            runs.append([start, last])
+        for left, right in runs:
+            if not width * 0.14 <= right - left + 1 <= width * 0.72:
+                continue
+            for cluster in clusters:
+                if (y - cluster[3] <= row_gap
+                        and left <= cluster[1] + gap
+                        and right >= cluster[0] - gap):
+                    cluster[0] = min(cluster[0], left)
+                    cluster[1] = max(cluster[1], right)
+                    cluster[3] = y
+                    cluster[4] += 1
+                    break
+            else:
+                clusters.append([left, right, y, y, 1])
+    boxes: list[dict] = []
+    for left, right, top, bottom, rows in clusters:
+        band = bottom - top + 1
+        seg_width = right - left + 1
+        if rows < max(12, int(height * 0.03)):
+            continue
+        if not height * 0.035 <= band <= height * 0.18:
+            continue
+        if not width * 0.14 <= seg_width <= width * 0.72:
+            continue
+        if left <= width * 0.01 and right >= width * 0.99:
+            continue                        # تذييل كامل العرض لا لوحة اسم
+        dark_px = light_px = total = 0
+        for yy in range(top, bottom + 1, 2):
+            for xx in range(left, right + 1, step):
+                total += 1
+                r, g, b = pixels[xx, yy]
+                lum = 0.299 * r + 0.587 * g + 0.114 * b
+                if lum <= 80:
+                    dark_px += 1
+                elif lum >= 170:
+                    light_px += 1
+        if not total or dark_px / total < 0.55:
+            continue
+        if not 0.004 <= light_px / total <= 0.30:
+            continue                        # بلا حروف فاتحة: زخرفة لا هوية
+        pad = max(4, int(width * 0.004))
+        box_left = float(max(0, left - pad))
+        box_top = float(max(0, top - 2))
+        # تعبئة بلون ما فوق اللوحة (خلفية الشريحة غالبًا) لا بلونها،
+        # فلا تبقى رقعة داكنة تُقرأ لوحةً عند إعادة الفحص البكسلي.
+        fill = pixels[min(width - 1, left + seg_width // 2),
+                      max(0, top - max(6, int(height * 0.015)))]
+        if 0.299 * fill[0] + 0.587 * fill[1] + 0.114 * fill[2] <= 80:
+            fill = (38, 42, 52)
+        boxes.append({
+            "text": "", "line": ("lower-third-nameplate", top),
+            "left": box_left, "top": box_top,
+            "width": float(min(width, right + pad) - box_left),
+            "height": float(min(height, bottom + 3) - box_top),
+            "fill": fill})
+    return boxes
+
+
 #: مؤشرات نظام/حاسبة بشكل أحرف كنية — ليست هوية شخص.
 _NOT_AVATAR_INITIALS = {"EN", "AR", "AM", "PM", "MC", "MR", "MS", "CE"}
 
@@ -1017,6 +1126,82 @@ def _avatar_initials_boxes(image, words: Iterable[dict]) -> list[dict]:
                for b in boxes):
             continue                    # مسار الكلمات غطّاه أصلًا
         boxes.append(disc_box)
+    return boxes
+
+
+def _avatar_adjacent_text_boxes(image, avatar_boxes: list[dict]) -> list[dict]:
+    """شريط اسم نصي ملاصق لأفاتار صغير — بالبكسل لا بقراءة OCR.
+
+    D-234 (T-60 على v1.30.29): شريط «المقدم أحمد التجريبي» بجانب
+    أفاتار أحرف أولى بقي ظاهرًا كاملًا في كل صيغة بينما طُمست
+    الأحرف — كشف الاسم كان معتمدًا على قراءة OCR للاسم نفسه،
+    فحين فاتته القراءة (نص أبيض صغير على شريط داكن) لم يكن أي
+    صندوق، و``redactions={}`` رغم ``redacted=true``. الأفاتار
+    الصغير المكتشف بكسليًا دليل هوية؛ الحبر الملاصق له في صفّه
+    نفسه هو شريط الاسم عادةً (مشارك/حساب)، فيُغطّى بحدود حبره
+    الفعلية ولو لم يقرأ OCR حرفًا منه. أقراص الشبكة الكبيرة
+    مستثناة: اسمها أسفلها لا بجانبها، وجارها بلاطة مشارك آخر.
+    """
+    width, height = image.width, image.height
+    pixels = image.load()
+    boxes: list[dict] = []
+    for disc in avatar_boxes:
+        dh = float(disc.get("height") or 0)
+        dw = float(disc.get("width") or 0)
+        if dh < 16 or dh > 80 or dh > height * 0.12 or dw <= 0:
+            continue
+        cx = float(disc["left"]) + dw / 2
+        cy = float(disc["top"]) + dh / 2
+        band_top = max(0, int(cy - dh * 0.38))
+        band_bottom = min(height, int(cy + dh * 0.38))
+        if band_bottom - band_top < 8:
+            continue
+        for direction in (-1, 1):
+            edge = cx + direction * dw / 2
+            reach = int(dh * 9)
+            xs = [int(edge + direction * i) for i in range(2, reach)]
+            xs = [x for x in xs if 0 <= x < width]
+            if len(xs) < 12:
+                continue
+            # خلفية الشريط: وسيط ألوان النطاق — الحبر ما بَعُد عنها.
+            samples = [pixels[x, y] for x in xs[::4]
+                       for y in range(band_top, band_bottom, 3)]
+            if not samples:
+                continue
+            bg = tuple(sorted(px[ch] for px in samples)[len(samples) // 2]
+                       for ch in range(3))
+            ink_cols = []
+            for x in xs:
+                ink = sum(1 for y in range(band_top, band_bottom)
+                          if sum((int(pixels[x, y][ch]) - bg[ch]) ** 2
+                                 for ch in range(3)) ** 0.5 > 60)
+                ink_cols.append(ink >= 2)
+            # الاسم يبدأ ملاصقًا: أول حبر خلال 1.2× ارتفاع القرص،
+            # ويمتد ما دامت الفجوات أصغر من 0.6× (بين الكلمات).
+            first = next((i for i, v in enumerate(ink_cols)
+                          if v and i <= dh * 1.2), None)
+            if first is None:
+                continue
+            last = first
+            gap = 0
+            for i in range(first, len(ink_cols)):
+                if ink_cols[i]:
+                    last, gap = i, 0
+                else:
+                    gap += 1
+                    if gap > dh * 0.6:
+                        break
+            if xs[last] == xs[first]:
+                continue
+            left, right = sorted((xs[first], xs[last]))
+            boxes.append({
+                "text": "", "line": ("avatar-name-bar", round(cy)),
+                "left": float(max(0, left - 3)),
+                "top": float(max(0, cy - dh * 0.48)),
+                "width": float(min(width, right + 4) - max(0, left - 3)),
+                "height": float(min(height, cy + dh * 0.48)
+                                - max(0, cy - dh * 0.48)),
+                "fill": bg})
     return boxes
 
 
@@ -2228,7 +2413,7 @@ def blur_boxes(image_path: Path, boxes: list[dict], pad: int = 3) -> bool:
         # كتلة سوداء قبيحة على واجهة بيضاء (مخرج 2026-12-24).
         # التغطية كاملة كما هي — المستطيل كله يُملأ، والإطار المدوَّر
         # زينة فوقه لا بديل عنه، فلا ينجو بكسل من الأصل.
-        ring = []
+        ring: list[Any] = []
         for x in range(max(0, left - 2), min(image.width, right + 2), 4):
             if top >= 2:
                 ring.append(original.getpixel((x, top - 2)))
@@ -2243,7 +2428,10 @@ def blur_boxes(image_path: Path, boxes: list[dict], pad: int = 3) -> bool:
             # لون خلفية معروف من الكاشف (شريط أزرق/قطعة عنابية): وسيط
             # المحيط هنا يخلط أبيض المحتوى أسفل الشريط فيخرج رقعة
             # بيضاء قبيحة فوق شريط داكن (T-03 v1.30.26).
-            fill = tuple(int(c) for c in box["fill"][:3])
+            raw_fill = box["fill"]
+            channels: tuple = tuple(raw_fill) if isinstance(raw_fill, tuple) else ()
+            fill = (tuple(int(c) for c in channels[:3])
+                    if channels else (38, 42, 52))
         elif ring:
             fill = tuple(sorted(px[ch] for px in ring)[len(ring) // 2]
                          for ch in range(3))
@@ -2357,7 +2545,13 @@ def redact_keyframe(image_path: Path, words: list[dict], text: str, *,
         if banner is not None:
             boxes = boxes + [banner]
         boxes = boxes + _top_bar_account_boxes(image, banner)
-        boxes = boxes + _avatar_initials_boxes(image, words)
+        avatar_boxes = _avatar_initials_boxes(image, words)
+        boxes = boxes + avatar_boxes
+        # شريط الاسم الملاصق للأفاتار بالبكسل (D-234): لا يُترك
+        # لقراءة OCR وحدها — فاتتها فخرج الاسم كاملًا حيًّا.
+        boxes = boxes + _avatar_adjacent_text_boxes(image, avatar_boxes)
+        # لوحة الاسم السفلية الداكنة (D-244) بلا اعتماد على OCR.
+        boxes = boxes + _lower_third_nameplate_boxes(image)
     if boxes:
         # الأفاتار ملاصق للاسم (يسارًا في LTR ويمينًا في RTL) يعرّف
         # بصاحبه ولو طُمس الاسم. المربع متمركز على سطر الاسم وينكمش

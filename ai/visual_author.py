@@ -742,8 +742,8 @@ class VisualAuthor:
         try:
             from PIL import Image
 
-            with Image.open(path) as image:
-                image = image.convert("RGB")
+            with Image.open(path) as opened:
+                image = opened.convert("RGB")
                 if image.width > self.config.image_max_width:
                     ratio = self.config.image_max_width / image.width
                     image = image.resize(
