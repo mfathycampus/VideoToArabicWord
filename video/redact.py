@@ -712,7 +712,7 @@ def _avatar_disc_boxes(image, calculator: bool) -> list[dict]:
                     continue
                 if not 0.56 <= area / (w * h) <= 0.90:
                     continue                    # قرص لا مستطيل/شريط
-                def row_frac(rel: float) -> float:
+                def row_frac(rel: float, rows=rows, h=h, w=w) -> float:
                     return rows[min(h - 1, int(rel * h))] / w
                 if row_frac(0.08) > 0.78 or row_frac(0.92) > 0.78:
                     continue                    # لا تضيّق: زر مدوّر
