@@ -652,7 +652,8 @@ def _disc_components(mask):
         yield x0, y0, w, h, len(comp), crop.sum(axis=1), crop
 
 
-def _avatar_disc_boxes(image, calculator: bool) -> list[dict]:
+def _avatar_disc_boxes(image, calculator: bool,
+                       words: Iterable[dict] = ()) -> list[dict]:
     """أقراص أفاتار بأحرف أولى من البكسل وحده — بلا أي كلمة OCR.
 
     T-03 v1.30.27: قرص فاتح قطره 162 في شبكة مشاركين نجا لأن كشف
@@ -790,11 +791,14 @@ def _avatar_disc_boxes(image, calculator: bool) -> list[dict]:
                        for b in found):
                     continue                    # إزاحة التكميم الثانية
                 found.append(box)
-    # مصفوفة مفاتيح حاسبة بلا سياق OCR: أقراص صغيرة كثيرة منتظمة
-    # الصفوف والقطر — أزرار أرقام لا أفاتارات مشاركين.
+    # مصفوفة مفاتيح حاسبة: أقراص صغيرة كثيرة منتظمة الصفوف والقطر
+    # تحمل أرقامًا/رموز عملية مقروءة OCR داخلها — أزرار لا أفاتارات.
+    # مراجعة PR #133 الثانية: الهندسة وحدها لا تكفي؛ شبكة مشاركين
+    # بستة أقراص صغيرة منتظمة + كلمات حاسبة بجانبها وفوات OCR
+    # للأحرف كانت تُستبعد كلها فيتسرب الأفاتار. الاستبعاد مشروط
+    # بدليل رقم داخل أغلب الأقراص نفسها؛ بلا دليل تُطمس (fail-closed:
+    # طمس زر حاسبة أهون من كشف أحرف مشارك).
     small = [b for b in found if b["_d"] <= 125]
-    # بسياق حاسبة مؤكد يكفي نصف مصفوفة ظاهرة لاستبعاد أزرارها
-    # الصغيرة وحدها؛ الأقراص الكبيرة (بلاطات مشاركين) لا تُستبعد.
     min_keys, min_rows = (6, 2) if calculator else (10, 3)
     if len(small) >= min_keys:
         rows_y: list[float] = []
@@ -802,8 +806,23 @@ def _avatar_disc_boxes(image, calculator: bool) -> list[dict]:
             if not rows_y or b["_cy"] - rows_y[-1] > 0.5 * b["_d"]:
                 rows_y.append(b["_cy"])
         diameters = [b["_d"] for b in small]
+        digit_tokens = []
+        for word in words:
+            token = str(word.get("text", "")).strip()
+            if token and all(ch in "0123456789٠١٢٣٤٥٦٧٨٩.=%+-×x÷⌫"
+                             for ch in token) and any(
+                    ch.isdigit() or ch == "=" for ch in token):
+                digit_tokens.append((
+                    word["left"] + word["width"] / 2,
+                    word["top"] + word["height"] / 2))
+        with_digit = sum(
+            1 for b in small if any(
+                abs(tx - b["_cx"]) <= 0.6 * b["_d"]
+                and abs(ty - b["_cy"]) <= 0.6 * b["_d"]
+                for tx, ty in digit_tokens))
         if len(rows_y) >= min_rows and \
-                max(diameters) <= 1.15 * min(diameters):
+                max(diameters) <= 1.15 * min(diameters) and \
+                with_digit >= 0.6 * len(small):
             found = [b for b in found if b not in small]
     for box in found:
         for key in ("_d", "_cx", "_cy"):
@@ -988,7 +1007,7 @@ def _avatar_initials_boxes(image, words: Iterable[dict]) -> list[dict]:
             box["fill"] = fill
         boxes.append(box)
     # طبقة القرص البكسلية: لا تعتمد على قراءة OCR أصلًا.
-    for disc_box in _avatar_disc_boxes(image, calculator):
+    for disc_box in _avatar_disc_boxes(image, calculator, words):
         dcx = disc_box["left"] + disc_box["width"] / 2
         dcy = disc_box["top"] + disc_box["height"] / 2
         if any(b["left"] <= dcx <= b["left"] + b["width"]

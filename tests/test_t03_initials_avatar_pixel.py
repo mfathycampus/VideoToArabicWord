@@ -160,6 +160,10 @@ def test_calculator_circular_buttons_untouched(tmp_path):
     words = [w("Standard", 90, 60, 130, 30), w("MC", 200, 120, 34, 18),
              w("MR", 420, 120, 34, 18), w("MS", 640, 120, 34, 18),
              w("CE", 860, 120, 34, 18)]
+    # OCR الحقيقي يقرأ أرقام الأزرار نفسها داخل أقراصها.
+    for i, label in enumerate(labels):
+        x, y = 200 + (i % 3) * 220, 180 + (i // 3) * 150
+        words.append(w(label, x + 40, y + 35, 30, 40))
     redact_keyframe(path, words, "Standard MC MR MS CE", strict=True)
     assert path.read_bytes() == before
 
@@ -184,19 +188,49 @@ def test_grid_disc_covered_beside_calculator_context(tmp_path):
 
 
 def test_calculator_keypad_array_without_ocr_untouched(tmp_path):
-    """مصفوفة مفاتيح منتظمة صغيرة بلا OCR — ليست شبكة مشاركين."""
+    """مصفوفة مفاتيح بأرقام مقروءة داخل أقراصها — ليست شبكة مشاركين.
+
+    مراجعة PR #133 الثانية: الهندسة وحدها (أقراص صغيرة منتظمة)
+    لا تستبعد؛ شبكة مشاركين صغيرة الأقراص تشبهها. الاستبعاد بدليل
+    رقم OCR داخل أغلب الأقراص، وبلا دليل تُطمس fail-closed.
+    """
     path = tmp_path / "keypad.png"
     image = Image.new("RGB", (1280, 800), (245, 245, 245))
     draw = ImageDraw.Draw(image)
+    words = []
     for i in range(12):
         x, y = 300 + (i % 3) * 180, 120 + (i // 3) * 160
         draw.ellipse([x, y, x + 100, y + 100], fill=(205, 212, 225))
         draw.text((x + 50, y + 50), str(i % 10), fill=(20, 20, 20),
                   font=font(40), anchor="mm")
+        words.append(w(str(i % 10), x + 38, y + 32, 24, 36))
     image.save(path)
     before = path.read_bytes()
-    redact_keyframe(path, [], "", strict=True)
+    redact_keyframe(path, words, "", strict=True)
     assert path.read_bytes() == before
+
+
+def test_small_avatar_grid_beside_calculator_context_covered(tmp_path):
+    """مراجعة PR #133 الثانية: ستة أقراص أفاتار صغيرة منتظمة في
+    شبكة + كلمات حاسبة بجانبها + فوات OCR للأحرف — كانت تُستبعد
+    كمصفوفة مفاتيح فيتسرب الكل؛ الآن تُغطى الستة."""
+    path = tmp_path / "grid6.png"
+    image = Image.new("RGB", (1600, 900), (24, 24, 28))
+    draw = ImageDraw.Draw(image)
+    colors = [(243, 213, 215), (190, 220, 245), (200, 240, 210),
+              (245, 230, 190), (220, 205, 245), (245, 205, 205)]
+    for i, color in enumerate(colors):
+        x, y = 80 + (i % 3) * 360, 80 + (i // 3) * 360
+        draw.rectangle([x - 40, y - 40, x + 240, y + 240],
+                       fill=(38, 38, 42))
+        draw.ellipse([x, y, x + 100, y + 100], fill=color)
+        draw.text((x + 50, y + 50), "ZQ", fill=(40, 40, 40),
+                  font=font(34), anchor="mm")
+    image.save(path)
+    words = [w("MS", 1300, 80, 34, 18), w("CE", 1380, 80, 34, 18),
+             w("123456789012", 1250, 140, 220, 30),
+             w("+", 1250, 200, 20, 24)]
+    assert len(avatar_initials_boxes(path, words)) >= 6
 
 
 def test_clean_explanation_charts_and_acronym_untouched(tmp_path):
