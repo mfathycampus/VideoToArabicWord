@@ -162,19 +162,44 @@ def apply_edits(job_dir: Path, edits: Dict[int, str], editor: str = "") -> int:
     return len(changes)
 
 
-def replace_everywhere(job_dir: Path, find: str, replace: str,
-                       whole_word: bool = True, editor: str = "") -> int:
-    """يستبدل مصطلحًا في كل المقاطع — اسم أخطأه النموذج في المحاضرة كلّها."""
+def replace_in_texts(texts: Dict[int, str], find: str, replace: str,
+                     whole_word: bool = True) -> Dict[int, str]:
+    """استبدال في نصوص معطاة بلا كتابة — مسودة المحرّر قبل الحفظ (D-266).
+
+    يعيد ``{رقم المقطع: النصّ الجديد}`` للمتغيّر فقط. الكتابة على القرص
+    لا تحدث إلا بـ``apply_edits`` عند ضغط «حفظ» صراحةً، فلا حفظ تلقائي
+    خفي ولا لمس لطابع المهمّة قبل قرار العميل.
+    """
     find = _normalize(find)
     if not find:
         raise TranscriptEditError("اكتب ما يُستبدل.")
     pattern = re.compile(
         (r"(?<!\w)" + re.escape(find) + r"(?!\w)") if whole_word else re.escape(find))
     edits = {}
-    for row in load_segments(job_dir):
-        new = pattern.sub(lambda _m: replace, row.text)
-        if new != row.text:
-            edits[row.id] = new
+    for segment_id, text in texts.items():
+        new = pattern.sub(lambda _m: replace, text)
+        if new != text:
+            edits[segment_id] = new
+    return edits
+
+
+def original_texts(job_dir: Path) -> Dict[int, str]:
+    """نصّ كل مقطع كما كتبه النموذج — للتراجع كمسودة قبل الحفظ (D-266)."""
+    job_dir = Path(job_dir)
+    original_path = job_dir / EDITS_DIR / ORIGINAL_FILE
+    if original_path.exists():
+        original = TranscriptionResult(
+            **json.loads(original_path.read_text(encoding="utf-8")))
+        return {s.id: s.text_clean or s.text_raw for s in original.segments}
+    return {row.id: row.text for row in load_segments(job_dir)}
+
+
+def replace_everywhere(job_dir: Path, find: str, replace: str,
+                       whole_word: bool = True, editor: str = "") -> int:
+    """يستبدل مصطلحًا في كل المقاطع — اسم أخطأه النموذج في المحاضرة كلّها."""
+    edits = replace_in_texts(
+        {row.id: row.text for row in load_segments(job_dir)},
+        find, replace, whole_word)
     return apply_edits(job_dir, edits, editor) if edits else 0
 
 

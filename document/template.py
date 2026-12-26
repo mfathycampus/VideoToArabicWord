@@ -230,7 +230,8 @@ def _field(paragraph, instruction: str, placeholder: str = "",
     run = paragraph.add_run()
     begin = OxmlElement("w:fldChar")
     begin.set(qn("w:fldCharType"), "begin")
-    begin.set(qn("w:dirty"), "true")
+    # D-245: لا w:dirty — الحقل «المتسخ» مع updateFields يطلق حوار Word
+    # «fields that may refer to other files» عند أول فتح عند العميل.
     instruction_element = OxmlElement("w:instrText")
     instruction_element.set(qn("xml:space"), "preserve")
     instruction_element.text = instruction
@@ -589,14 +590,18 @@ def add_figure_index(document: Document, theme: Theme,
 def add_sequence_number(paragraph, identifier: str, theme: Theme,
                         size_pt: float = 9.5, fallback: int = 1,
                         color: Optional[RGBColor] = None):
-    """رقم شكل محسوب بحقل ``SEQ`` بدل رقم نصّي ثابت.
+    """رقم شكل نصّي ثابت (D-245) — لا حقل ``SEQ``.
 
-    الرقم النصّي يبدو صحيحًا لكنه لا يُبنى منه فهرس أشكال، ويصير خاطئًا
-    لحظة أن يحذف المستخدم صورة من المستند. حقل SEQ يعيد الترقيم تلقائيًا
-    ويغذّي ``add_figure_index``.
+    حقل SEQ مع ``w:updateFields`` أطلق حوار Word الإنجليزي «This document
+    contains fields that may refer to other files» عند أول فتح عند عميل
+    الجهاز الثالث (2026-12-26، وتأكد مجددًا بعد إعادة التثبيت ~17:13).
+    فهرس الأشكال عندنا يُبنى صراحة في ``add_figure_index`` بمداخل PAGEREF
+    على علامات ``_MaeenFigN`` ولا يحتاج SEQ أصلًا؛ الثمن المعلن: حذف صورة
+    يدويًا في Word لا يعيد ترقيم الباقي تلقائيًا.
     """
-    return _field(paragraph, f" SEQ {identifier} \\* ARABIC ",
-                  str(fallback), theme, size_pt, color)
+    run = paragraph.add_run(str(fallback))
+    style_ltr_run(run, theme.font, size_pt, color=color)
+    return run
 
 
 def _modernize_compatibility(document: Document) -> None:
@@ -633,28 +638,6 @@ def _modernize_compatibility(document: Document) -> None:
         elif name == "doNotFlipMirrorIndents":
             setting.set(qn("w:val"), "0")
 
-
-def _update_fields_on_open(document: Document) -> None:
-    """Word يحدّث الحقول (PAGEREF/SEQ/PAGE) عند فتح المستند.
-
-    بلا هذا يرى من يفتح DOCX أرقامًا نائبة («…») في الفهرس حتى يضغط
-    F9 بنفسه. LibreOffice يحدّثها عند التحويل أصلًا.
-    """
-    settings = document.settings.element
-    if settings.find(qn("w:updateFields")) is not None:
-        return
-    element = OxmlElement("w:updateFields")
-    element.set(qn("w:val"), "true")
-    # موضعه في مخطط CT_Settings قبل hdrShapeDefaults وcompat وما بعدهما
-    settings.insert_element_before(
-        element, "w:hdrShapeDefaults", "w:footnotePr", "w:endnotePr",
-        "w:compat", "w:docVars", "w:rsids", "w:mathPr",
-        "w:uiCompat97To2003", "w:attachedSchema", "w:themeFontLang",
-        "w:clrSchemeMapping", "w:doNotIncludeSubdocsInStats",
-        "w:doNotAutoCompressPictures", "w:forceUpgrade", "w:captions",
-        "w:readModeInkLockDown", "w:smartTagType", "w:schemaLibrary",
-        "w:shapeDefaults", "w:doNotEmbedSmartTags", "w:decimalSymbol",
-        "w:listSeparator")
 
 
 def _font_fallback(document: Document, theme: Theme) -> None:
@@ -698,7 +681,9 @@ def _font_fallback(document: Document, theme: Theme) -> None:
 
 def configure_page(document: Document, theme: Theme) -> None:
     _modernize_compatibility(document)
-    _update_fields_on_open(document)
+    # D-245: لا w:updateFields — هو مشغّل حوار Word عند أول فتح. حقول
+    # PAGEREF/PAGE الباقية يحدّثها LibreOffice عند تحويل PDF وWord عند
+    # الطباعة/F9، وأرقام الأشكال ثابتة نصيًا فلا تحتاج تحديثًا.
     _font_fallback(document, theme)
     section = document.sections[0]
     set_section_rtl(section)

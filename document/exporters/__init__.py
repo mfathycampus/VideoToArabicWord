@@ -55,6 +55,13 @@ class ExportContext:
         return bool(getattr(self.document_config, "anonymize_names", True))
 
     @property
+    def show_screen_text(self) -> bool:
+        # D-234: HTML كان يعرض «نصّ الشاشة» دائمًا متجاهلًا المفتاح
+        # الذي يحترمه Word — إطفاؤه يعني صفر نص شاشة في كل صيغة.
+        return bool(getattr(self.document_config,
+                            "show_screen_text", False))
+
+    @property
     def withhold(self) -> bool:
         return bool(getattr(self.document_config,
                             "withhold_sensitive_screens", True))

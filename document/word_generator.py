@@ -429,6 +429,14 @@ class DocumentGenerator:
                                  self.theme.font, self.theme.body_pt + 1,
                                  color=self.theme.muted)
 
+            # قسم فيه شكلان فأكثر: سقف ارتفاع أصغر لكل شكل حتى لا
+            # يُدفع الثاني وحده لصفحة تالية ويترك نصف صفحة أبيض
+            # (D-270: صفحتا 2 و3 بفراغ كبير أسفلهما). الشكل الوحيد
+            # في قسمه يبقى بسقف الإعداد كاملًا لقابلية القراءة.
+            figure_count = sum(1 for b in section.blocks
+                               if b.kind == "figure")
+            figure_cap = (min(self.config.max_image_height_inches, 2.75)
+                          if figure_count > 1 else None)
             step_number = 0
             for position, block in enumerate(section.blocks):
                 if block.kind == "step":
@@ -452,7 +460,8 @@ class DocumentGenerator:
                         logger.warning(f"صورة مفقودة: {block.image_filename}")
                         continue
                     figure_number += 1
-                    self._add_figure(document, path, block, figure_number)
+                    self._add_figure(document, path, block, figure_number,
+                                     max_height=figure_cap)
                 elif block.kind == "bullets":
                     for item in block.bullets:
                         bullet = document.add_paragraph(style="List Bullet")
@@ -543,7 +552,8 @@ class DocumentGenerator:
         if inferred:
             self._review_mark(paragraph)
 
-    def _add_figure(self, document, path: Path, block, number: int) -> None:
+    def _add_figure(self, document, path: Path, block, number: int,
+                    max_height: Optional[float] = None) -> None:
         """الصورة + تسمية واحدة تحمل الرقم والتوقيت.
 
         فقرة توقيت منفصلة كانت تضخّم مجموعة الشكل، فتُدفع المجموعة كاملة
@@ -555,7 +565,7 @@ class DocumentGenerator:
         paragraph.paragraph_format.keep_with_next = True
         run = paragraph.add_run()
 
-        width, height = self._fit(path)
+        width, height = self._fit(path, max_height=max_height)
         # لا تضمين خامًا أبدًا: إعادة الترميز تجرّد EXIF/البيانات الوصفية
         # ولو وصلت الصورة من خارج بوابة pipeline. الفشل fail-closed —
         # صورة لا تُقرأ لا تخرج ببياناتها، والمستند لا يكتمل بصمت ناقصًا.
@@ -625,10 +635,12 @@ class DocumentGenerator:
             add_mixed_text(ocr_note, ocr_text, self.theme.font, 9.0,
                            color=self.theme.muted)
 
-    def _fit(self, path: Path) -> tuple[float, float]:
+    def _fit(self, path: Path,
+             max_height: Optional[float] = None) -> tuple[float, float]:
         """يلائم الصورة داخل صندوق الصفحة مع الحفاظ على النسبة."""
         max_width = self.config.max_image_width_inches
-        max_height = self.config.max_image_height_inches
+        if max_height is None:
+            max_height = self.config.max_image_height_inches
         try:
             with Image.open(path) as image:
                 width_px, height_px = image.size

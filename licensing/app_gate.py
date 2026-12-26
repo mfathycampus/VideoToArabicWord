@@ -132,37 +132,51 @@ def is_free() -> bool:
     return current_tier() == "free"
 
 
-def managed_credit_exhausted(known_minutes) -> bool:
-    """رصيد مُدار معروف أنه صفر يمنع معالجة AI جديدة، لا المحلية.
+_MANAGED_CREDIT_TIERS = ("free", "managed", "education")
 
-    ``None`` يعني لم يُقرأ بعد فلا نختلق نفادًا؛ الخادم هو الحسم عند
-    النداء. الصفر الصريح وحده يوقف البدء قبل إضاعة التفريغ.
+
+def managed_credit_unknown(known_minutes, stale: bool = False) -> bool:
+    """رصيد مُدار بلا قراءة حديثة صالحة: غير مقروء أو آخر معروف قديم.
+
+    D-214: مهمة 31 دقيقة بدأت برصيد «آخر معروف» 30 بعد فشل قراءة
+    شبكي ووصلت 12٪ قبل الإلغاء — آخر معروف للعرض موسومًا فقط، لا
+    إذن بدء. باقة بلا رصيد مُدار لا تُمنع بهذا الحارس.
     """
-    if current_tier() not in ("free", "managed", "education"):
+    if current_tier() not in _MANAGED_CREDIT_TIERS:
         return False
-    try:
-        return known_minutes is not None and float(known_minutes) <= 0
-    except (TypeError, ValueError):
-        return False
+    return bool(stale) or client.valid_credit_minutes(known_minutes) is None
 
 
-def managed_credit_insufficient(known_minutes, needed_minutes) -> bool:
-    """رصيد معروف لا يكفي مدة المهمة يمنع بدءها قبل إضاعة التفريغ.
+def managed_credit_exhausted(known_minutes, stale: bool = False) -> bool:
+    """يمنع بدء معالجة مُدارة جديدة، لا المحلية: نفاد أو رصيد غير معروف.
 
-    الصفر وحده كان يوقف البدء: مجانية تبقّى لها 5 دقائق تبدأ فيديو
-    24 دقيقة ثم تموت المعالجة المُدارة في المنتصف. ``None`` (رصيد
-    لم يُقرأ) أو مدة مجهولة لا يختلقان منعًا؛ الخادم هو الحسم عند
-    النداء. باقة بلا رصيد مُدار (الأساسية) لا تُمنع بهذا الحارس.
+    Fail-closed (D-214): ``None``/قيمة شاذة/قراءة قديمة (``stale``)
+    تمنع البدء صفر خصم حتى تنجح قراءة حديثة، بدل البدء ثم الموت
+    في المنتصف أو تجاوز حد الباقة المعلن.
     """
-    if current_tier() not in ("free", "managed", "education"):
+    if current_tier() not in _MANAGED_CREDIT_TIERS:
         return False
-    try:
-        if known_minutes is None or needed_minutes is None:
-            return False
-        needed = float(needed_minutes)
-        return needed > 0 and float(known_minutes) < needed
-    except (TypeError, ValueError):
+    if managed_credit_unknown(known_minutes, stale):
+        return True
+    return client.valid_credit_minutes(known_minutes) <= 0
+
+
+def managed_credit_insufficient(known_minutes, needed_minutes,
+                                stale: bool = False) -> bool:
+    """رصيد لا يكفي مدة المهمة — أو غير معروف — يمنع بدءها قبل التفريغ.
+
+    Fail-closed (D-214): رصيد غير مقروء/قديم أو مدة مهمة مجهولة
+    يمنعان المُدارة (المحلية متاحة) لأن حد الدقائق المعلن صارم:
+    30 تعني 30. باقة بلا رصيد مُدار (الأساسية) لا تُمنع بهذا الحارس.
+    """
+    if current_tier() not in _MANAGED_CREDIT_TIERS:
         return False
+    if managed_credit_unknown(known_minutes, stale):
+        return True
+    needed = client.valid_credit_minutes(needed_minutes)
+    if needed is None or needed <= 0:
+        return True
+    return client.valid_credit_minutes(known_minutes) < needed
 
 
 def entitlements() -> dict:

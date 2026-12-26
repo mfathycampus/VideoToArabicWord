@@ -102,11 +102,25 @@ def _destination_id(settings) -> str:
     return f"{getattr(settings, 'provider', '')}@{host}"
 
 
+def _translation_destination_id(config) -> str:
+    document = getattr(config, "document", None)
+    if not (getattr(document, "translate_to", None) or []):
+        return ""
+    try:
+        from ai.translation_provider import resolve_translation_service
+
+        service = resolve_translation_service(config)
+        return _destination_id(service.settings) if service.available else ""
+    except Exception:
+        return ""
+
+
 def cloud_egress_labels(config) -> dict:
     """كل مسار سيغادر الجهاز في هذه المهمة: صياغة/دراسة/ترجمة.
 
-    الترجمة تستعمل مزوّد الحزمة التعليمية حتى لو الحزمة معطّلة،
-    فتُحسب من إعداد الدراسة متى طُلبت لغات ترجمة.
+    الترجمة تُحسب من خدمتها الفعلية (D-273: حزمة تعليمية ← صياغة
+    مفعّلة ← «معين المُدار») لا من إعداد الدراسة وحده؛ وإلا أُعلنت
+    وجهة محلية بينما يخرج النص سحابيًا، أو العكس.
     """
     labels: dict[str, Optional[str]] = {
         "rewrite": None, "study": None, "translation": None}
@@ -118,8 +132,20 @@ def cloud_egress_labels(config) -> dict:
         labels["study"] = _settings_label(study)
     document = getattr(config, "document", None)
     targets = getattr(document, "translate_to", []) or []
-    if targets and study is not None:
-        labels["translation"] = _settings_label(study)
+    if targets:
+        try:
+            from ai.translation_provider import resolve_translation_service
+
+            service = resolve_translation_service(config)
+            if service.available:
+                labels["translation"] = _settings_label(service.settings)
+            elif study is not None:
+                # لا خدمة متاحة: التحذير قبل البدء يوقف/يلغي الترجمة،
+                # لكن الموافقة لا تُخفي الوجهة المقصودة إن توفرت.
+                labels["translation"] = _settings_label(study)
+        except Exception:
+            labels["translation"] = (
+                _settings_label(study) if study is not None else None)
     return labels
 
 
@@ -139,6 +165,9 @@ def egress_fingerprint(config, labels: dict) -> str:
         "destinations": {
             "rewrite": _destination_id(getattr(config, "rewrite", None)),
             "study": _destination_id(getattr(config, "study", None)),
+            # وجهة الترجمة الفعلية قد تختلف عن الدراسة (D-273)؛
+            # تغيّرها يعيد سؤال الموافقة.
+            "translation": _translation_destination_id(config),
         },
         "images": False,
         "screen_text": True,

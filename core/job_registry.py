@@ -55,15 +55,25 @@ class JobSummary:
         return self.status == "completed"
 
     @property
+    def is_cancelled(self) -> bool:
+        return self.status in ("cancelled", "cancel_requested")
+
+    @property
     def can_resume(self) -> bool:
-        """قابلة للمتابعة: توقّفت قبل الاكتمال ومصدرها ما زال موجودًا."""
+        """قابلة للمتابعة: توقّفت قبل الاكتمال ومصدرها ما زال موجودًا.
+
+        D-252: الملغاة لا تُستأنف ولا تُبنى ولا تُصحَّح من «المهام
+        السابقة» — أزرارها كانت مفعّلة عند 5% فتوحي بعملٍ ممكن.
+        """
         return (not self.is_guide and not self.is_complete
+                and not self.is_cancelled
                 and self.source is not None and self.source.exists())
 
     @property
     def can_edit_transcript(self) -> bool:
         """لها تفريغٌ محفوظ يُصحَّح ثم يُعاد البناء منه (1.25.0)."""
-        return not self.is_guide and (self.job_dir / "transcription.json").exists()
+        return (not self.is_guide and not self.is_cancelled
+                and (self.job_dir / "transcription.json").exists())
 
     @property
     def can_rebuild(self) -> bool:
@@ -73,7 +83,7 @@ class JobSummary:
         """
         if self.is_guide:
             return (self.job_dir / "guide.json").exists()
-        return (self.job_dir / "plan.json").exists()
+        return not self.is_cancelled and (self.job_dir / "plan.json").exists()
 
 
 #: ما يُرتَّب به ما لا وقت له: أقدم من أي مهمة.
@@ -131,6 +141,10 @@ def read_job(job_dir: Path) -> Optional[JobSummary]:
         updated_at = datetime.fromisoformat(updated) if updated else None
     except ValueError:
         updated_at = None
+    if updated_at is not None and updated_at.tzinfo is not None:
+        # D-252: الحالة تُكتب UTC والعرض كان يطبعها خامًا فتأخرت
+        # «آخر تحديث» 3 ساعات عن الرياض — تُحوَّل لمحلي الجهاز.
+        updated_at = updated_at.astimezone()
 
     document = None
     artifacts = state.get("artifacts")

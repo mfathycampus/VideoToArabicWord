@@ -130,7 +130,7 @@ class RewritePanelMixin:
         form.addRow(self.api_version_label, self.api_version_input)
 
         self.model_vision_check = QCheckBox(
-            "النموذج يقرأ الصور (يلزم للدليل المصوّر من لقطات الشاشة)")
+            "النموذج يقرأ الصور — معطّل افتراضيًا؛ تفعيله يعني إرسال لقطات الشاشة إلى خادم الجهة")
         self.model_vision_check.setChecked(bool(rewrite.model_supports_images))
         self.model_vision_check.toggled.connect(
             lambda on: self._set_rewrite_field("model_supports_images", bool(on)))

@@ -208,6 +208,16 @@ _JS = """
     for(var k in links) links[k].classList.remove('hidden');
     note.textContent='';
   }
+  // صياغة العدد عربيًّا: مفرد/مثنى/جمع قلّة (3–10 «فقرات») ثم مفرد
+  // منصوب فوق العشرة — «3 فقرة» التي ظهرت حيًّا على v1.30.29 خطأ (D-272).
+  function hitsNote(hits){
+    if(!hits) return 'لا نتائج.';
+    if(hits===1) return 'مطابقات في فقرة واحدة';
+    if(hits===2) return 'مطابقات في فقرتين';
+    var rest=hits%100;
+    if(rest>=3 && rest<=10) return 'مطابقات في '+hits+' فقرات';
+    return 'مطابقات في '+hits+' فقرة';
+  }
   var timer=null;
   if(box) box.addEventListener('input',function(){
     clearTimeout(timer); timer=setTimeout(run,140);
@@ -256,7 +266,7 @@ _JS = """
       chapters.forEach(function(c){ c.classList.remove('hidden'); });
       for(var k2 in links) links[k2].classList.remove('hidden');
     }
-    note.textContent = hits ? ('مطابقات في '+hits+' فقرة') : 'لا نتائج.';
+    note.textContent = hitsNote(hits);
   }
   function escapeHtml(s){
     return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -350,7 +360,8 @@ def _review_mark(block: DocumentBlock) -> str:
 
 def _render_block(block: DocumentBlock, images_dir: Path,
                   embed: object, step_number: int = 0,
-                  link_prefix: str = "keyframes") -> str:
+                  link_prefix: str = "keyframes",
+                  show_screen_text: bool = False) -> str:
     if block.kind == "paragraph":
         text = (block.text or "").strip()
         if not text:
@@ -372,7 +383,8 @@ def _render_block(block: DocumentBlock, images_dir: Path,
         return f'<blockquote data-searchable>{_esc(text)}</blockquote>'
 
     if block.kind == "figure":
-        return _render_figure(block, images_dir, embed, link_prefix)
+        return _render_figure(block, images_dir, embed, link_prefix,
+                              show_screen_text)
 
     if block.kind == "step":
         text = (block.text or "").strip()
@@ -395,7 +407,8 @@ def _render_block(block: DocumentBlock, images_dir: Path,
 
 
 def _render_figure(block: DocumentBlock, images_dir: Path,
-                   embed: object, link_prefix: str = "keyframes") -> str:
+                   embed: object, link_prefix: str = "keyframes",
+                   show_screen_text: bool = False) -> str:
     if not block.image_filename:
         return ""
     from document.privacy import safe_image_path, scrub_value
@@ -409,7 +422,8 @@ def _render_figure(block: DocumentBlock, images_dir: Path,
             return ""
         logger.warning(f"صورة مفقودة في HTML: {block.image_filename}")
         caption = scrub_value(block.caption or "").strip()
-        ocr = scrub_value(block.ocr_text or "").strip()
+        ocr = (scrub_value(block.ocr_text or "").strip()
+               if show_screen_text else "")
         if not caption and not ocr:
             return ""
         return ('<figure><figcaption><span data-searchable>'
@@ -436,13 +450,18 @@ def _render_figure(block: DocumentBlock, images_dir: Path,
     caption = scrub_value(block.caption or "").strip()
     # النصّ البديل ليس التسمية: التسمية قد تكون فارغة، والبديل لا يكون
     # فارغًا أبدًا (WCAG 1.1.1) — انظر ``document/alt_text``.
-    alt = describe(block, block.image_id)
+    # إطفاء إظهار نص الشاشة يسري على النص البديل أيضًا (D-234):
+    # لا يخرج نص الشاشة من باب alt وهو مطفأ من باب details.
+    alt_block = block if show_screen_text else block.model_copy(
+        update={"ocr_text": ""})
+    alt = describe(alt_block, block.image_id)
     parts = [f'<figure><img loading="lazy" src="{_esc(src)}" alt="{_esc(alt)}">']
     if caption or block.timestamp is not None:
         parts.append('<figcaption><span data-searchable>'
                      f'{_esc(caption)}</span> {_stamp_button(block.timestamp)}'
                      '</figcaption>')
-    ocr = scrub_value(block.ocr_text or "").strip()
+    ocr = (scrub_value(block.ocr_text or "").strip()
+           if show_screen_text else "")
     if ocr:
         # نصّ الشاشة قابل للبحث لكنه مطويّ: هو مادة بحثٍ لا مادة قراءة،
         # وبسطُه يُغرق الصفحة بنصٍّ آليٍّ متقطّع.
@@ -478,6 +497,19 @@ def _render_facts(ctx: ExportContext) -> str:
                  f"مدة الملف الأصلي: {seconds_to_display(meta.duration_seconds)}"]
     else:
         facts = [f"المدة: {seconds_to_display(meta.duration_seconds)}"]
+    # مدة الوسائط تشمل ذيل صمت بعد آخر كلام، وملفات الترجمة تنتهي عند
+    # آخر كلام بحقّ. فارق صامت بين الرقمين يبدو للعميل خطأً في أحد
+    # المخرجين (D-274: مدة 34ث وآخر بطاقة 27.5ث)؛ يُفسَّر هنا حيث
+    # يُرى، ولا تُمدّ بطاقة ترجمة فوق صمت لتطابق الرقم.
+    segments = getattr(ctx.transcript, "segments", None) or []
+    speech_end = max(
+        (float(segment.end) for segment in segments
+         if segment.end is not None),
+        default=None)
+    if (speech_end is not None
+            and meta.duration_seconds - speech_end >= 2.0):
+        facts.append(
+            f"الكلام حتى {seconds_to_display(speech_end)}")
     return "".join(f'<span>{_esc(f)}</span>' for f in facts)
 
 
@@ -528,7 +560,7 @@ def render_html(ctx: ExportContext) -> str:
             if block.kind == "step":
                 step += 1
             rendered.append(_render_block(block, ctx.images_dir, embed, step,
-                                      link_prefix))
+                                      link_prefix, ctx.show_screen_text))
         blocks = "".join(rendered)
         summary = (section.summary or "").strip()
         body.append(

@@ -461,8 +461,15 @@ class ScreenGuideDialog(QDialog):
         self.journey_list.blockSignals(True)
         self.journey_list.clear()
         for journey in guide.journeys():
+            # D-259: العدّ الفعلي بعد حذف المراجعة لا كل المسجَّل —
+            # القائمة قالت 4 والمستند المحفوظ 3 فبدت المراجعة كاذبة.
+            edits = guide.edits.get(journey.id, {})
+            effective = sum(
+                1 for step in journey.recording.steps
+                if not (edits.get(str(step.index))
+                        and edits[str(step.index)].deleted))
             item = QListWidgetItem(
-                f"{journey.recording.title}  ({len(journey.recording.steps)})")
+                f"{journey.recording.title}  ({effective})")
             item.setData(Qt.ItemDataRole.UserRole, journey.id)
             self.journey_list.addItem(item)
         self.journey_list.blockSignals(False)
@@ -527,7 +534,12 @@ class ScreenGuideDialog(QDialog):
             item.setData(Qt.ItemDataRole.UserRole, (step.index, text))
             item.setToolTip(f"النصّ المولَّد: {text}")
             self.steps_table.setItem(row_i, 0, item)
-            self.steps_table.setVerticalHeaderItem(row_i, QTableWidgetItem(str(step.index)))
+            # المحذوفة تبقى في الجدول للتراجع عن حذفها، موسومةً لا
+            # مخفية: الجدول يطابق المحفوظ وسبب اختلاف العدّ ظاهر.
+            self.steps_table.setVerticalHeaderItem(
+                row_i, QTableWidgetItem(
+                    f"{step.index} (محذوفة)" if edit and edit.deleted
+                    else str(step.index)))
             for col, flag in ((1, bool(edit and edit.no_picture)),
                               (2, bool(edit and edit.deleted))):
                 cell = QTableWidgetItem()

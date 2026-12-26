@@ -285,11 +285,13 @@ def process_once(inbox: Path, output_dir: Path,
         error = (result.error or "")[:300]
         for root in (str(output_dir), str(inbox)):
             error = error.replace(root, "…")
+        skipped = bool(getattr(result, "skipped_duplicate", False))
         state.mark(key, ok=result.ok, name=result.source.name,
                    output=result.output.name if result.output else "",
-                   error=error)
+                   error=error, ignored=skipped)
         _say(on_event,
-             ("✓ " if result.ok else "✗ ") + result.source.name
+             ("✓ " if result.ok else "⏭ " if skipped else "✗ ")
+             + result.source.name
              + ("" if result.ok else f" — {result.error}"))
         if result.ok:
             done.append(result.source)

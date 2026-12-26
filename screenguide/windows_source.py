@@ -41,9 +41,13 @@ from screenguide.model import (
     ScreenEventSource,
     ScreenTarget,
     ScreenWindow,
+    capture_rect,
 )
 
 logger = logging.getLogger(__name__)
+
+#: مهلة استقرار إطار المفتاح قبل الالتقاط (D-259) — على خيط الالتقاط.
+KEY_SETTLE_SECONDS = 0.35
 
 # وحدة ويندوز وحدها: لا يستوردها شيء على غيره (``screen_guide_supported``)،
 # وكانت تسقط هنا أصلًا عند ``ctypes.WinDLL``. والتأكيد يخبر mypy أن بقية
@@ -459,7 +463,17 @@ def monitor_rect(*, point: tuple[int, int] | None = None, hwnd: Any = None) -> w
     info = MONITORINFO()
     info.cbSize = ctypes.sizeof(MONITORINFO)
     user32.GetMonitorInfoW(handle, ctypes.byref(info))
-    return info.rcMonitor
+    # D-259/D-260: منطقة العمل لا الشاشة كلها — شريط المهام بأفاتاره
+    # وأسماء تطبيقاته خارج كل لقطة، إلا فعلًا على الشريط نفسه.
+    chosen = capture_rect(
+        (info.rcMonitor.left, info.rcMonitor.top,
+         info.rcMonitor.right, info.rcMonitor.bottom),
+        (info.rcWork.left, info.rcWork.top,
+         info.rcWork.right, info.rcWork.bottom),
+        point)
+    rect = wt.RECT()
+    rect.left, rect.top, rect.right, rect.bottom = chosen
+    return rect
 
 
 class BITMAPINFOHEADER(ctypes.Structure):
@@ -1235,6 +1249,12 @@ class WindowsScreenRecorder(ScreenEventSource):
                 self._typing_hwnd = None
                 return
             self._typing_hwnd = foreground if record == "type" else None
+            # D-259: إطار المفتاح لحظة الضغط يسبق ردّ البرنامج فتُظهر
+            # صورة الإدخال تظليل الخطوة السابقة (Seven بدل +/5 في
+            # T-61). مهلة استقرار قصيرة على خيط الالتقاط وحده — لا
+            # الخطّاف — حتى يظهر أثر المفتاح في صورته. النقرة تبقى
+            # قبل ردّ البرنامج قصدًا: صورتها تُظهر الهدف قبل فعله.
+            time.sleep(KEY_SETTLE_SECONDS)
             rect = monitor_rect(hwnd=foreground)
             frame = grab(rect)
             caret = _caret(foreground)

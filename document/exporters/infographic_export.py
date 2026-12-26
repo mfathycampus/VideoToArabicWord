@@ -103,6 +103,11 @@ def export(ctx: ExportContext) -> Optional[Path]:
     check_cancel(ctx.cancel_token)
     ctx = sanitized_context(ctx)
     poster = build_poster(ctx.plan, Path(ctx.images_dir))
+    if poster is not None and ctx.document_config is not None:
+        # D-262: نفس شعار بقية المخرجات، مضمَّنًا بلا EXIF.
+        from document.branding import logo_data_uri
+
+        poster.logo_data_uri = logo_data_uri(ctx.document_config, dark=True)
     if poster is None:
         logger.info("لا أقسام في الخطة — يُتخطّى الإنفوجرافيك.")
         return None

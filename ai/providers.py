@@ -1131,26 +1131,26 @@ class CompatPreset:
     label: str
     base_url: str
     model_hint: str          # مثالٌ يظهر في الحقل الفارغ — الأسماء تتغيّر، فلا تُفرض
-    vision: bool = True
+    vision: bool = False  # T-56 fail-closed: لا صورة لمزوّد سحابي افتراضيًا
     key_hint: str = ""
 
 
 #: 1.21.0. العنوان يُملأ تلقائيًّا، واسم النموذج من حساب الجهة.
 COMPAT_PRESETS = (
-    CompatPreset("openai", "OpenAI", "https://api.openai.com/v1",
-                 "gpt-4o-mini", True, "sk-…"),
-    CompatPreset("gemini", "Google Gemini",
+    CompatPreset("openai", "مزوّد متوافق — خيار 1", "https://api.openai.com/v1",
+                 "", False, ""),
+    CompatPreset("gemini", "مزوّد متوافق — خيار 2",
                  "https://generativelanguage.googleapis.com/v1beta/openai",
-                 "gemini-2.5-flash", True, "AIza…"),
-    CompatPreset("mistral", "Mistral", "https://api.mistral.ai/v1",
-                 "mistral-large-latest", False),
-    CompatPreset("groq", "Groq", "https://api.groq.com/openai/v1",
-                 "llama-3.3-70b-versatile", False, "gsk_…"),
-    CompatPreset("deepseek", "DeepSeek", "https://api.deepseek.com",
-                 "deepseek-chat", False, "sk-…"),
-    CompatPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1",
-                 "openai/gpt-4o-mini", True, "sk-or-…"),
-    CompatPreset("custom", "خادم آخر (عنوان مخصّص)", "", "", True),
+                 "", False, ""),
+    CompatPreset("mistral", "مزوّد متوافق — خيار 3", "https://api.mistral.ai/v1",
+                 "", False),
+    CompatPreset("groq", "مزوّد متوافق — خيار 4", "https://api.groq.com/openai/v1",
+                 "", False, ""),
+    CompatPreset("deepseek", "مزوّد متوافق — خيار 5", "https://api.deepseek.com",
+                 "", False, ""),
+    CompatPreset("openrouter", "مزوّد متوافق — خيار 6", "https://openrouter.ai/api/v1",
+                 "", False, ""),
+    CompatPreset("custom", "خادم آخر (عنوان مخصّص)", "", "", False),
 )
 
 

@@ -362,6 +362,10 @@ def scrub_title(text: str, names: Iterable[str] = (), *,
     """عنوان رحلة كتبه المستخدم: يُنقّى منه اسم مكتشف/معروف الشكل فقط.
 
     العنوان النظيف يبقى حرفيًّا (به تُطابَق الرحلة عند إعادة التسجيل).
+    D-259: تخمين الأسماء هنا أكل «أيمن واختصار» من عنوان كتبه صاحبه
+    («نقر مزدوج وأيمن واختصار نظيف» صار «نقر») — «أيمن» اسمٌ وكلمة
+    وصف معًا. العنوان نصّ صاحبه لا نصّ شاشة: يُنقّى منه المكتشف في
+    اللقطات والحساس الشكل (بريد/رقم/سر) وحدهما، لا المخمَّن.
     """
     raw = " ".join(str(text or "").split())
     if not raw:
@@ -371,7 +375,7 @@ def scrub_title(text: str, names: Iterable[str] = (), *,
 
     known = [n for n in names if n and n.strip()]
     clean = scrub_names_from_text(raw, known) if known else raw
-    clean = scrub_sensitive_text(clean, known, detect_names=True)
+    clean = scrub_sensitive_text(clean, known, detect_names=False)
     clean = _PLACEHOLDER.sub("…", clean)
     clean = " ".join(clean.split()).strip(" -–—|·:،,")
     if clean == raw:

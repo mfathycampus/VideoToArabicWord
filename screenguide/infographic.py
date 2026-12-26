@@ -75,6 +75,9 @@ class Poster:
     start: List[str] = field(default_factory=list)
     results: List[str] = field(default_factory=list)
     footer: str = ""
+    #: D-262: شعار المخرجات المختار مضمَّنًا — الإنفوجرافيك كان
+    #: المخرج الوحيد بلا شعار فعلي رغم وعد «شعار المستندات والمخرجات».
+    logo_data_uri: str = ""
     version: str = ""
     made_on: Optional[date] = None
     #: نُقّي بهذا الإعداد أصلًا فلا تُعاد تنقيته (صور ونصوص) كل مخرج.
@@ -289,6 +292,7 @@ def poster_html(poster: Poster, *, anonymize: bool = True) -> str:
 <style>{_CSS.replace('__COLS__', str(cols))}</style></head>
 <body><div class="poster">
 <header>
+  {f'<img class="logo" src="{poster.logo_data_uri}" alt="">' if poster.logo_data_uri.startswith("data:image/") else ''}
   <div class="kicker">{'دليل خطوة بخطوة' if ar else 'Step-by-step guide'}</div>
   <h1>{_e(poster.title)}</h1>
   <div class="chips">{chips}</div>
@@ -321,6 +325,8 @@ body {{ max-width:1600px; margin:0 auto; color:#0f172a;
 header {{ position:relative; overflow:hidden; color:#fff; padding:54px 72px 58px;
          background:linear-gradient(135deg,{INK} 0%,{DEEP} 45%,{ACCENT} 75%,#14B8A6 100%); }}
 .kicker {{ font-size:20px; font-weight:600; opacity:.85; }}
+.logo {{ display:block; max-height:84px; max-width:320px; margin-bottom:18px;
+         background:rgba(255,255,255,.92); border-radius:14px; padding:8px 14px; }}
 h1 {{ font-size:54px; font-weight:800; line-height:1.3; margin-top:8px; overflow-wrap:anywhere; }}
 .chips {{ display:flex; flex-wrap:wrap; gap:12px; margin-top:20px; }}
 .chip {{ font-size:20px; padding:7px 18px; border-radius:999px; max-width:100%;

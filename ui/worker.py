@@ -24,8 +24,8 @@ class BatchWorker(QObject):
     """
 
     progress = pyqtSignal(float, str)
-    file_done = pyqtSignal(str, bool, str)     # الاسم، نجح؟، التفصيل
-    completed = pyqtSignal(int, int)           # نجح، الإجمالي
+    file_done = pyqtSignal(str, bool, str, bool)  # الاسم، نجح؟، التفصيل، تُخطي مكررًا؟
+    completed = pyqtSignal(int, int, int)      # نجح، الإجمالي، تُخطي مكررًا
     failed = pyqtSignal(str)
     finished = pyqtSignal()
 
@@ -54,7 +54,8 @@ class BatchWorker(QObject):
             def on_done(result):
                 self.file_done.emit(
                     result.source.name, result.ok,
-                    result.output.name if result.ok else (result.error or ""))
+                    result.output.name if result.ok else (result.error or ""),
+                    bool(getattr(result, "skipped_duplicate", False)))
 
             results = process_folder(
                 self.sources, self.output_dir, self.config,
@@ -64,7 +65,10 @@ class BatchWorker(QObject):
                 cancel_token=self.cancel_token,
                 on_progress=on_progress,
                 on_file_done=on_done)
-            self.completed.emit(sum(1 for r in results if r.ok), len(results))
+            self.completed.emit(
+                sum(1 for r in results if r.ok), len(results),
+                sum(1 for r in results
+                    if getattr(r, "skipped_duplicate", False)))
         except Exception as exc:
             logger.exception("فشلت المعالجة الدفعية")
             self.failed.emit(format_error_for_user(exc))
@@ -431,6 +435,37 @@ class ScreenTermsWorker(QObject):
             self.succeeded.emit(terms)
         except Exception as exc:                            # noqa: BLE001
             logger.exception("فشل مسح مصطلحات الشاشة")
+            self.failed.emit(format_error_for_user(exc))
+        finally:
+            self.finished.emit()
+
+
+class RebuildWorker(QObject):
+    """إعادة بناء مستند مهمّة سابقة خارج خيط الواجهة (D-267).
+
+    كانت إعادة البناء تعمل داخل معالج الزر فتتجمّد الواجهة نحو دقيقتين
+    بلا تقدّم مقروء (حيًّا على v1.30.29). هنا خيط خلفي وإشارة انتهاء،
+    والواجهة تعرض «جارٍ إعادة البناء…» وتبقى مستجيبة.
+    """
+
+    succeeded = pyqtSignal(str)     # اسم الملف الناتج وحده، بلا مسار
+    failed = pyqtSignal(str)        # رسالة عربية نظيفة للعميل
+    finished = pyqtSignal()
+
+    def __init__(self, output_dir, config, job_dir) -> None:
+        super().__init__()
+        self.output_dir = output_dir
+        self.config = config
+        self.job_dir = job_dir
+
+    @pyqtSlot()
+    def run(self) -> None:
+        try:
+            pipeline = VideoToDocPipeline(self.output_dir, self.config)
+            result = pipeline.rebuild_document(self.job_dir)
+            self.succeeded.emit(Path(result).name)
+        except Exception as exc:                      # noqa: BLE001
+            logger.exception("تعذّرت إعادة بناء المستند")
             self.failed.emit(format_error_for_user(exc))
         finally:
             self.finished.emit()

@@ -118,7 +118,7 @@ def test_zero_known_managed_minutes_blocks_new_ai_processing(gate, tier):
     assert app_gate.managed_credit_exhausted(0)
     assert app_gate.managed_credit_exhausted(0.0)
     assert not app_gate.managed_credit_exhausted(0.01)
-    assert not app_gate.managed_credit_exhausted(None)
+    assert app_gate.managed_credit_exhausted(None)   # D-214 fail-closed
 
 
 def test_solo_has_no_managed_credit_to_exhaust(gate):

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,44 @@ AUDIO_SUFFIXES = {".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg", ".opus",
                   ".caf", ".ac3", ".dts", ".m4b", ".mp2", ".au", ".ra"}
 MEDIA_SUFFIXES = VIDEO_SUFFIXES | AUDIO_SUFFIXES
 
+#: امتدادات معروفة يقينًا أنها ليست وسائط: مستندات وصور وأرشيفات
+#: وتنفيذيات وترجمات. اختيارها من «كل الملفات» كان يُقبل كفيديو
+#: ويُفعّل «ابدأ المعالجة» بلا رسالة (D-261: TXT قُبل حيًا).
+#: الامتداد المجهول يبقى مقبولًا — ffmpeg يفكّ أكثر من قائمتنا،
+#: والحكم النهائي عليه لفحص المحتوى لا للاسم.
+NON_MEDIA_SUFFIXES = {
+    ".txt", ".md", ".markdown", ".rtf", ".doc", ".docx", ".odt",
+    ".pdf", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".odp",
+    ".srt", ".vtt", ".ass", ".sub", ".json", ".xml", ".html", ".htm",
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".ico",
+    ".zip", ".rar", ".7z", ".tar", ".gz", ".exe", ".msi", ".dll",
+    ".bat", ".cmd", ".ps1", ".py", ".js", ".log", ".ini", ".cfg",
+}
+
+
+def source_rejection(path: Path, audio_only: bool) -> Optional[str]:
+    """رسالة عربية إن كان الملف المختار مرفوضًا يقينًا، وإلا None.
+
+    بوابة واحدة لاختيار الملف المفرد: كانت الواجهة تقبل أي ملف
+    من «كل الملفات» وتفعّل البدء، فيكتشف العميل الخطأ بعد ضغط
+    «ابدأ» أو لا يكتشفه. الرفض هنا قبل أي تفعيل، وبالحلّ.
+    """
+    suffix = Path(path).suffix.lower()
+    if suffix in NON_MEDIA_SUFFIXES:
+        kind = "ملفًا صوتيًّا" if audio_only else "فيديو"
+        return (f"«{Path(path).name}» ليس {kind}: امتداده ({suffix}) "
+                "مستند أو ملف غير وسائط. اختر ملف فيديو مثل MP4 "
+                "أو ملفًا صوتيًّا مثل MP3.")
+    if audio_only and suffix in VIDEO_SUFFIXES:
+        return (f"«{Path(path).name}» ملف فيديو ({suffix})، لا ملف "
+                "صوتي. اختره من زر «اختيار فيديو» ليُعالج بلقطاته، "
+                "أو اختر ملفًا صوتيًّا هنا.")
+    if not audio_only and suffix in AUDIO_SUFFIXES:
+        return (f"«{Path(path).name}» ملف صوتي ({suffix})، لا فيديو. "
+                "اختره من بطاقة «ملف صوتي» ليُعالج بلا لقطات، "
+                "أو اختر ملف فيديو هنا.")
+    return None
+
 ProgressFn = Callable[[int, int, str, float], None]
 
 
@@ -41,10 +80,46 @@ class BatchResult:
     #: خطأ منهجي/عابر (رصيد، قرص، إلغاء): المراقب لا يسمّمه في
     #: السجل فاشلًا نهائيًا، فيُعاد بعد إصلاح السبب.
     fatal: bool = False
+    #: مكرر مطابق بالمحتوى لملف سابق في الدفعة نفسها: تُخطي بلا
+    #: معالجة ثانية وبلا خصم، وليس فشلًا ولا نجاحًا.
+    skipped_duplicate: bool = False
+    duplicate_of: Optional[Path] = None
 
 
 def is_audio(path: Path) -> bool:
     return path.suffix.lower() in AUDIO_SUFFIXES
+
+
+def source_selection_error(path: Path, audio_only: bool = False) -> Optional[str]:
+    """سبب رفض ملف مصدر عند الاختيار، أو ``None`` إن كان مقبولًا (D-271).
+
+    كان الاختيار يقبل أي امتداد ويوسمه «فيديو» ويفعّل البدء، فملف
+    ‎.xyz‎ أسقط البرنامج كاملًا عند البدء بلا رسالة (T-51 حيًا على
+    v1.30.29)، وملف صفر بايت لم يُرفض إلا عند البدء (T-36). الحكم
+    هنا قبل أي فك ترميز: الامتداد يجب أن يكون من صيغ الزر الذي اختِير
+    منه، والحجم صفر مرفوض فورًا. ملف غير موجود لا يُحكم عليه هنا
+    بالحجم — وجوده يتحقق منه مسار البدء/الـpipeline برسائله.
+    """
+    supported = AUDIO_SUFFIXES if audio_only else VIDEO_SUFFIXES
+    kind = "صوت" if audio_only else "فيديو"
+    suffix = path.suffix.lower()
+    if suffix not in supported:
+        formats = "، ".join(sorted(supported))
+        other = ("اختره بزر «ملف صوتي» إن كان ملف صوت"
+                 if not audio_only and suffix in AUDIO_SUFFIXES else
+                 "اختره بزر «اختيار فيديو» إن كان ملف فيديو"
+                 if audio_only and suffix in VIDEO_SUFFIXES else
+                 "حوّله إلى MP4 (H.264) إن كان فيديو، أو إلى MP3 إن كان صوتًا")
+        return (f"لن يُعالج «{path.name}»: امتداده "
+                f"({suffix or 'بلا امتداد'}) غير مدعوم لملفات ال{kind}. "
+                f"الصيغ المدعومة: {formats}. {other}، ثم اختره من جديد.")
+    try:
+        if path.is_file() and path.stat().st_size == 0:
+            return ("الملف فارغ (0 بايت) — لم يكتمل نسخه أو تصديره على "
+                    "الأرجح؛ انسخه من جديد ثم اختره مجددًا.")
+    except OSError:
+        return None
+    return None
 
 
 def _walk(folder: Path, recursive: bool) -> List[Path]:
@@ -116,6 +191,57 @@ def iter_media(folder: Path, recursive: bool = False) -> List[Path]:
     return media
 
 
+def _content_hash(path: Path) -> Optional[str]:
+    try:
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def find_duplicates(sources: Sequence[Path]) -> dict:
+    """{مكرر: أول ملف مطابق له بالمحتوى} داخل الدفعة نفسها.
+
+    كان الملف المطابق يُعالج مرتين كاملًا بلا كشف ولا تنبيه
+    (bulk مختلط حيًا 2026-12-26) فيهدر الوقت وقد يخصم مرتين.
+    التجميع بالحجم أولًا فلا يُهشَّم إلا ما له نظير بالحجم،
+    والحكم النهائي بهاش المحتوى لا بالاسم: ملفان بالحجم نفسه
+    ومحتوى مختلف يُعالجان معًا، ونسخة باسم آخر تُكشف.
+    ملف تعذّرت قراءته لا يُحكم عليه مكررًا — مسار المعالجة
+    يبلّغ خطأه كالمعتاد.
+    """
+    by_size: dict = {}
+    for source in sources:
+        try:
+            size = Path(source).stat().st_size
+        except OSError:
+            continue
+        by_size.setdefault(size, []).append(Path(source))
+    duplicates: dict = {}
+    for same_size in by_size.values():
+        if len(same_size) < 2:
+            continue
+        first_by_hash: dict = {}
+        for source in same_size:
+            digest = _content_hash(source)
+            if digest is None:
+                continue
+            first = first_by_hash.get(digest)
+            if first is None:
+                first_by_hash[digest] = source
+            else:
+                duplicates[source] = first
+    return duplicates
+
+
+def duplicate_message(source: Path, first: Path) -> str:
+    return (f"تُخطي لأنه مكرر مطابق بالمحتوى لـ«{first.name}» "
+            "في الدفعة نفسها — لن يُعالج مرتين ولن يُخصم عنه.")
+
+
 def batch_estimate(sources: Sequence[Path]) -> tuple:
     """(عدد الملفات، مجموع بايتاتها) — تقدير ما قبل البدء المتاح.
 
@@ -159,11 +285,16 @@ def _write_summary(output_dir: Path, results: List[BatchResult]) -> None:
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
         ok = sum(1 for r in results if r.ok)
-        lines = [f"ملخص الدفعة: نجح {ok} من {len(results)}", ""]
+        skipped = sum(1 for r in results if r.skipped_duplicate)
+        head = f"ملخص الدفعة: نجح {ok} من {len(results)}"
+        if skipped:
+            head += f"، وتُخطي {skipped} مكررًا مطابقًا"
+        lines = [head, ""]
         for r in results:
             detail = (r.output.name if r.ok and r.output
                       else (r.error or ""))
-            lines.append(f"{'✓' if r.ok else '✗'} {r.source.name} — {detail}")
+            mark = "✓" if r.ok else "⏭" if r.skipped_duplicate else "✗"
+            lines.append(f"{mark} {r.source.name} — {detail}")
         target = output_dir / "ملخص-الدفعة.txt"
         tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
         tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -207,6 +338,7 @@ def process_folder(
     if transcriber is not None:
         transcriber.keep_model_loaded = True
 
+    duplicates = find_duplicates(sources)
     stop_reason: Optional[str] = None
     for index, source in enumerate(sources, start=1):
         if stop_reason is not None:
@@ -223,6 +355,18 @@ def process_folder(
             result = BatchResult(
                 source=source, ok=False, fatal=True,
                 error=f"لم يُحاوَل — {stop_reason}")
+            results.append(result)
+            if on_file_done:
+                on_file_done(result)
+            continue
+
+        first = duplicates.get(Path(source))
+        if first is not None:
+            message = duplicate_message(Path(source), first)
+            logger.info(f"[{index}/{total}] {message}")
+            result = BatchResult(
+                source=source, ok=False, error=message,
+                skipped_duplicate=True, duplicate_of=first)
             results.append(result)
             if on_file_done:
                 on_file_done(result)

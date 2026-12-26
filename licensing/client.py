@@ -266,20 +266,48 @@ def _get(path: str, code: str, device: str, timeout: int) -> dict:
     raise last
 
 
+#: إعادة آلية موثقة (D-214): فشل شبكي عابر أول محاولة تفعيل/قراءة
+#: رصيد كان يصل للمستخدم فورًا. 3 محاولات بانتظار قصير متصاعد،
+#: والرفض المفهوم من الخادم (غير offline) لا يُعاد أبدًا.
+RETRY_DELAYS = (0.5, 1.5)
+
+
+def _with_retry(operation):
+    """ينفّذ ``operation`` معيدًا الفشل الشبكي (offline) وحده."""
+    import time
+
+    last = None
+    for _attempt, delay in enumerate((0.0, *RETRY_DELAYS)):
+        if delay:
+            time.sleep(delay)
+        try:
+            return operation()
+        except ActivationError as exc:
+            if not exc.offline:
+                raise
+            last = exc
+    raise last
+
+
 def managed_balance(code: str, device: str,
                     timeout: int = DEFAULT_TIMEOUT) -> dict:
     """رصيد كودٍ من باقة «مُدار» (دقائق) دون استهلاك. للعرض في الواجهة.
 
     ردٌّ بلا ``credit_minutes`` صالح (سالب/NaN/ناقص) فشل قراءة صريح،
     لا صفر: الصفر يعني «نفد» ويوقف المعالجة، فلا يُختلق من رد فاسد.
+    الفشل الشبكي يُعاد آليًا (D-214) قبل إعلانه غير معروف.
     """
-    info = _get("/managed/balance", code, device, timeout)
-    minutes = valid_credit_minutes(
-        info.get("credit_minutes") if isinstance(info, dict) else None)
-    if minutes is None:
-        raise ActivationError("ردّ الخادم عن الرصيد غير مفهوم — أعد المحاولة.",
-                              offline=True)
-    return {**info, "credit_minutes": minutes}
+    def _read():
+        info = _get("/managed/balance", code, device, timeout)
+        minutes = valid_credit_minutes(
+            info.get("credit_minutes") if isinstance(info, dict) else None)
+        if minutes is None:
+            raise ActivationError(
+                "ردّ الخادم عن الرصيد غير مفهوم — أعد المحاولة.",
+                offline=True)
+        return {**info, "credit_minutes": minutes}
+
+    return _with_retry(_read)
 
 
 def managed_usage(code: str, device: str,
@@ -308,14 +336,21 @@ def _binding(code: str, device: str, app_version: str, previous: str) -> dict:
 
 def activate(code: str, device: str, app_version: str = "",
              previous: str = "") -> str:
-    """يُفعّل كودًا ويعيد نصّ العقد الموقَّع."""
-    return _post("/activate", _binding(code, device, app_version, previous))["lease"]
+    """يُفعّل كودًا ويعيد نصّ العقد الموقَّع.
+
+    إعادة آلية عند فشل شبكي عابر (D-214) بنفس بصمة الجهاز — إعادة
+    تفعيل الجهاز نفسه لا تستهلك خانة جهاز جديدة. رفض الخادم
+    المفهوم لا يُعاد.
+    """
+    return _with_retry(lambda: _post(
+        "/activate", _binding(code, device, app_version, previous))["lease"])
 
 
 def recheck(code: str, device: str, app_version: str = "",
             previous: str = "") -> str:
-    """يجدّد عقدًا قائمًا — يفشل إن أُلغي الكود."""
-    return _post("/recheck", _binding(code, device, app_version, previous))["lease"]
+    """يجدّد عقدًا قائمًا — يفشل إن أُلغي الكود. فشل شبكي يُعاد آليًا."""
+    return _with_retry(lambda: _post(
+        "/recheck", _binding(code, device, app_version, previous))["lease"])
 
 
 def report_usage(code: str, device: str, stats: dict, app_version: str = "",

@@ -98,7 +98,7 @@ def test_fatal_credit_stops_batch_and_rest_not_attempted(tmp_path, monkeypatch):
     sources = []
     for name in ("أ.mp4", "ب.mp4", "ج.mp4"):
         path = tmp_path / name
-        path.write_bytes(b"x")
+        path.write_bytes(name.encode())  # محتوى مختلف: لا مكرر
         sources.append(path)
 
     def behavior(source):
@@ -119,7 +119,7 @@ def test_one_failure_does_not_stop_batch(tmp_path, monkeypatch):
     sources = []
     for name in ("أ.mp4", "تالف.mp4", "ج.mp4"):
         path = tmp_path / name
-        path.write_bytes(b"x")
+        path.write_bytes(name.encode())  # محتوى مختلف: لا مكرر
         sources.append(path)
 
     def behavior(source):

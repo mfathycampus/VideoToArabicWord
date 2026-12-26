@@ -44,6 +44,25 @@ UNNAMED_ROLES = frozenset({"pane", "window", "client"})
 RECORDING_SCHEMA = "1.0"
 
 
+def capture_rect(monitor, work, point=None):
+    """مستطيل الالتقاط: منطقة العمل لا الشاشة كلها (D-259/D-260).
+
+    ``rcMonitor`` يشمل شريط المهام: أفاتار الدرج وأسماء تطبيقاته
+    المقصوصة دخلت كل لقطة «سجّلني» فظهر وجه صغير وشريط مهام في
+    المخرج وحُجبت لقطات حاسبة نظيفة «شبكة اجتماع» بدليل الشريط لا
+    المحتوى (T-61/T-16 على v1.30.29). منطقة العمل ``rcWork`` تستبعد
+    الشريط أينما كان. الاستثناء الوحيد: فعلٌ على الشريط نفسه (نقطة
+    خارج منطقة العمل) يُلتقط بالشاشة كلها وإلا اختفى هدفه من صورته.
+    المستطيلات ``(left, top, right, bottom)``.
+    """
+    if not work or work[2] <= work[0] or work[3] <= work[1]:
+        return monitor
+    if point is not None and not (work[0] <= point[0] < work[2]
+                                  and work[1] <= point[1] < work[3]):
+        return monitor
+    return work
+
+
 # --------------------------------------------------------------------- المصدر
 @dataclass(frozen=True)
 class ScreenTarget:

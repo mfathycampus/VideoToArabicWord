@@ -423,7 +423,8 @@ class DocumentConfig(BaseModel):
     #:
     #: الافتراضي يضمّ ما لا يكلّف شيئًا ولا يحتاج اعتمادًا خارجيًّا:
     #: صفحة HTML (بحث ومزامنة مع الفيديو) وقائمة فصول. و``pdf``
-    #: يحتاج LibreOffice و``pptx`` يحتاج python-pptx، فيبقيان اختيارًا
+    #: يحتاج Microsoft Word أو LibreOffice و``pptx`` يحتاج python-pptx،
+    #: فيبقيان اختيارًا
     #: صريحًا — تشغيلهما افتراضيًّا يعني سطر تحذير في سجلّ كل مستخدم
     #: لا يملك الاعتمادين، وهو ضجيج بلا فائدة.
     #:
@@ -432,8 +433,14 @@ class DocumentConfig(BaseModel):
     #: يفعّلها يجد دليله ولا يبحث عن مربّع ثانٍ يفعّله.
     #:
     #: الصيغ المتاحة: html · pdf · pptx · chapters · txt · md · study · flashcards · infographic · scorm
+    # D-250/D-256: الافتراضي يطابق المعلن — أول مهمة تخرج بكل
+    # الصيغ المعلنة لباقة العميل (بوابات الباقة تُسقط ما لا تسمح به،
+    # وغياب اعتماد PDF يُقال تنبيهًا لا صمتًا) بدل أن يكتشف العميل
+    # غياب PDF/PPTX/TXT/MD/إنفوجرافيك/SCORM من أول مجلد.
     export_formats: list[str] = Field(
-        default_factory=lambda: ["html", "chapters", "study", "flashcards"])
+        default_factory=lambda: ["html", "chapters", "txt", "md", "pdf",
+                                 "pptx", "study", "flashcards",
+                                 "infographic", "scorm"])
     #: درجة النجاح التي تُبلَّغ لمنصّة التعلّم في حزمة SCORM (1–100). قيمةٌ
     #: خارج المدى تعود إلى 70 بدل أن تُسقط تحميل الإعداد كلّه: إعدادٌ
     #: معطوب لا يجوز أن يمنع فتح البرنامج.
@@ -474,7 +481,7 @@ class RewriteSettings(BaseModel):
     preset: str = ""
     api_version: str = ""             # Azure وحده؛ فارغ = افتراضي المزوّد
     #: النموذج يقرأ الصور؟ ``False`` ⇒ صياغة نصّية بلا محاولة مرئية.
-    model_supports_images: bool = True
+    model_supports_images: bool = False  # T-56 fail-closed: تفعيل صريح فقط
     #: إعداد كل مزوّد محفوظًا حين يُبدَّل إلى غيره، فيعود كما كان. الحقول
     #: أعلاه هي النشطة وحدها. المفاتيح هنا تُشفَّر عند الحفظ كـ``api_key``.
     saved_profiles: Dict[str, Dict[str, Any]] = Field(default_factory=dict)

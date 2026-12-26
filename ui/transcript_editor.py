@@ -26,7 +26,6 @@ from PyQt6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -35,6 +34,7 @@ from PyQt6.QtWidgets import (
 
 from core import transcript_edit as te
 from ui import theme
+from ui.dialogs import arabic_question, arabic_save_prompt, arabic_warning
 
 COLUMNS = ("الوقت", "النصّ", "")
 EDITED_MARK = "✎"
@@ -70,8 +70,9 @@ class TranscriptEditor(QDialog):
     def _build(self) -> None:
         layout = QVBoxLayout(self)
         intro = QLabel(
-            "صحّح النصّ في عمود «النصّ» مباشرة. التصحيح يُحفظ في مجلد المهمّة، "
-            "ويبقى ما كتبه النموذج للمراجعة والتراجع. بعد الحفظ تُعاد صياغة "
+            "صحّح النصّ في عمود «النصّ» مباشرة. كل تعديل — كتابةً أو استبدالًا "
+            "أو تراجعًا — مسودة لا تُحفظ ولا تمسّ ملفات المهمّة حتى تضغط "
+            "«حفظ»؛ وإغلاق النافذة قبلها يسألك. بعد الحفظ تُعاد صياغة "
             "المستند والترجمات من النصّ المصحَّح — بلا إعادة تفريغ.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -187,13 +188,20 @@ class TranscriptEditor(QDialog):
         pending = len(self.pending_edits())
         edited = sum(row.edited for row in self.rows)
         parts = [f"{len(self.rows)} مقطعًا", f"مصحَّح: {edited}"]
+        needle = self.filter_edit.text().strip()
+        if needle:
+            visible = sum(not self.table.isRowHidden(i)
+                          for i in range(len(self.rows)))
+            parts.append(f"نتائج البحث: {visible} من {len(self.rows)}")
+        if not self.rows:
+            parts.append("لا مقاطع كلام في هذه المهمّة — لا شيء يُصحَّح")
         if pending:
             parts.append(f"تعديلات لم تُحفظ: {pending}")
         if self.source is None:
             parts.append("⚠ الملف المصدر لم يعد في مكانه — الاستماع وإعادة البناء متعذّران")
         self.status.setText("   ·   ".join(parts))
         self.save_button.setEnabled(bool(pending))
-        self.revert_button.setEnabled(bool(edited))
+        self.revert_button.setEnabled(bool(edited or pending))
         self.rebuild_button.setEnabled(self.on_rebuild is not None and self.source is not None)
 
     def _apply_filter(self, text: str) -> None:
@@ -202,6 +210,8 @@ class TranscriptEditor(QDialog):
             item = self.table.item(index, 1)
             shown = item.text() if item is not None else row.text
             self.table.setRowHidden(index, bool(needle) and needle not in shown)
+        if not self._loading:
+            self._update_status()
 
     # ------------------------------------------------------------------
     def save(self) -> int:
@@ -211,7 +221,7 @@ class TranscriptEditor(QDialog):
         try:
             changed = te.apply_edits(self.job_dir, edits)
         except te.TranscriptEditError as exc:
-            QMessageBox.warning(self, "تعذّر الحفظ", str(exc))
+            arabic_warning(self, "تعذّر الحفظ", str(exc))
             return 0
         self.reload()
         return changed
@@ -225,32 +235,60 @@ class TranscriptEditor(QDialog):
         self.on_rebuild()
 
     def replace_all(self) -> None:
-        if self.pending_edits():
-            # الاستبدال يعمل على المحفوظ: ما لم يُحفظ يُحفظ أولًا فلا يضيع.
-            self.save()
+        # مسودة فقط (D-266): الاستبدال يغيّر الجدول ولا يكتب على القرص؛
+        # «حفظ» وحده يحفظ، والإغلاق قبلها يطالب بالحفظ أو التجاهل.
+        texts = {}
+        for index, row in enumerate(self.rows):
+            item = self.table.item(index, 1)
+            texts[row.id] = item.text() if item is not None else row.text
         try:
-            count = te.replace_everywhere(self.job_dir, self.find_edit.text(),
-                                          self.replace_edit.text(),
-                                          whole_word=self.whole_word.isChecked())
+            edits = te.replace_in_texts(
+                texts, self.find_edit.text(), self.replace_edit.text(),
+                whole_word=self.whole_word.isChecked())
         except te.TranscriptEditError as exc:
-            QMessageBox.warning(self, "تعذّر الاستبدال", str(exc))
+            arabic_warning(self, "تعذّر الاستبدال", str(exc))
             return
-        self.reload()
-        self.status.setText(f"استُبدل في {count} مقطعًا.   ·   " + self.status.text())
+        self._loading = True
+        try:
+            for index, row in enumerate(self.rows):
+                if row.id in edits:
+                    self.table.item(index, 1).setText(edits[row.id])
+        finally:
+            self._loading = False
+        self._apply_filter(self.filter_edit.text())
+        self._update_status()
+        self.status.setText(
+            f"استُبدل في {len(edits)} مقطعًا — لم يُحفظ بعد.   ·   "
+            + self.status.text())
 
     def revert(self) -> None:
-        answer = QMessageBox.question(
-            self, "تراجع عن كل التصحيحات",
-            "يعود النصّ كما كتبه النموذج، ويُعاد بناء المستند منه عند المتابعة. "
-            "سجلّ التصحيحات يبقى. متابعة؟")
-        if answer != QMessageBox.StandardButton.Yes:
+        if not arabic_question(
+                self, "تراجع عن كل التصحيحات",
+                "يعود النصّ في الجدول كما كتبه النموذج. هذا تراجع كمسودة: "
+                "لا يُحفظ ولا يمسّ ملفات المهمّة حتى تضغط «حفظ»، وسجلّ "
+                "التصحيحات يبقى بعد الحفظ. متابعة؟",
+                yes="نعم، تراجع", no="لا"):
             return
-        te.revert_all(self.job_dir)
-        self.reload()
+        originals = te.original_texts(self.job_dir)
+        self._loading = True
+        try:
+            for index, row in enumerate(self.rows):
+                if row.id in originals:
+                    self.table.item(index, 1).setText(originals[row.id])
+        finally:
+            self._loading = False
+        self._apply_filter(self.filter_edit.text())
+        self._update_status()
 
     def open_glossary(self) -> None:
         """قاموس المادة مع اقتراحات هذه المهمّة (التصحيحات المحفوظة والشاشة)."""
         if self.pending_edits():
+            if not arabic_question(
+                    self, "تعديلات لم تُحفظ",
+                    "اقتراحات القاموس تُبنى على التصحيحات المحفوظة. "
+                    "احفظ تعديلاتك الآن ثم افتح القاموس؟",
+                    yes="نعم، احفظ وافتح", no="لا"):
+                return
             self.save()
         from core.glossary_store import GlossaryError
         from ui.glossary_dialog import GlossaryDialog
@@ -258,7 +296,7 @@ class TranscriptEditor(QDialog):
         try:
             GlossaryDialog(None, self, job_dir=self.job_dir).exec()
         except GlossaryError as exc:
-            QMessageBox.warning(self, "قواميس المواد", str(exc))
+            arabic_warning(self, "قواميس المواد", str(exc))
 
     # ------------------------------------------------------------------
     def selected_row(self) -> Optional[te.SegmentRow]:
@@ -292,15 +330,14 @@ class TranscriptEditor(QDialog):
 
     def closeEvent(self, event) -> None:          # noqa: N802 - Qt
         if self.pending_edits():
-            answer = QMessageBox.question(
+            answer = arabic_save_prompt(
                 self, "تعديلات لم تُحفظ",
-                "في الجدول تعديلات لم تُحفظ. احفظها قبل الإغلاق؟",
-                QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel)
-            if answer == QMessageBox.StandardButton.Cancel:
+                "في الجدول تعديلات لم تُحفظ بعد. احفظها قبل الإغلاق، "
+                "أو تجاهلها فيبقى النصّ المحفوظ كما هو؟")
+            if answer == "cancel":
                 event.ignore()
                 return
-            if answer == QMessageBox.StandardButton.Save:
+            if answer == "save":
                 self.save()
         self._stop_playback()
         super().closeEvent(event)
