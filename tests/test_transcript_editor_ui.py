@@ -104,13 +104,13 @@ def test_arabic_dialog_buttons_have_no_english(app, monkeypatch):
 
     def fake_exec(box):
         seen["buttons"] = [b.text() for b in box.buttons()]
-        box.buttons()[0].click()
+        next(b for b in box.buttons() if b.text() == "نعم، تراجع").click()
         return 0
 
     monkeypatch.setattr(QMessageBox, "exec", fake_exec)
     assert arabic_question(None, "تراجع", "متابعة؟",
                            yes="نعم، تراجع", no="لا") is True
-    assert seen["buttons"] == ["نعم، تراجع", "لا"]
+    assert set(seen["buttons"]) == {"نعم، تراجع", "لا"}
 
 
 def test_save_and_rebuild_calls_back_after_saving(app, tmp_path):

@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from PyQt6.QtCore import QThread
+from PyQt6.QtCore import Qt, QThread
 from PyQt6.QtWidgets import (
     QFileDialog,
     QMessageBox,
@@ -299,11 +299,11 @@ class JobsPanelMixin:
             rebuild_worker.deleteLater()
             rebuild_thread.deleteLater()
 
-        self._rebuild_worker.succeeded.connect(_succeeded)
-        self._rebuild_worker.failed.connect(_failed)
+        self._rebuild_worker.succeeded.connect(_succeeded, Qt.ConnectionType.QueuedConnection)
+        self._rebuild_worker.failed.connect(_failed, Qt.ConnectionType.QueuedConnection)
         self._rebuild_worker.finished.connect(self._rebuild_thread.quit)
-        self._rebuild_worker.finished.connect(_finished)
-        self._rebuild_thread.finished.connect(_thread_finished)
+        self._rebuild_worker.finished.connect(_finished, Qt.ConnectionType.QueuedConnection)
+        self._rebuild_thread.finished.connect(_thread_finished, Qt.ConnectionType.QueuedConnection)
         self.rebuild_button.setEnabled(False)
         self.status_label.setText("جارٍ إعادة بناء المستند…")
         self.progress.setRange(0, 0)      # تقدّم غير محدد أثناء العمل

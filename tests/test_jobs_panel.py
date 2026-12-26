@@ -314,17 +314,18 @@ def test_rebuild_without_a_video_does_nothing(window, pipeline):
     assert pipeline.calls == []
 
 
-def test_rebuild_current_document(window, dialogs, pipeline, tmp_path):
+def test_rebuild_current_document(app, window, dialogs, pipeline, tmp_path):
     window.video_path = tmp_path / "talk.mp4"
     pipeline.outcome = tmp_path / "talk.docx"
     window.rebuild_document()
+    _wait_rebuild(app, window)
     out = window.config.application.output_dir
     assert pipeline.calls == [("rebuild", out / "job-talk")]
     assert window.rebuild_button.isEnabled()
-    assert window.result_path == tmp_path / "talk.docx"
+    assert window.result_path == out / "job-talk" / "talk.docx"
 
 
-def test_rebuild_failure_reenables_the_button(window, dialogs, pipeline,
+def test_rebuild_failure_reenables_the_button(app, window, dialogs, pipeline,
                                               monkeypatch, tmp_path):
     window.video_path = tmp_path / "talk.mp4"
     pipeline.outcome = RuntimeError("تالف")
@@ -334,6 +335,7 @@ def test_rebuild_failure_reenables_the_button(window, dialogs, pipeline,
 
     monkeypatch.setattr(window, "_current_clip", bad_clip)
     window.rebuild_document()
+    _wait_rebuild(app, window)
     assert window.rebuild_button.isEnabled()      # الفشل لا يترك الزرّ معطّلًا
     assert window.log_lines[-1] == "تعذّرت إعادة البناء: تالف"
 

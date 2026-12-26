@@ -588,6 +588,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.hf_token_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.hf_token_input.setPlaceholderText(
             "hf_…  (يلزم للنماذج مقيّدة الوصول · يُحفظ على جهازك)")
+        self.hf_token_input.setMinimumWidth(0)
+        self.hf_token_input.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                          QSizePolicy.Policy.Preferred)
         self.hf_token_input.setText(self.config.whisper.hf_token)
         self.hf_token_input.textChanged.connect(self._on_hf_token_typed)
         hf_layout.addWidget(self.hf_token_input, 1)
@@ -747,7 +750,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         clip_row.addWidget(self.clip_end_input)
         self.clip_hint = QLabel(
             "لتجربة الإعدادات بسرعة قبل معالجة الملف كاملًا")
-        self.clip_hint.setWordWrap(True)
+        _shrinkable(self.clip_hint)
         self.clip_hint.setStyleSheet(
             f"color: {theme.MUTED}; font-size: 12px;")
         clip_row.addWidget(self.clip_hint, 1)
