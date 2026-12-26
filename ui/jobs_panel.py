@@ -33,6 +33,8 @@ class JobsPanelMixin:
     _save_config: Any
     _set_running: Any
     append_log: Any
+    clip_end_input: Any
+    clip_start_input: Any
     config: Any
     file_label: Any
     on_failed: Any

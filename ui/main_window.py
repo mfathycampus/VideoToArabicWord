@@ -844,10 +844,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             + (f"\n\nمقفل بسياسة الجهاز: {self._audit_locked}" if self._audit_locked else ""))
         self.audit_check.setChecked(self.config.application.audit_log)
         self.audit_check.setEnabled(not self._audit_locked)
-        self.audit_check.stateChanged.connect(
-            lambda: (setattr(self.config.application, "audit_log",
-                             self.audit_check.isChecked()),
-                     self._save_config()))
+        self.audit_check.stateChanged.connect(self._on_audit_toggled)
         toggles.addWidget(self.audit_check, 2, 1)
         self._add_audit_buttons(toggles)
         self._add_privacy_toggles(toggles)
@@ -860,6 +857,14 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         advanced_layout.addLayout(self._build_translation_row())
         settings_layout.addWidget(self._build_logo_box())
         settings_layout.addWidget(advanced)
+
+    def _on_audit_toggled(self, _state: int = 0) -> None:
+        self.config.application.audit_log = self.audit_check.isChecked()
+        self._save_config()
+
+    def _on_privacy_toggled(self, field: str, checked: bool) -> None:
+        setattr(self.config.document, field, checked)
+        self._save_config()
 
     def _add_audit_buttons(self, toggles) -> None:
         """زرا فتح سجل التدقيق وتصديره CSV (اليوم السابع)."""
@@ -902,9 +907,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             check.setToolTip(tip)
             check.setChecked(bool(getattr(doc, field, False)))
             check.stateChanged.connect(
-                lambda _state, f=field, c=check: (
-                    setattr(self.config.document, f, c.isChecked()),
-                    self._save_config()))
+                lambda _state, f=field, c=check:
+                self._on_privacy_toggled(f, c.isChecked()))
             setattr(self, attr, check)
             toggles.addWidget(check, row, 0, 1, 2)
             row += 1
@@ -1496,7 +1500,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         # ``refresh`` لا ``is_available``: من ثبّت Tesseract والبرنامج
         # مفتوح يستحقّ أن يراه فور تبديل نوع التسجيل، بلا إعادة تشغيل.
-        if refresh() is None:
+        if refresh() is None and profile is not None:
             label = html.escape(profile.label)
             self.profile_notice.setText(
                 f"⚠ «{label}» يقرأ نصّ الشاشة، و‏Tesseract غير "
@@ -3074,25 +3078,30 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             raw = json.loads(dismissed_path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001
             raw = []
+        dismissed: list[str] = []
+        later_map: dict[str, float] = {}
         if isinstance(raw, list):
-            state = {"dismissed": [str(x) for x in raw], "later": {}}
+            dismissed = [str(x) for x in raw]
         elif isinstance(raw, dict):
-            state = {"dismissed": [str(x) for x in raw.get("dismissed", [])
-                                   if isinstance(x, str)],
-                     "later": raw.get("later", {})
-                     if isinstance(raw.get("later"), dict) else {}}
-        else:
-            state = {"dismissed": [], "later": {}}
+            dismissed = [x for x in raw.get("dismissed", [])
+                         if isinstance(x, str)]
+            raw_later = raw.get("later")
+            if isinstance(raw_later, dict):
+                for k, v in raw_later.items():
+                    try:
+                        later_map[str(k)] = float(v)
+                    except (TypeError, ValueError):
+                        continue
         now = time.time()
         job = key = None
         for candidate in jobs:
             stamp = (candidate.updated_at.isoformat()
                      if candidate.updated_at else "")
             candidate_key = f"{candidate.job_dir.name}|{stamp}"
-            if candidate_key in state["dismissed"]:
+            if candidate_key in dismissed:
                 continue
             try:
-                if float(state["later"].get(candidate_key, 0)) > now:
+                if later_map.get(candidate_key, 0.0) > now:
                     continue
             except (TypeError, ValueError):
                 pass
@@ -3119,16 +3128,18 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         if clicked is resume:
             self._resume_job(job)
             return
-        if clicked is ignore:
-            state["dismissed"].append(key)
-        elif clicked is later:
-            state["later"][key] = now + 24 * 3600
+        if clicked is ignore and key is not None:
+            dismissed.append(key)
+        elif clicked is later and key is not None:
+            later_map[key] = now + 24 * 3600
         else:
             return
         try:
             dismissed_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = dismissed_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(state, ensure_ascii=False),
+            tmp.write_text(json.dumps({"dismissed": dismissed,
+                                       "later": later_map},
+                                      ensure_ascii=False),
                            encoding="utf-8")
             tmp.replace(dismissed_path)
         except OSError:
