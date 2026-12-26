@@ -1,3 +1,7 @@
+## 1.30.29 — إصدار تلقائي (2026-12-26)
+
+- Merge pull request #134 from mfathycampus/fix/q22-corrective-20261226
+
 ## 1.30.28 — إصدار تلقائي (2026-12-26)
 
 - Merge pull request #133 from mfathycampus/fix/integration-0513-20261226
