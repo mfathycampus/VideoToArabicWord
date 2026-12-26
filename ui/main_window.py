@@ -141,6 +141,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._terms_worker: Optional[ScreenTermsWorker] = None
         self._update_thread: Optional[QThread] = None
         self._update_worker: Optional[AutoUpdateWorker] = None
+        # حالة الإغلاق معرّفة منذ الولادة: قارئ مباشر قبل أول start()
+        # كان ينهار بـAttributeError (فشل CI ويندوز PR #135).
+        self._shutting_down = False
+        self._shutdown_complete = False
+        self._shutdown_threads: list = []
+        self._shutdown_ticks = 0
         self._build_ui()
         self._refresh_entitlement_locks()
         self._apply_accessibility()
@@ -3271,6 +3277,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             pass
 
     def _poll_shutdown(self) -> None:
+        if not getattr(self, "_shutting_down", False):
+            # مؤقّت متأخر بعد إجهاض الإغلاق: لا يُعيد إظهار نافذة أُغلقت.
+            return
         self._shutdown_ticks += 1
         alive = [t for t in self._shutdown_threads if t.isRunning()]
         if alive and self._shutdown_ticks < 100:  # 20 ثانية بسقف

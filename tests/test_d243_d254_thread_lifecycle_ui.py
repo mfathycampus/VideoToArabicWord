@@ -89,6 +89,8 @@ def test_close_is_refused_while_a_background_thread_is_still_alive(
         lambda *args, **kw: QMessageBox.StandardButton.Yes)
     window = _window(app)
     try:
+        # حالة الإغلاق معرّفة قبل أي start() — لا AttributeError.
+        assert window._shutdown_complete is False
         window._terms_thread = _FakeThread(stops=False)
         event = _Event()
         window.closeEvent(event)
