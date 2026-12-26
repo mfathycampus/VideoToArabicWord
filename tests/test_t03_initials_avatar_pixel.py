@@ -164,6 +164,25 @@ def test_calculator_circular_buttons_untouched(tmp_path):
     assert path.read_bytes() == before
 
 
+def test_grid_disc_covered_beside_calculator_context(tmp_path):
+    """مراجعة PR #133: سياق حاسبة بجانب شبكة لا يعطّل طبقة القرص.
+
+    أرقام وعلامة عملية (أو كلمات ذاكرة حاسبة) في الشاشة نفسها مع
+    فوات OCR للأحرف كانت تعيد [] فيبقى الأفاتار مكشوفًا.
+    """
+    cases = [
+        [w("MS", 900, 80, 34, 18), w("CE", 980, 80, 34, 18),
+         w("789", 900, 140, 80, 24), w("456", 900, 200, 80, 24),
+         w("=", 900, 260, 20, 24)],
+        [w("123456789012", 900, 80, 220, 30), w("+", 900, 140, 20, 24)],
+    ]
+    for i, words in enumerate(cases):
+        path = perform_grid(tmp_path / f"grid-calc{i}.png")
+        assert avatar_initials_boxes(path, words), f"case {i} leaked"
+        redact_keyframe(path, words, "", strict=True)
+        assert disc_pixels_left(path) < 0.02, f"case {i} leaked"
+
+
 def test_calculator_keypad_array_without_ocr_untouched(tmp_path):
     """مصفوفة مفاتيح منتظمة صغيرة بلا OCR — ليست شبكة مشاركين."""
     path = tmp_path / "keypad.png"

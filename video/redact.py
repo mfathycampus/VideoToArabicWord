@@ -662,11 +662,11 @@ def _avatar_disc_boxes(image, calculator: bool) -> list[dict]:
     علوي/سفلي (لا زر مستطيل مدوّر)، محيط متباين يمتد حوله (لا حلقة
     دونات)، وعلامات حروف متباينة متمركزة داخله لا تلمس حافته.
     اختصار شريحة بلا قرص، ومخطط دائري متعدد الألوان، وأيقونة
-    اختصار صغيرة (<60) لا تُمسّ؛ وسياق الحاسبة ومصفوفة مفاتيحها
-    المنتظمة مستثنيان.
+    اختصار صغيرة (<60) لا تُمسّ؛ ومصفوفة مفاتيح الحاسبة المنتظمة
+    مستثناة وحدها. سياق الحاسبة لا يعطّل الطبقة كلها (مراجعة
+    مستقلة PR #133): أرقام/عملية بجانب شبكة مشاركين كانت تترك
+    قرص الأفاتار مكشوفًا عند فوات OCR للأحرف.
     """
-    if calculator:
-        return []
     try:
         import numpy as np
     except Exception:                                   # noqa: BLE001
@@ -793,13 +793,17 @@ def _avatar_disc_boxes(image, calculator: bool) -> list[dict]:
     # مصفوفة مفاتيح حاسبة بلا سياق OCR: أقراص صغيرة كثيرة منتظمة
     # الصفوف والقطر — أزرار أرقام لا أفاتارات مشاركين.
     small = [b for b in found if b["_d"] <= 125]
-    if len(small) >= 10:
+    # بسياق حاسبة مؤكد يكفي نصف مصفوفة ظاهرة لاستبعاد أزرارها
+    # الصغيرة وحدها؛ الأقراص الكبيرة (بلاطات مشاركين) لا تُستبعد.
+    min_keys, min_rows = (6, 2) if calculator else (10, 3)
+    if len(small) >= min_keys:
         rows_y: list[float] = []
         for b in sorted(small, key=lambda b: b["_cy"]):
             if not rows_y or b["_cy"] - rows_y[-1] > 0.5 * b["_d"]:
                 rows_y.append(b["_cy"])
         diameters = [b["_d"] for b in small]
-        if len(rows_y) >= 3 and max(diameters) <= 1.15 * min(diameters):
+        if len(rows_y) >= min_rows and \
+                max(diameters) <= 1.15 * min(diameters):
             found = [b for b in found if b not in small]
     for box in found:
         for key in ("_d", "_cx", "_cy"):
