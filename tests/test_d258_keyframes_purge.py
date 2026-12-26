@@ -80,7 +80,9 @@ def test_purge_marks_manifest_so_resume_does_not_reextract(tmp_path):
     assert stored["keyframes"][0]["purged_unproven"] is True
 
 
-def test_resume_purged_unscanned_does_not_reextract(tmp_path):
+def test_resume_purged_unscanned_does_not_reextract(tmp_path, monkeypatch):
+    import video.ocr as ocr_module
+    monkeypatch.setattr(ocr_module, "is_available", lambda: False)
     """لقطة حُذفت مختومة وغير مفحوصة (بلا Tesseract): الاستئناف
     يقبل غيابها ولا يعيد استخراجها فيبطل الخطة كل تشغيل."""
     from types import SimpleNamespace

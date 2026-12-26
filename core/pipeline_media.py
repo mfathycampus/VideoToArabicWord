@@ -387,11 +387,16 @@ class MediaStagesMixin:
                 for kf in keyframes:
                     if getattr(kf, "purged_unproven", False):
                         # حُذفت fail-closed (D-258) وغيابها مقصود مختوم.
-                        # إعادة استخراجها لمجرد أنها غير مفحوصة حلقة
-                        # لا تنتهي بلا Tesseract: تُستخرج وتُحذف وتُبطل
-                        # الخطة في كل تشغيل (فشل CI ويندوز PR #135).
-                        # تغيّر إعداد الحماية نفسه يُبطل البصمة أصلًا
-                        # فيُعاد الاستخراج من باب البصمة لا من هنا.
+                        # إعادة استخراجها وهي غير مفحوصة وOCR غائب
+                        # حلقة لا تنتهي: تُستخرج وتُحذف وتُبطل الخطة
+                        # في كل تشغيل. أما إن صار OCR متاحًا الآن فإعادة
+                        # الاستخراج وحدها تعيد إمكان فحصها فتُطلب.
+                        if not kf.privacy_scanned \
+                                and self._privacy_scan_required():
+                            from video.ocr import is_available
+                            if is_available():
+                                bytes_ok = False
+                                break
                         continue
                     path = safe_image_path(images_dir, kf.filename)
                     if path is None:

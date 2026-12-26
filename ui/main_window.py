@@ -142,7 +142,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._update_thread: Optional[QThread] = None
         self._update_worker: Optional[AutoUpdateWorker] = None
         # حالة الإغلاق معرّفة منذ الولادة: قارئ مباشر قبل أول start()
-        # كان ينهار بـAttributeError (فشل CI ويندوز PR #135).
+        # كان ينهار بـAttributeError (فشل CI ويندوز PR 135).
         self._shutting_down = False
         self._shutdown_complete = False
         self._shutdown_threads: list = []
