@@ -70,9 +70,11 @@ def test_heading_and_summary_stay_with_content(tmp_path):
     assert summary.paragraph_format.keep_with_next is True
     # مخرج حقيقي 2026-12-21: العنوان وملخصه أسفل صفحتي 2 و3
     # والخطوات في التالية رغم keepNext — LibreOffice لم يحترم
-    # السلسلة. القسم الرئيسي يبدأ صفحة جديدة ضمانًا.
+    # السلسلة. القسم الرئيسي يبدأ صفحة جديدة ضمانًا — عدا الأول:
+    # Q24 (2026-12-26) فرضها بعد الغلاف/الملخص ترك صفحة شبه فارغة
+    # في مقطع قصير، فالأول يتبع الملخص والأقسام التالية تبدأ صفحة.
     heading = _find(document, "القسم الأول")
-    assert heading.paragraph_format.page_break_before is True
+    assert heading.paragraph_format.page_break_before is not True
     assert heading.paragraph_format.keep_with_next is True
 
 

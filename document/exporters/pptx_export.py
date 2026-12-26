@@ -994,7 +994,12 @@ def export(ctx: ExportContext) -> Optional[Path]:
             group_figures.append(chosen[:allowance])
         total_figures = sum(len(f) for f in group_figures) \
             + (1 if first_image is not None else 0)
-        facts = [f"المدة {seconds_to_display(ctx.metadata.duration_seconds)}",
+        _processed = float(getattr(plan, "processed_duration_seconds", 0.0)
+                           or 0.0)
+        _full = ctx.metadata.duration_seconds
+        _duration = (_processed if _processed and _full
+                     and _processed < _full - 1 else _full)
+        facts = [f"المدة {seconds_to_display(_duration)}",
                  D.ar_count(len(plan.sections), "section")]
         if total_figures:
             facts.append(D.ar_count(total_figures, "figure"))

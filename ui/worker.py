@@ -284,22 +284,47 @@ class AutoUpdateWorker(QObject):
     """
 
     found = pyqtSignal(object)        # utils.updater.UpdateCheck
+    checked = pyqtSignal(object)      # فحص يدوي: النتيجة مهما كانت
     progress = pyqtSignal(int)
     ready = pyqtSignal(object, object)  # (UpdateCheck, Path)
     failed = pyqtSignal(str)
     finished = pyqtSignal()
 
-    def __init__(self, state_path, download_dir) -> None:
+    def __init__(self, state_path, download_dir, manual: bool = False,
+                 download_check=None) -> None:
         super().__init__()
         self._state_path = state_path
         self._download_dir = download_dir
+        # فحص يدوي (Q22): النتيجة تعود للواجهة لتسأل المستخدم
+        # (تثبيت/لاحقًا/لا تذكّرني) قبل أي تنزيل.
+        self._manual = manual
+        self._download_check = download_check
 
     @pyqtSlot()
     def run(self) -> None:
-        from utils.updater import check_for_update, download_installer, should_attempt
+        from utils.updater import (
+            check_for_update,
+            download_installer,
+            should_attempt,
+            update_suppressed,
+        )
 
         try:
+            if self._download_check is not None:
+                # إعادة تحقق: نتيجة فحص قديمة قد سُحبت أو تجاوزها أحدث.
+                fresh = check_for_update()
+                chosen = (fresh if fresh.available and fresh.installer_url
+                          else self._download_check)
+                self.found.emit(chosen)
+                installer = download_installer(
+                    chosen, self._download_dir,
+                    progress=self.progress.emit)
+                self.ready.emit(chosen, installer)
+                return
             result = check_for_update()
+            if self._manual:
+                self.checked.emit(result)
+                return
             if result.error or not result.available:
                 if result.error:
                     logger.info("التحديث التلقائي: %s", result.error)
@@ -308,6 +333,11 @@ class AutoUpdateWorker(QObject):
                 # تحديث موجود ولا يمكن تثبيته: يُقال للمستخدم لا يُبتلع.
                 self.failed.emit(
                     f"صدر الإصدار {result.latest} بلا مثبِّت بالاسم الثابت")
+                return
+            if update_suppressed(self._state_path, result.latest):
+                # كتم/تأجيل بقرار المستخدم ليس فشلًا يُروى كل إقلاع.
+                logger.info("التحديث %s مكتوم/مؤجل بقرار المستخدم.",
+                            result.latest)
                 return
             if not should_attempt(self._state_path, result.latest):
                 self.failed.emit(

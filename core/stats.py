@@ -137,13 +137,25 @@ def _inferred_elapsed(job_dir: Path) -> float:
 
 
 def record_job(config, job_dir: Path, status: str, elapsed_seconds: float,
-               audio_only: bool = False, directory: Optional[Path] = None) -> None:
+               audio_only: bool = False, directory: Optional[Path] = None,
+               clip=None) -> None:
     """يُلحق سطر المهمّة بالسجلّ. يُستدعى من خطّ المعالجة ولا يرمي أبدًا."""
     try:
         fact = fact_from_job_dir(job_dir, status) or JobFact(
             key=job_key(job_dir), at=datetime.now().isoformat(timespec="seconds"),
             status=status, name=Path(job_dir).name)
         fact.at = datetime.now().isoformat(timespec="seconds")
+        # مدة ما عولج فعلًا لا مدة الملف الكاملة (Q21): مهمة مقصوصة
+        # دقيقة من ملف 24 دقيقة سجلت 1463 ثانية، فصارت نسبة السرعة
+        # المقيسة خيالية وقُدّر مقطع الدقيقة التالي بـ«~ثانية».
+        if clip is not None and getattr(clip, "is_partial", False) \
+                and fact.duration_seconds > 0:
+            start = float(getattr(clip, "start_seconds", 0.0) or 0.0)
+            end = getattr(clip, "end_seconds", None)
+            end = fact.duration_seconds if end is None else float(end)
+            processed = max(0.0, min(end, fact.duration_seconds) - start)
+            if processed > 0:
+                fact.duration_seconds = round(processed, 1)
         fact.elapsed_seconds = round(float(elapsed_seconds), 1)
         fact.audio_only = bool(audio_only)
         rewrite = getattr(config, "rewrite", None)
@@ -242,7 +254,11 @@ def measured_processing_ratio(facts: Iterable[JobFact], *, engine: str,
               if f.status == "completed" and f.engine == engine
               and f.model == model and (f.device == "cuda") == on_gpu
               and f.elapsed_seconds > 0
-              and f.duration_seconds >= MIN_MEASURED_DURATION_SECONDS]
+              and f.duration_seconds >= MIN_MEASURED_DURATION_SECONDS
+              # نسبة دون 0.1 لا تصف معالجة كاملة على أي جهاز نعرفه:
+              # إعادة بناء من محفوظ أو مهمة مقصوصة سجلت مدة ملفها
+              # الكاملة (Q21). إدخالها يسمم الوسيط حين تكثر.
+              and f.elapsed_seconds / f.duration_seconds >= 0.1]
     ratios = sorted(ratios[-RECENT_SPEED_JOBS:])
     if not ratios:
         return None

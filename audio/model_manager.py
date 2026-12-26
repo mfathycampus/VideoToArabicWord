@@ -88,17 +88,36 @@ def estimate_total_processing_seconds(
     duration = max(0.0, float(audio_seconds or 0.0))
     if measured_ratio is not None and measured_ratio > 0:
         seconds = duration * float(measured_ratio)
-        return seconds * 0.9 if transcript_only else seconds
+        seconds = seconds * 0.9 if transcript_only else seconds
+        return _estimate_floor(seconds, duration, on_gpu)
     seconds = estimate_processing_seconds(model_name, duration,
                                           on_gpu=on_gpu)
     if int(beam_size or 5) == 1 and greedy_speedup > 0:
         seconds /= greedy_speedup
     if transcript_only:
-        return seconds * 0.9
+        return _estimate_floor(seconds * 0.9, duration, on_gpu)
     overhead = 0.15
     if speakers_enabled and int(speakers_count or 0) != 1:
         overhead += 0.65
-    return seconds + duration * overhead
+    return _estimate_floor(seconds + duration * overhead, duration, on_gpu)
+
+
+def _estimate_floor(seconds: float, duration: float, on_gpu: bool) -> float:
+    """أرضية صدق للمقاطع القصيرة على المعالج (Q21/Q22).
+
+    مقطع دقيقة قُدّر «~ثانية» وأخذ 63.4 ثانية: تحميل النموذج واستخراج
+    الصوت واللقطات كلفة ثابتة لا تتناسب مع مدة المقطع، ونسبة سرعة
+    مقيسة ملوثة بمهام مقصوصة خفضت التقدير أكثر. على المعالج لا
+    نعد بأقل من 90٪ من مدة مقطع قصير؛ التقدير الأطول قليلًا أصدق
+    من وعد بثانية ينكسر كل مرة.
+    """
+    if duration <= 0:
+        return seconds
+    if on_gpu:
+        # كلفة التحميل الثابتة موجودة على كرت الشاشة أيضًا.
+        return max(seconds, min(duration * 0.2, 180.0 + duration * 0.02))
+    # أرضية ناعمة بلا جرف عند 600 ثانية: 540 عندها و~541 بعدها.
+    return max(seconds, min(duration * 0.9, 540.0 + duration * 0.05))
 
 
 # مجلدات مخبأ HuggingFace تأخذ الشكل:

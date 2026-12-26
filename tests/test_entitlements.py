@@ -70,11 +70,13 @@ def test_upgrade_message_names_plan():
 
 
 def test_screen_guide_open_in_free_and_education_only_paid():
+    # D-202 (2026-12-26): «سجّلني» مفتوحة في الذكاء الاصطناعي (99) أيضًا؛
+    # المقفولة فيها SCORM وحده. الأساسية (70) وحدها المدفوعة المقفولة.
     assert feature_allowed(resolve("free"), "screen_guide")
-    for tier in ("solo", "managed"):
-        ent = resolve(tier)
-        assert not feature_allowed(ent, "screen_guide")
-        assert ent["screen_guide_trial_uses"] == 0
+    ent = resolve("solo")
+    assert not feature_allowed(ent, "screen_guide")
+    assert ent["screen_guide_trial_uses"] == 0
+    assert feature_allowed(resolve("managed"), "screen_guide")
     assert feature_allowed(resolve("education"), "screen_guide")
 
 
@@ -90,7 +92,7 @@ def test_old_codes_stay_full_until_expiry():
 
 def test_upgrade_message_screen_guide_and_url():
     msg = upgrade_message("screen_guide")
-    assert "سجّلني" in msg and "التعليمية والفرق" in msg
+    assert "سجّلني" in msg and "الذكاء الاصطناعي" in msg
     assert "https://getmaeen.com" in msg
     assert "الأساسية" in upgrade_message("batch")
     assert "الأساسية" in upgrade_message("translation")

@@ -340,7 +340,16 @@ class DocumentGenerator:
         if dominant_direction(stem) == "rtl":
             name = stem
         facts = [("المصدر", name)]
-        if metadata.duration_seconds:
+        processed = float(getattr(plan, "processed_duration_seconds", 0.0)
+                          or 0.0)
+        if processed and metadata.duration_seconds and \
+                processed < metadata.duration_seconds - 1:
+            facts.append(("مدة المقطع المعالج",
+                          humanize_duration(processed, precise=True)))
+            facts.append(("مدة الملف الأصلي",
+                          humanize_duration(metadata.duration_seconds,
+                                            precise=True)))
+        elif metadata.duration_seconds:
             facts.append(("المدة", humanize_duration(metadata.duration_seconds,
                                                      precise=True)))
         return facts
@@ -387,7 +396,10 @@ class DocumentGenerator:
             # والخطوات في التالية (مخرج حقيقي 2026-12-21، وأُعيد
             # إنتاجه بعينات مضبوطة). بداية الصفحة ضمان لا يعتمد على
             # احترام المحوّل لسلسلة الربط، وهي صورة الفصول المهنية.
-            if section.level == 1:
+            # أول قسم رئيسي لا يفرض صفحة جديدة: الغلاف والملخص قبله،
+            # وفرضها ترك صفحة شبه فارغة بعد الغلاف في مقطع قصير
+            # (Q24). الأقسام التالية تبدأ صفحة كما كانت.
+            if section.level == 1 and toc_number > 0:
                 heading.paragraph_format.page_break_before = True
             heading.paragraph_format.keep_with_next = True
             heading.paragraph_format.keep_together = True

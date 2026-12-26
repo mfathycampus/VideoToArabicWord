@@ -38,11 +38,15 @@ def test_signed_wider_contract_capped_for_solo():
     managed = resolve("managed", {"entitlements": {
         "exports": ["scorm", "study", "flashcards"],
         "scorm": True, "education": True}})
-    assert not managed["education"] and not managed["scorm"]
+    # D-202 (2026-12-26): الذكاء (99) كل شيء عدا SCORM — عقد موقّع أوسع
+    # لا يفتح SCORM، ودليل المذاكرة مفتوح أصلًا في المصفوفة.
+    assert managed["education"] and not managed["scorm"]
     assert "flashcards" in managed["exports"]
     assert "scorm" not in managed["exports"]
-    assert "study" not in managed["exports"]
+    assert "study" in managed["exports"]
 
 def test_study_upgrade_message_names_education_plan():
-    assert "التعليمية" in upgrade_message("study")
+    # D-202: الدليل يفتح من الذكاء (99)؛ SCORM وحده يسمي التعليمية.
+    assert "الذكاء الاصطناعي" in upgrade_message("study")
+    assert "التعليمية والفرق" in upgrade_message("scorm")
     assert "الأساسية" in upgrade_message("flashcards")

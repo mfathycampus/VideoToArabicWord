@@ -30,6 +30,11 @@ class Entitlements(TypedDict):
 ALL_EXPORTS = ["docx", "pdf", "html", "pptx", "chapters", "srt", "vtt",
                "txt", "md", "scorm", "study", "flashcards", "infographic"]
 BASIC_EXPORTS = [e for e in ALL_EXPORTS if e not in ("scorm", "study")]
+# حسم محمد 2026-12-26 (D-202): باقة الذكاء الاصطناعي (99) كل شيء مفتوح
+# عدا SCORM وحده — «سجّلني» ودليل المذاكرة والأسئلة مفتوحة، 600 دقيقة
+# وجهازان. SCORM ودعم الأولوية للتعليمية والفرق (199) وحدها
+# (حسم محمد 2026-12-26 10:24) مع 1800 دقيقة و5 أجهزة.
+MANAGED_EXPORTS = [e for e in ALL_EXPORTS if e != "scorm"]
 
 # solo=الأساسية، managed=الذكاء الاصطناعي، education=التعليمية والفرق.
 # قرار محمد 2026-12-24: المجانية تجربة كاملة بلا علامة مائية وكل
@@ -48,10 +53,10 @@ TIER_ENTITLEMENTS: dict[str, Entitlements] = {
              "extra_hour_price_sar": 0, "batch": True, "translation": True,
              "screen_guide": False, "screen_guide_trial_uses": 0,
              "watermark": False, "devices": 2, "managed_minutes": 0},
-    "managed": {"exports": BASIC_EXPORTS, "scorm": False, "study": False, "education": False,
+    "managed": {"exports": MANAGED_EXPORTS, "scorm": False, "study": True, "education": True,
                 "flashcards": True, "priority_support": False,
                 "extra_hour_price_sar": 9, "batch": True,
-                "translation": True, "screen_guide": False,
+                "translation": True, "screen_guide": True,
                 "screen_guide_trial_uses": 0, "watermark": False,
                 "devices": 2, "managed_minutes": 600},
     "education": {"exports": ALL_EXPORTS, "scorm": True, "study": True, "education": True,
@@ -146,20 +151,30 @@ def feature_allowed(ent: Entitlements, feature: str) -> bool:
 
 
 def upgrade_message(feature: str) -> str:
-    """رسالة ترقية واضحة لما هو خارج الباقة الحالية.
+    """رسالة ترقية صادقة لما هو خارج الباقة الحالية.
 
-    SCORM ودليل المذاكرة و«سجّلني» والحزمة التعليمية ليست في
-    الأساسية/الذكاء: رسالة تقول «الأساسية فأعلى» لها وعدٌ كاذب
-    يدفع العميل لباقة لا تفتح ما طلب. المجانية كاملة الخصائص
-    بسقف دقائقها، فتُذكر حتى لا تُقرأ الرسالة قفلًا لها.
+    سلم محمد 2026-12-26 (D-202): SCORM ودعم الأولوية للتعليمية
+    والفرق (199) وحدها (دعم الأولوية حسم 10:24)؛ «سجّلني» ودليل
+    المذاكرة والأسئلة والحزمة التعليمية تفتح من الذكاء الاصطناعي
+    (99) فأعلى، لا من الأساسية (70).
+    المجانية كاملة الخصائص بسقفها، فتُذكر بصياغة D-201 المقيدة
+    «30 دقيقة معالجة بالذكاء الاصطناعي كل شهر» حتى لا تُقرأ الرسالة
+    قفلًا لها ولا وعدًا بمعالجة محلية بلا سقف.
     """
     name = (feature or "").strip().lower().lstrip(".")
-    if name in ("scorm", "study", "screen_guide", "education",
-                "priority_support"):
+    free_note = ("(والمجانية كاملة الخصائص بسقف 30 دقيقة معالجة "
+                 "بالذكاء الاصطناعي كل شهر وجهاز واحد)")
+    if name == "priority_support":
+        return ("دعم الأولوية متاح في باقة «التعليمية والفرق» وحدها. "
+                "رقِّ باقتك من https://getmaeen.com لتفعيله.")
+    if name == "scorm":
+        return (f"{_FEATURE_AR[name]} متاحة في باقة «التعليمية والفرق» "
+                f"{free_note}. رقِّ باقتك من "
+                "https://getmaeen.com لتفعيلها.")
+    if name in ("study", "screen_guide", "education"):
         label = _FEATURE_AR.get(name, name)
-        return (f"{label} متاحة في باقة «التعليمية والفرق» "
-                "(والمجانية كاملة الخصائص بسقف 30 دقيقة معالجة "
-                "شهريًا وجهاز واحد). رقِّ باقتك من "
+        return (f"{label} متاحة في باقة «الذكاء الاصطناعي» فأعلى "
+                f"{free_note}. رقِّ باقتك من "
                 "https://getmaeen.com لتفعيلها.")
     if name in _FEATURE_AR:
         return (f"{_FEATURE_AR[name]} متاحة في باقة «الأساسية» فأعلى. "
@@ -167,4 +182,5 @@ def upgrade_message(feature: str) -> str:
     return (f"تصدير «{feature}» غير متاح في باقتك الحالية؛ يفتحه "
             "الاشتراك في «الأساسية» فأعلى من https://getmaeen.com. "
             "المجانية كاملة الخصائص بلا علامة مائية بسقف 30 دقيقة "
-            "معالجة شهريًا وجهاز واحد، والترقية ترفع الدقائق والأجهزة.")
+            "معالجة بالذكاء الاصطناعي كل شهر وجهاز واحد، والترقية "
+            "ترفع الدقائق والأجهزة.")

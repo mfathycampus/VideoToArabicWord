@@ -201,6 +201,16 @@ def main() -> int:
     logger.info("المفسّر: %s (Python %s)", sys.executable, sys.version.split()[0])
 
     app = QApplication(sys.argv)
+    # حارس نسخة واحدة (Q22): الثانية تُعلم الأولى وتخرج بدل نسخة
+    # كاملة ثانية بنفس الترخيص والدقائق. بعد QApplication لأن
+    # المقبس المحلي يحتاج حلقة أحداث، وقبل الترخيص والنافذة.
+    from utils.single_instance import SingleInstanceGuard
+
+    guard = SingleInstanceGuard(parent=app)
+    if not guard.acquire():
+        logger.info("معين يعمل بالفعل — رُفعت نافذته وأُغلقت هذه النسخة.")
+        return 0
+    app._single_instance_guard = guard
     # الثيم على التطبيق لا على النافذة: الحوارات نوافذ مستقلّة،
     # وتطبيقه على النافذة وحدها يترك حوارًا بلون النظام وسطها.
     from ui.theme import stylesheet
@@ -229,6 +239,15 @@ def main() -> int:
 
     window = MainWindow(config, config_path)
     window.license_verdict = verdict
+
+    def _raise_window() -> None:
+        if getattr(window, "_shutting_down", False):
+            return
+        window.showNormal()
+        window.raise_()
+        window.activateWindow()
+
+    guard.second_instance.connect(_raise_window)
     window.show()
     return app.exec()
 

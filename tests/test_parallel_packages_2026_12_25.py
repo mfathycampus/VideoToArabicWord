@@ -10,11 +10,12 @@ from licensing import app_gate
 from licensing.entitlements import feature_allowed, resolve, upgrade_message
 
 MATRIX = {
-    # tier: devices, minutes, study/scorm/guide, flashcards, priority, extra
-    "free": (1, 30, True, True, False, 0),
-    "solo": (2, 0, False, True, False, 0),
-    "managed": (2, 600, False, True, False, 9),
-    "education": (5, 1800, True, True, True, 9),
+    # tier: devices, minutes, study/guide, flashcards, priority, extra, scorm
+    # D-202 (2026-12-26): الذكاء (99) كل شيء عدا SCORM وحده.
+    "free": (1, 30, True, True, False, 0, True),
+    "solo": (2, 0, False, True, False, 0, False),
+    "managed": (2, 600, True, True, False, 9, False),
+    "education": (5, 1800, True, True, True, 9, True),
 }
 
 
@@ -24,7 +25,7 @@ def test_study_is_a_real_feature_gate(tier, expected):
     ent = resolve(tier)
     assert ent["study"] is expected[2]
     assert feature_allowed(ent, "study") is expected[2]
-    assert feature_allowed(ent, "scorm") is expected[2]
+    assert feature_allowed(ent, "scorm") is expected[6]
     assert feature_allowed(ent, "screen_guide") is expected[2]
     assert feature_allowed(ent, "flashcards") is expected[3]
     assert ent["devices"] == expected[0]
@@ -41,11 +42,16 @@ def test_study_falls_back_to_export_for_old_dicts():
     assert feature_allowed(old_solo, "study") is False
 
 
-@pytest.mark.parametrize("feature", ["scorm", "study", "screen_guide",
-                                     "education", "priority_support"])
-def test_upgrade_message_never_promises_basic_opens_education(feature):
+@pytest.mark.parametrize("feature,plan", [
+    ("scorm", "التعليمية والفرق"), ("study", "الذكاء الاصطناعي"),
+    ("screen_guide", "الذكاء الاصطناعي"), ("education", "الذكاء الاصطناعي"),
+    ("priority_support", "التعليمية والفرق")])
+def test_upgrade_message_never_promises_basic_opens_education(feature, plan):
+    # D-202: SCORM ودعم الأولوية للتعليمية وحدها؛ الباقي من الذكاء (99).
     msg = upgrade_message(feature)
-    assert "التعليمية والفرق" in msg
+    assert plan in msg
+    if feature == "priority_support":
+        assert "الذكاء الاصطناعي" not in msg and "المجانية" not in msg
     assert "يفتحه الاشتراك في «الأساسية»" not in msg
     assert "متاحة في باقة «الأساسية»" not in msg
 
