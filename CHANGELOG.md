@@ -1,3 +1,7 @@
+## 1.30.28 — إصدار تلقائي (2026-12-26)
+
+- Merge pull request #133 from mfathycampus/fix/integration-0513-20261226
+
 ## 1.30.27 — إصدار تلقائي (2026-12-25)
 
 - Merge pull request #132: إصلاح تمويه T-03 قطعة عنابية وأفاتار أحرف fail-closed
