@@ -120,13 +120,13 @@ def test_free_ui_full_outputs_and_shows_minutes(qapp, free_lease,
     assert "باقة مدفوعة" not in window.screen_guide_button.text()
 
     # الدقائق المتبقية أعلى النافذة من رصيد الخادم، بلا اختيار المُدار
-    assert _wait_for(qapp, lambda: "الدقائق المتبقية: 18.5" in
+    assert _wait_for(qapp, lambda: "دقائق الذكاء الاصطناعي المتبقية: 18.5" in
                      window.license_badge.text()), window.license_badge.text()
 
     # بعد مهمة استهلكت: قراءة جديدة تُنقص الرقم المعروض
     balance["minutes"] = 12.0
     window.report_job_usage()
-    assert _wait_for(qapp, lambda: "الدقائق المتبقية: 12" in
+    assert _wait_for(qapp, lambda: "دقائق الذكاء الاصطناعي المتبقية: 12" in
                      window.license_badge.text()), window.license_badge.text()
     window.dashboard.wait()
     window.close()

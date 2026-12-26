@@ -1219,19 +1219,31 @@ class WindowsScreenRecorder(ScreenEventSource):
                 record = "enter"
             elif shortcut is not None:
                 record = "shortcut"
+            elif vk == VK_ESCAPE:
+                # Esc أغلق قائمة سياق على الجهاز فاختفى من الدليل
+                # (T-61 v1.30.27): إغلاق/إلغاء فعلٌ يراه القارئ
+                # خطوةً مسماة، لا تنقّل صامت كالأسهم. Alt+Esc تبديل
+                # برامج عولج أعلاه ولا يصل هنا.
+                record = "shortcut"
+                shortcut = "Esc"
             elif _typing_key(vk):
                 if self._typing_hwnd is not None and self._typing_hwnd == foreground:
                     return   # still typing into the same field: one step
                 record = "type"
             else:
-                # Tab, arrows, Esc: moving around. The next typing is a new field.
+                # Tab, arrows: moving around. The next typing is a new field.
                 self._typing_hwnd = None
                 return
             self._typing_hwnd = foreground if record == "type" else None
             rect = monitor_rect(hwnd=foreground)
             frame = grab(rect)
             caret = _caret(foreground)
-            self._put_described({"kind": record, "keys": shortcut or "", "tick": tick,
+            # Space وحدها تُسمّى (بلا أي محتوى مكتوب): مسافة على زر
+            # تفعيله، وبقية الكتابة إدخال بيانات ولو بلا حقل نصي
+            # كحاسبة T-61 — المسجّل يفرّق بينهما بهذه العلامة فقط.
+            keys = shortcut or ("Space" if record == "type"
+                                and vk == 0x20 else "")
+            self._put_described({"kind": record, "keys": keys, "tick": tick,
                                  "rect": rect, "frame": frame, "hwnd": foreground,
                                  "caret": caret})
 

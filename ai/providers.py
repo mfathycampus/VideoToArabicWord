@@ -378,7 +378,7 @@ def require_secure_endpoint(url: str) -> None:
                                        or host.startswith("127.")):
         raise FatalProviderError(
             f"عنوان الخادم «{host}» بلا تشفير (http://) — لن يُرسل المفتاح ولا "
-            "النص. استعمل https://، أو Ollama على هذا الجهاز.")
+            "النص. استعمل https://، أو نموذجًا محليًا على هذا الجهاز.")
 
 
 class _NoCrossHostRedirect(urllib.request.HTTPRedirectHandler):
@@ -827,7 +827,7 @@ class OllamaProvider(LLMProvider):
     """نموذج محلي عبر Ollama — لا يغادر النص الجهاز إطلاقًا."""
 
     info = ProviderInfo(
-        name="ollama", label_ar="Ollama (محلي على جهازك)", is_local=True,
+        name="ollama", label_ar="نموذج محلي على جهازك", is_local=True,
         privacy_note="النص لا يغادر جهازك إطلاقًا.")
 
     def __init__(self, model: str = "qwen2.5:7b-instruct",
@@ -840,9 +840,9 @@ class OllamaProvider(LLMProvider):
         self.remote = not is_loopback_url(self.host)
         if self.remote:
             self.info = ProviderInfo(
-                name="ollama", label_ar="Ollama (خادم على جهاز آخر)",
+                name="ollama", label_ar="نموذج محلي على جهاز آخر",
                 is_local=False,
-                privacy_note="⚠ يُرسل نص التفريغ إلى خادم Ollama على جهاز آخر.")
+                privacy_note="⚠ يُرسل نص التفريغ إلى خادم النموذج المحلي على جهاز آخر.")
 
     @property
     def supports_vision(self) -> bool:  # type: ignore[override]
@@ -892,26 +892,26 @@ class OllamaProvider(LLMProvider):
             text = data.get("message", {}).get("content", "")
             if data.get("done_reason") == "length":
                 raise ResponseTruncatedError(
-                    f"قُطع ردّ Ollama عند سقف {max_tokens} رمزًا.", partial=text)
+                    f"قُطع ردّ النموذج المحلي عند سقف {max_tokens} رمزًا.", partial=text)
             return text
         except urllib.error.HTTPError as exc:
             if self.remote:
                 record_egress(self.info.name, True, f"HTTP {exc.code}", images=images)
             raise RewriteUnavailableError(
-                f"رفض Ollama الطلب ({exc.code}).",
+                f"رفض النموذج المحلي الطلب ({exc.code}).",
                 retryable=exc.code == 429 or exc.code >= 500) from exc
         except urllib.error.URLError as exc:
             if self.remote:
                 record_egress(self.info.name, False, str(exc))
             raise _connection_error(
-                "Ollama", exc, f"تعذر الوصول إلى Ollama: {exc}") from exc
+                "النموذج المحلي", exc, f"تعذر الوصول إلى النموذج المحلي: {exc}") from exc
         except _NO_RESPONSE_ERRORS as exc:
             # على الجهاز نفسه: لا شيء يُسجَّل في الإرسال. نموذج كبير على معالج
             # بطيء يتجاوز المهلة — يُقال ذلك بدل ``TimeoutError`` خام.
             if self.remote and not recorded and not _tls_fatal_code(exc):
                 record_egress(self.info.name, True,
                               f"بلا ردّ: {type(exc).__name__}", images=images)
-            raise _no_response_error("Ollama", timeout, exc) from exc
+            raise _no_response_error("النموذج المحلي", timeout, exc) from exc
 
     def _user_message(self, user_prompt) -> dict:
         if not _is_parts(user_prompt):
@@ -919,8 +919,8 @@ class OllamaProvider(LLMProvider):
         images = _parts_images(user_prompt)
         if images and not self.supports_vision:
             raise RewriteUnavailableError(
-                f"النموذج «{self.model}» لا يقرأ الصور. اختر نموذجًا مرئيًّا "
-                "محليًّا (مثل qwen2.5vl) أو عطّل «كتابة المستند من لقطات "
+                "النموذج المحلي المختار لا يقرأ الصور. اختر نموذجًا مرئيًّا "
+                "محليًّا أو عطّل «كتابة المستند من لقطات "
                 "الشاشة محليًّا».")
         message: dict = {"role": "user", "content": _parts_text(user_prompt)}
         if images:
@@ -1172,6 +1172,23 @@ def guess_preset(base_url: str) -> str:
 #: مزوّدون تُعرض لهم حقول العنوان/النموذج في الواجهة.
 CONFIGURABLE_PROVIDERS = ("openai_compatible", "azure_openai")
 
+#: نص حقل مفتاح الوصول خارج مسارَي الجهة — عام بلا اسم أو بادئة (T-56).
+GENERIC_API_KEY_PLACEHOLDER = "ألصق مفتاح الوصول  (يُحفظ على جهازك)"
+
+
+def api_key_placeholder(provider_name: str, key_hint: str = "") -> str:
+    """نص حقل المفتاح للمزوّد الحالي وحده — مصدر واحد لكل المسارات.
+
+    الواجهة تضبطه بلا شرط عند كل مزامنة، فلا يبقى نص مسارٍ سابق
+    (بادئة مفتاح جهة مثلًا) ظاهرًا بعد التبديل لمسار المفتاح المباشر.
+    """
+    if provider_name == "azure_openai":
+        return "مفتاح مورد الجهة السحابي  (يُحفظ مشفّرًا على جهازك)"
+    if provider_name == "openai_compatible":
+        return f"{key_hint}  (مفتاح الجهة — يُحفظ مشفّرًا على جهازك)".strip()
+    return GENERIC_API_KEY_PLACEHOLDER
+
+
 #: نموذج Haiku الحالي على Claude API المباشر (تحقق 2026-12-24).
 #: خيار اختبار على جهاز المالك فقط؛ الافتراضي يبقى Sonnet، و«معين
 #: المُدار» لا يقرأ هذا الاختيار أصلًا (النموذج قرار خادم).
@@ -1188,7 +1205,7 @@ ANTHROPIC_MODEL_CHOICES = (
 PROVIDER_CHOICES = (
     ("maeen_managed", "معين المُدار — بلا مفتاح (رصيد دقائق)"),
     ("anthropic", "معالجة بالذكاء الاصطناعي بمفتاحك — أدق صياغة عربية"),
-    ("ollama", "Ollama — نموذج محلي على جهازك"),
+    ("ollama", "نموذج محلي على جهازك — النص لا يغادر جهازك"),
     ("openai_compatible", "مزوّد آخر بمفتاح الجهة"),
     ("azure_openai", "اشتراك الجهة السحابي"),
 )
@@ -1378,7 +1395,7 @@ class AnthropicProvider(LLMProvider):
                     retryable=True) from exc
             if exc.code == 404:
                 raise RewriteUnavailableError(
-                    f"النموذج «{self.model}» غير متاح لحسابك (404). "
+                    "النموذج المختار غير متاح لحسابك (404). "
                     "غيّر النموذج من الإعدادات.") from exc
             if exc.code == 400 and "workspace" in detail.lower():
                 # مفتاح مرتبط بهوية: يحتاج معرّف مساحة العمل صراحةً
@@ -1386,7 +1403,7 @@ class AnthropicProvider(LLMProvider):
                     "مفتاحك مرتبط بهوية (identity-linked)، ويحتاج معرّف "
                     "مساحة العمل.\n\n"
                     "افتح لوحة حسابك لدى مزوّد المعالجة ← Settings ← Workspaces، وانسخ "
-                    "معرّف مساحة العمل (يبدأ بـ wrkspc_)، وألصقه في حقل "
+                    "معرّف مساحة العمل، وألصقه في حقل "
                     "«معرّف مساحة العمل».\n\n"
                     "أو أنشئ مفتاحًا تابعًا لمساحة عمل محددة بدل مفتاح "
                     "الهوية، فلا يحتاج المعرّف.") from exc
@@ -1406,9 +1423,8 @@ class AnthropicProvider(LLMProvider):
     # ------------------------------------------------------------------
     # خطّافات للمزوّد المُدار (``MaeenManagedProvider``): الأصل لا يغيّر سلوكه.
     def _missing_key_message(self) -> str:
-        return (f"مفتاح المعالجة غير مضبوط. عيّن متغيّر البيئة {self.api_key_env}.\n"
-                "في PowerShell:  setx ANTHROPIC_API_KEY \"sk-ant-...\"\n"
-                "ثم أعد فتح البرنامج.")
+        return ("مفتاح المعالجة غير مضبوط. ألصقه في حقل «مفتاح الوصول» "
+                "في الإعدادات ثم اضغط «اختبار وحفظ».")
 
     def _extra_headers(self, headers: dict | None = None) -> dict:
         return {}

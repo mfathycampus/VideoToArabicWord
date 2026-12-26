@@ -111,6 +111,9 @@ class GuideStep:
     edited: bool = False
     #: الصورة فُحصت ومُوّهت قبل حفظها؛ غيرها يُفحص عند التصدير أو يُحجب.
     redacted: bool = False
+    #: ثواني الخطوة منذ بدء التسجيل — تصل كتلتي step/figure توقيتًا
+    #: حقيقيًا (T-16: كانت تُسقط فيخرج كل بديل 00:00:00).
+    at_seconds: float = 0.0
 
 
 @dataclass
@@ -324,7 +327,8 @@ class Guide:
                 result=prose.outcome(step, recording.language, systems=self.systems), picture=picture,
                 box=step.box, group=self.system_name(step.app),
                 edited=bool(edit.text.strip()),
-                redacted=bool(getattr(step, "redacted", False))))
+                redacted=bool(getattr(step, "redacted", False)),
+                at_seconds=float(getattr(step, "at_seconds", 0.0) or 0.0)))
         return out
 
 
@@ -442,7 +446,8 @@ def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None,
             blocks.append(DocumentBlock(kind="paragraph", text=start))
         for step in steps:
             text = step.text if not step.result or step.edited else f"{step.text} {step.result}"
-            blocks.append(DocumentBlock(kind="step", text=text))
+            blocks.append(DocumentBlock(kind="step", text=text,
+                                        timestamp=step.at_seconds))
             if step.picture is None:
                 continue
             name = f"j{number:02d}-s{step.number:03d}.png"
@@ -482,7 +487,8 @@ def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None,
             caption = (f"الخطوة {step.number}: {step.text[:120]}" if ar
                        else f"Step {step.number}: {step.text[:120]}")
             blocks.append(DocumentBlock(kind="figure", image_id=image_id,
-                                        image_filename=name, caption=caption))
+                                        image_filename=name, caption=caption,
+                                        timestamp=step.at_seconds))
         total_steps += len(steps)
         results = prose.result_lines(recording) if last_kept else []
         final = None
@@ -532,7 +538,8 @@ def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None,
                 kind="note", text=(f"النتيجة: {results[0]}" if ar else f"Result: {results[0]}")))
         sections.append(DocumentSection(
             title=recording.title, level=1,
-            summary=prose.description(recording, len(steps)), blocks=blocks))
+            summary=prose.description(recording, len(steps)), blocks=blocks,
+            start_timestamp=steps[0].at_seconds if steps else None))
 
     plan = DocumentPlan(
         title=guide.title,

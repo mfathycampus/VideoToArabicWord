@@ -57,7 +57,7 @@ def perform_like(path, segment=(96, 36, 70), segment_text=True):
 
 def test_algorithm_version_bumped_for_reredact():
     """ختم 4.0.0 باطل: إعادة البناء تعيد فحص اللقطات القديمة."""
-    assert int(REDACTION_ALGORITHM_VERSION.split(".")[0]) >= 5
+    assert int(REDACTION_ALGORITHM_VERSION.split(".")[0]) >= 6
 
 
 def test_maroon_segment_in_blue_bar_covered_without_ocr(tmp_path):
@@ -118,7 +118,7 @@ def test_grid_disc_initials_alone_covered(tmp_path):
         assert out.getpixel((700, 375)) == (40, 40, 40)   # الجار باقٍ
 
 
-def test_top_bar_initials_covered_language_indicator_kept(tmp_path):
+def test_top_bar_initials_covered_both_ends(tmp_path):
     path = tmp_path / "topbar.png"
     image = Image.new("RGB", (1366, 641), (250, 250, 250))
     draw = ImageDraw.Draw(image)
@@ -132,8 +132,11 @@ def test_top_bar_initials_covered_language_indicator_kept(tmp_path):
     redact_keyframe(path, words, "EN ZQ", strict=True)
     with Image.open(path) as out:
         assert out.getpixel((1313, 20)) != (30, 90, 160)
-        # مؤشر اللغة يسارًا لا يُغطّى بلا قطعة انتحال.
-        assert out.getpixel((100, 18)) == (2, 110, 211)
+        # الطرفان يُغطّيان دائمًا (شارة RTL يسارًا بلا قطعة انتحال —
+        # ثغرة مراجعة 2026-12-25): مؤشر لغة في منطقة الحساب يُغطّى
+        # معها fail-closed، ووسط الشريط والمحتوى أسفله باقيان.
+        assert out.getpixel((30, 18)) == (2, 110, 211)
+        assert out.getpixel((300, 18)) == (2, 110, 211)
 
 
 def test_slide_acronym_on_white_untouched(tmp_path):

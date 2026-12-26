@@ -558,8 +558,10 @@ def _top_bar_account_boxes(image, banner: dict | None) -> list[dict]:
     الشريط الأزرق بقيت ظاهرة؛ OCR يفوتها (صغيرة بيضاء على أزرق) ولا
     قاعدة كانت تعرف موضعها. طرف شريط تطبيق علوي داكن/مشبع هو موضع
     حساب/إشعارات لا محتوى تعليمي، فتغطيته fail-closed أرخص من تسرب
-    هوية — والمحتوى أسفل الشريط لا يُمسّ. مع قطعة انتحال عنابية
-    يُغطّى الطرفان (شارة الحساب قد تكون يسارًا في واجهة RTL).
+    هوية — والمحتوى أسفل الشريط لا يُمسّ. يُغطّى الطرفان دائمًا:
+    شارة الحساب يمينًا في LTR ويسارًا في RTL، واشتراط قطعة انتحال
+    لتغطية اليسار (ثغرة مراجعة 2026-12-25 23:13) كان يترك شارة
+    RTL بلا قطعة لاعتماد OCR وحده — وهو ما فوّتها أصلًا.
     """
     width, height = image.width, image.height
     if width < 200 or height < 200:
@@ -589,22 +591,220 @@ def _top_bar_account_boxes(image, banner: dict | None) -> list[dict]:
         fill = (38, 42, 52)
     # إزاحة داخلية بقدر هامش الطمس حتى لا تتجاوز الرقعة الشريط.
     inset = 6
-    boxes = [{"text": "", "line": ("top-bar-account", 0),
-              "left": float(width - zone), "top": float(inset),
-              "width": float(zone - inset),
-              "height": float(max(10, bar_bottom - inset)),
-              "fill": fill}]
-    if banner is not None:
-        boxes.append({"text": "", "line": ("top-bar-account-left", 0),
-                      "left": float(inset), "top": float(inset),
-                      "width": float(zone - inset),
-                      "height": float(max(10, bar_bottom - inset)),
-                      "fill": fill})
-    return boxes
+    return [
+        {"text": "", "line": ("top-bar-account", 0),
+         "left": float(width - zone), "top": float(inset),
+         "width": float(zone - inset),
+         "height": float(max(10, bar_bottom - inset)),
+         "fill": fill},
+        {"text": "", "line": ("top-bar-account-left", 0),
+         "left": float(inset), "top": float(inset),
+         "width": float(zone - inset),
+         "height": float(max(10, bar_bottom - inset)),
+         "fill": fill},
+    ]
 
 
 #: مؤشرات نظام/حاسبة بشكل أحرف كنية — ليست هوية شخص.
 _NOT_AVATAR_INITIALS = {"EN", "AR", "AM", "PM", "MC", "MR", "MS", "CE"}
+
+
+def _disc_components(mask):
+    """مكوّنات متصلة لقناع ثنائي: (x, y, w, h, area, row_counts, crop).
+
+    OpenCV تبعية معلنة ويستعملها حارس الوجوه في المسار نفسه؛ غيابها
+    لا يُسقط الحارس — بديل BFS على بكسلات القناع وحدها.
+    """
+    import numpy as np
+
+    try:
+        import cv2
+
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(
+            mask.astype(np.uint8), connectivity=8)
+        for i in range(1, count):
+            x, y, w, h, area = (int(v) for v in stats[i])
+            crop = labels[y:y + h, x:x + w] == i
+            yield x, y, w, h, area, crop.sum(axis=1), crop
+        return
+    except Exception:                                   # noqa: BLE001
+        pass
+    points = {tuple(p) for p in np.argwhere(mask).tolist()}
+    while points:
+        seed = points.pop()
+        stack, comp = [seed], [seed]
+        while stack:
+            y, x = stack.pop()
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    nxt = (y + dy, x + dx)
+                    if nxt in points:
+                        points.remove(nxt)
+                        stack.append(nxt)
+                        comp.append(nxt)
+        ys = [p[0] for p in comp]
+        xs = [p[1] for p in comp]
+        y0, x0 = min(ys), min(xs)
+        h, w = max(ys) - y0 + 1, max(xs) - x0 + 1
+        crop = np.zeros((h, w), dtype=bool)
+        for y, x in comp:
+            crop[y - y0, x - x0] = True
+        yield x0, y0, w, h, len(comp), crop.sum(axis=1), crop
+
+
+def _avatar_disc_boxes(image, calculator: bool) -> list[dict]:
+    """أقراص أفاتار بأحرف أولى من البكسل وحده — بلا أي كلمة OCR.
+
+    T-03 v1.30.27: قرص فاتح قطره 162 في شبكة مشاركين نجا لأن كشف
+    PR #132 كان مشروطًا بكلمة OCR بشكل ``[A-Z]{2,3}`` بهندسة حلقة
+    مضبوطة؛ قراءة فائتة/صغيرة/مقسومة/مشوّهة تعني لا صندوق. هنا
+    الدليل هندسي كامل: مكوّن لون واحد شبه مربع بملء قرص وتضيّق
+    علوي/سفلي (لا زر مستطيل مدوّر)، محيط متباين يمتد حوله (لا حلقة
+    دونات)، وعلامات حروف متباينة متمركزة داخله لا تلمس حافته.
+    اختصار شريحة بلا قرص، ومخطط دائري متعدد الألوان، وأيقونة
+    اختصار صغيرة (<60) لا تُمسّ؛ وسياق الحاسبة ومصفوفة مفاتيحها
+    المنتظمة مستثنيان.
+    """
+    if calculator:
+        return []
+    try:
+        import numpy as np
+    except Exception:                                   # noqa: BLE001
+        return []
+    width, height = image.width, image.height
+    if min(width, height) < 200:
+        return []
+    step = 2 if min(width, height) >= 500 else 1
+    arr = np.asarray(image)[::step, ::step].astype(np.int16)
+    grid_h, grid_w = arr.shape[:2]
+    d_min, d_max = 60.0, min(360.0, 0.52 * min(width, height))
+    area_lo = 0.42 * 3.14159 / 4 * d_min ** 2 / step ** 2
+    area_hi = 1.25 * 3.14159 / 4 * d_max ** 2 / step ** 2
+
+    def patch_median(cx: float, cy: float):
+        x, y = int(round(cx)), int(round(cy))
+        if not (0 <= x < grid_w and 0 <= y < grid_h):
+            return None
+        patch = arr[max(0, y - 1):y + 2, max(0, x - 1):x + 2]
+        return np.median(patch.reshape(-1, 3), axis=0)
+
+    def dist(a, b) -> float:
+        return float(np.sqrt(((a - b) ** 2).sum()))
+
+    found: list[dict] = []
+    for offset in (0, 16):
+        # تكميم لوني بإزاحتين: لون قرص قرب حدّ كمّ يتفتت في إزاحة
+        # ويتماسك في الأخرى (ضغط JPEG).
+        q = np.minimum((arr + offset) // 32, 8)
+        code = q[:, :, 0] * 81 + q[:, :, 1] * 9 + q[:, :, 2]
+        counts = np.bincount(code.ravel(), minlength=729)
+        candidates = [c for c in range(729)
+                      if area_lo <= counts[c] <= area_hi]
+        candidates.sort(key=lambda c: -counts[c])
+        for cand in candidates[:40]:
+            for x, y, w, h, area, rows, crop in _disc_components(
+                    code == cand):
+                d_s = (w + h) / 2
+                d = d_s * step
+                if not d_min <= d <= d_max:
+                    continue
+                if not 0.82 <= w / h <= 1.22:
+                    continue
+                if not 0.56 <= area / (w * h) <= 0.90:
+                    continue                    # قرص لا مستطيل/شريط
+                def row_frac(rel: float) -> float:
+                    return rows[min(h - 1, int(rel * h))] / w
+                if row_frac(0.08) > 0.78 or row_frac(0.92) > 0.78:
+                    continue                    # لا تضيّق: زر مدوّر
+                if row_frac(0.22) < 0.70 or row_frac(0.78) < 0.70:
+                    continue                    # لا جسم قرص متماسك
+                disc_color = np.median(arr[y:y + h, x:x + w][crop],
+                                       axis=0)
+                cx, cy = x + w / 2, y + h / 2
+                inner, outer = [], []
+                for dx, dy in ((-1, -1), (0, -1), (1, -1), (-1, 0),
+                               (1, 0), (-1, 1), (0, 1), (1, 1)):
+                    inner.append(patch_median(
+                        cx + dx * (w / 2 + 0.10 * d_s),
+                        cy + dy * (h / 2 + 0.10 * d_s)))
+                    outer.append(patch_median(
+                        cx + dx * (w / 2 + 0.26 * d_s),
+                        cy + dy * (h / 2 + 0.26 * d_s)))
+                inner = [p for p in inner if p is not None]
+                if len(inner) < 5 or sum(
+                        dist(p, disc_color) > 42 for p in inner) < 6:
+                    continue                    # لا محيط متباين
+                surround = np.median(np.array(inner), axis=0)
+                outer_in = [p for p in outer if p is not None]
+                # بلاطة المشارك تمتد حول القرص؛ حلقة الدونات تنتهي
+                # فيختلف ما وراءها عن محيط القرص المزعوم.
+                if outer_in and sum(
+                        dist(p, surround) <= 55
+                        for p in outer_in) < min(5, len(outer_in)):
+                    continue
+                # علامات الحروف: متباينة، متمركزة، لا تلمس الحافة.
+                sub = arr[y:y + h, x:x + w].astype(np.int16)
+                yy, xx = np.mgrid[0:h, 0:w]
+                rr = np.sqrt((xx - w / 2) ** 2 + (yy - h / 2) ** 2)
+                glyph = ((np.sqrt(((sub - disc_color) ** 2).sum(axis=2))
+                          > 72) & (rr <= 0.46 * d_s))
+                circle = max(1, int((rr <= 0.46 * d_s).sum()))
+                frac = glyph.sum() / circle
+                if not 0.02 <= frac <= 0.32:
+                    continue
+                if glyph.sum() and (
+                        glyph & (rr > 0.40 * d_s)).sum() / glyph.sum() \
+                        > 0.25:
+                    continue                    # صورة تملأ القرص
+                gys, gxs = np.nonzero(glyph)
+                gw, gh = gxs.max() - gxs.min() + 1, \
+                    gys.max() - gys.min() + 1
+                if not (0.16 * d_s <= gw <= 0.80 * d_s
+                        and 0.14 * d_s <= gh <= 0.60 * d_s):
+                    continue
+                if (abs(gxs.mean() - w / 2) > 0.17 * d_s
+                        or abs(gys.mean() - h / 2) > 0.17 * d_s):
+                    continue
+                cols = glyph.sum(axis=0) >= 2
+                clusters, gap = 0, 99
+                for on in cols:
+                    if on and gap >= 2:
+                        clusters += 1
+                    gap = 0 if on else gap + 1
+                if clusters > 4:
+                    continue                    # نص/نقش لا أحرف أولى
+                box = {
+                    "text": "", "line": ("avatar-disc", round(cy * step)),
+                    "left": max(0.0, x * step - 0.03 * d),
+                    "top": max(0.0, y * step - 0.03 * d),
+                    "width": min(float(width),
+                                 (x + w) * step + 0.03 * d)
+                    - max(0.0, x * step - 0.03 * d),
+                    "height": min(float(height),
+                                  (y + h) * step + 0.03 * d)
+                    - max(0.0, y * step - 0.03 * d),
+                    "fill": tuple(int(c) for c in surround),
+                    "_d": d, "_cx": cx * step, "_cy": cy * step}
+                if any(abs(box["_cx"] - b["_cx"]) < 0.4 * d
+                       and abs(box["_cy"] - b["_cy"]) < 0.4 * d
+                       for b in found):
+                    continue                    # إزاحة التكميم الثانية
+                found.append(box)
+    # مصفوفة مفاتيح حاسبة بلا سياق OCR: أقراص صغيرة كثيرة منتظمة
+    # الصفوف والقطر — أزرار أرقام لا أفاتارات مشاركين.
+    small = [b for b in found if b["_d"] <= 125]
+    if len(small) >= 10:
+        rows_y: list[float] = []
+        for b in sorted(small, key=lambda b: b["_cy"]):
+            if not rows_y or b["_cy"] - rows_y[-1] > 0.5 * b["_d"]:
+                rows_y.append(b["_cy"])
+        diameters = [b["_d"] for b in small]
+        if len(rows_y) >= 3 and max(diameters) <= 1.15 * min(diameters):
+            found = [b for b in found if b not in small]
+    for box in found:
+        for key in ("_d", "_cx", "_cy"):
+            box.pop(key, None)
+    return found
 
 
 def _avatar_initials_boxes(image, words: Iterable[dict]) -> list[dict]:
@@ -617,6 +817,18 @@ def _avatar_initials_boxes(image, words: Iterable[dict]) -> list[dict]:
     حلقة منتظمة اللون حول الأحرف (حشوة القرص) وزوايا خارج القرص
     بلون مختلف بوضوح. اختصار عنوان شريحة على خلفية واحدة لا قرص
     حوله فلا يُمسّ، وأزرار حاسبة مستثناة بسياقها.
+
+    T-03 v1.30.27: قرص فاتح صغير أسفل يسار شبكة المشاركين على بلاطة
+    فاتحة بقيت أحرفه ظاهرة في DOCX/HTML/SCORM/PDF — تباين حافة القرص
+    مع البلاطة أضعف من عتبة الزوايا (>52) و/أو قرأ OCR الأحرف مختلطة
+    الحالة أو حرفًا واحدًا صغيرًا فلم يطابق [A-Z]{2,3}. الآن: رمز
+    1–3 أحرف بأي حالة، وحافة قرص تُرصد شعاعيًا (تغيّر لون مستدام عن
+    حشوة الحلقة في نصف الاتجاهات على الأقل بنصف قطر متقارب) ولو كان
+    التباين خفيفًا. اختصار على خلفية واحدة لا حافة حوله فيبقى.
+    T-03 v1.30.27: مسار الكلمات وحده لا يكفي — قراءة OCR فائتة أو
+    صغيرة/مقسومة/مشوّهة أسقطت القرص كله. ``_avatar_disc_boxes``
+    بكسلي مستقل عن OCR للأقراص الكبيرة، ومسار الكلمات يبقى
+    للأفاتارات الصغيرة وشارة الشريط.
     """
     import math
 
@@ -639,18 +851,103 @@ def _avatar_initials_boxes(image, words: Iterable[dict]) -> list[dict]:
     def distance(a, b) -> float:
         return sum((int(a[i]) - int(b[i])) ** 2 for i in range(3)) ** 0.5
 
+    def disc_at(cx: float, cy: float, h: float):
+        """(قرص؟، لون تعبئة، نصف قطر الحافة) حول مركز مرشح."""
+        ring_radius = 1.45 * h if h >= 28 else 1.15 * h
+        ring = [sample(cx + ring_radius * math.cos(a),
+                       cy + ring_radius * math.sin(a))
+                for a in (i * math.pi / 12 for i in range(24))]
+        ring = [px for px in ring if px is not None]
+        if len(ring) < 16:
+            return False, None, 0.0
+        median = tuple(sorted(px[ch] for px in ring)[len(ring) // 2]
+                       for ch in range(3))
+        uniform = sum(1 for px in ring
+                      if distance(px, median) <= 48) / len(ring)
+        corner_at = 2.3 * h if h >= 28 else 1.9 * h
+        corners = [sample(cx + dx * corner_at, cy + dy * corner_at)
+                   for dx in (-1, 1) for dy in (-1, 1)]
+        corners = [px for px in corners if px is not None]
+        outside = sum(1 for px in corners if distance(px, median) > 52)
+        fill = None
+        if corners:
+            # تعبئة بلون ما حول القرص (خلفية شبكة/شريط) لا حشوته.
+            fill = tuple(sorted(px[ch] for px in corners)
+                         [len(corners) // 2] for ch in range(3))
+        # حافة قرص فاتح على بلاطة فاتحة: تباينها أضعف من عتبة
+        # الزوايا، لكنها حافة حقيقية — لون يتغيّر عن حشوة الحلقة
+        # ويستدام حتى آخر الشعاع، في نصف الاتجاهات على الأقل
+        # وبنصف قطر متقارب (دائرة لا محتوى مجاور عشوائي). خلفية
+        # واحدة (اختصار شريحة) لا تغيّر فيها أصلًا. عتبة 8 لا 14
+        # (مراجعة مستقلة 2026-12-26): قرص أزرق فاتح (230,234,244)
+        # على بلاطة (238,238,240) مسافة لونه ~9.8 فكان يسرّب.
+        edge_radii = []
+        for i in range(24):
+            angle = i * math.pi / 12
+            radius = ring_radius
+            edge_at = None
+            while radius <= max(4.5 * h, ring_radius + 2.5 * h):
+                px = sample(cx + radius * math.cos(angle),
+                            cy + radius * math.sin(angle))
+                if px is None:
+                    break
+                if distance(px, median) > 8:
+                    edge_at = radius
+                    break
+                radius += max(2.0, 0.15 * h)
+            if edge_at is None:
+                continue
+            far = sample(cx + (edge_at + 0.8 * h) * math.cos(angle),
+                         cy + (edge_at + 0.8 * h) * math.sin(angle))
+            if far is not None and distance(far, median) > 8:
+                edge_radii.append(edge_at)
+        disc_edge = False
+        disc_radius = 0.0
+        if len(edge_radii) >= 12:
+            middle = sorted(edge_radii)[len(edge_radii) // 2]
+            near = sum(1 for r in edge_radii
+                       if abs(r - middle) <= 0.40 * middle)
+            disc_edge = near >= 12
+            if disc_edge:
+                disc_radius = float(middle)
+        if fill is None or distance(fill, median) <= 8:
+            # الزوايا داخل قرص كبير بالنسبة لحروف صغيرة: تعبئة
+            # بلون القرص نفسه طمسٌ شكلي يترك القرص ظاهرًا (حالة
+            # ZQ بارتفاع 20 في اختبار البكسل). اللون من ما بعد
+            # الحافة المرصودة، وإن تعذّر فلا تعبئة (وسيط المحيط).
+            beyond = disc_radius + 0.8 * h if disc_radius else corner_at
+            outer = [sample(cx + beyond * math.cos(i * math.pi / 12),
+                            cy + beyond * math.sin(i * math.pi / 12))
+                     for i in range(24)]
+            outer = [px for px in outer if px is not None
+                     and distance(px, median) > 8]
+            fill = (tuple(sorted(px[ch] for px in outer)[len(outer) // 2]
+                          for ch in range(3)) if outer else None)
+        return (uniform >= 0.70 and (outside >= min(3, len(corners))
+                or disc_edge)), fill, disc_radius
+
     boxes: list[dict] = []
     for word, token in zip(words, tokens):
-        if token in _NOT_AVATAR_INITIALS and (
-                calculator or token in {"EN", "AR", "AM", "PM"}):
+        if token.upper() in _NOT_AVATAR_INITIALS and (
+                calculator or token.upper() in {"EN", "AR", "AM", "PM"}):
             continue
-        if not re.fullmatch(r"[A-Z]{2,3}", token):
-            if not (re.fullmatch(r"[A-Z]", token)
-                    and float(word.get("height") or 0) >= 36):
-                continue
+        # أحرف أفاتار كما يقرأها OCR فعلًا: حرف واحد صغير في قرص
+        # بلاطة، أو مختلطة الحالة («Zq») — الهندسة/الموضع هما الدليل
+        # لا حالة الأحرف (T-03 v1.30.27).
+        if not re.fullmatch(r"[A-Za-z]{1,3}", token):
+            continue
+        # «M-»/«M+» زرّا ذاكرة حاسبة: _token يجرّدهما إلى «M»
+        # فينتحلان أفاتارًا من مركز مزاح (تكامل 05:13). رمز فيه
+        # علامة عملية ليس أحرفًا أولى مهما جرّده التنظيف.
+        if any(c in str(word.get("text", "")) for c in "+-−–×÷=/*%"):
+            continue
         h = float(word.get("height") or 0)
         w = float(word.get("width") or 0)
-        if h < 12 or w <= 0:
+        # مراجعة مستقلة 2026-12-26: أحرف شبكة كثيفة المشاركين قد
+        # يقرأها OCR بارتفاع 8–11px؛ اشتراط 12 كان يسرّبها كلها رغم
+        # قرص واضح حولها. الهندسة الشعاعية هي الدليل لا الحجم وحده،
+        # واختصار مسطّح صغير بلا حافة يبقى بلا مساس.
+        if h < 8 or w <= 0:
             continue
         cx = float(word["left"]) + w / 2
         cy = float(word["top"]) + h / 2
@@ -658,40 +955,43 @@ def _avatar_initials_boxes(image, words: Iterable[dict]) -> list[dict]:
         # فحص القرص (حشوة زرقاء قريبة من لون الشريط).
         in_top_bar = cy <= max(44.0, height * 0.075) and (
             cx <= width * 0.18 or cx >= width * 0.82)
-        ring_radius = 1.45 * h if h >= 28 else 1.15 * h
-        ring = [sample(cx + ring_radius * math.cos(a),
-                       cy + ring_radius * math.sin(a))
-                for a in (i * math.pi / 12 for i in range(24))]
-        ring = [px for px in ring if px is not None]
-        disc = False
-        fill = None
-        if len(ring) >= 16:
-            median = tuple(sorted(px[ch] for px in ring)[len(ring) // 2]
-                           for ch in range(3))
-            uniform = sum(1 for px in ring
-                          if distance(px, median) <= 48) / len(ring)
-            corner_at = 2.3 * h if h >= 28 else 1.9 * h
-            corners = [sample(cx + dx * corner_at, cy + dy * corner_at)
-                       for dx in (-1, 1) for dy in (-1, 1)]
-            corners = [px for px in corners if px is not None]
-            outside = sum(1 for px in corners
-                          if distance(px, median) > 52)
-            disc = uniform >= 0.70 and outside >= min(3, len(corners))
-            if corners:
-                # تعبئة بلون ما حول القرص (خلفية شبكة/شريط) لا حشوته.
-                fill = tuple(sorted(px[ch] for px in corners)
-                             [len(corners) // 2] for ch in range(3))
+        # حرف منفرد من قراءة مقسومة مركزه ليس مركز القرص: جرّب
+        # مراكز مزاحة أفقيًا قبل الحكم (T-03 v1.30.27)؛ وكل محاولة
+        # تحمل الحافة الشعاعية بعتبة 8 من فرع القرص الفاتح.
+        disc, fill, box_cx, disc_radius = False, None, cx, 0.0
+        # الإزاحات لحرف منفرد من قراءة مقسومة فقط: تعميمها على
+        # رمز 2–3 أحرف جعل مفتاح حاسبة مستطيلًا يبدو قرصًا من
+        # مركز مزاح (تكامل 05:13، test_calculator_clean_untouched).
+        offsets = ((0.0, -0.55 * h, 0.55 * h, -1.1 * h, 1.1 * h)
+                   if len(token) == 1 else (0.0,))
+        for dx in offsets:
+            disc, fill, disc_radius = disc_at(cx + dx, cy, h)
+            if disc:
+                box_cx = cx + dx
+                break
         if not disc and not in_top_bar:
             continue
-        half = max(2.0 * h, w * 0.95)
+        # الصندوق يغطي القرص كله بنصف قطره المرصود لا الأحرف وحدها:
+        # مركز كلمة OCR قد ينزاح عن مركز القرص فتبقى حافة/حرف.
+        half = max(2.0 * h, w * 0.95, disc_radius * 1.10)
         box = {
             "text": "", "line": ("avatar-initials", round(cy)),
-            "left": max(0.0, cx - half), "top": max(0.0, cy - half),
-            "width": min(float(width), cx + half) - max(0.0, cx - half),
+            "left": max(0.0, box_cx - half), "top": max(0.0, cy - half),
+            "width": min(float(width), box_cx + half)
+            - max(0.0, box_cx - half),
             "height": min(float(height), cy + half) - max(0.0, cy - half)}
         if fill is not None:
             box["fill"] = fill
         boxes.append(box)
+    # طبقة القرص البكسلية: لا تعتمد على قراءة OCR أصلًا.
+    for disc_box in _avatar_disc_boxes(image, calculator):
+        dcx = disc_box["left"] + disc_box["width"] / 2
+        dcy = disc_box["top"] + disc_box["height"] / 2
+        if any(b["left"] <= dcx <= b["left"] + b["width"]
+               and b["top"] <= dcy <= b["top"] + b["height"]
+               for b in boxes):
+            continue                    # مسار الكلمات غطّاه أصلًا
+        boxes.append(disc_box)
     return boxes
 
 
@@ -2017,7 +2317,17 @@ def redact_keyframe(image_path: Path, words: list[dict], text: str, *,
     # هوية لا تعتمد على قراءة OCR ولا على سياق انهار بطمس سابق
     # (T-03 v1.30.26: اسم الشريط وأحرف الشبكة والحساب معًا).
     image = _load_rgb(image_path)
-    if image is not None:
+    if image is None:
+        # ثغرة مراجعة 2026-12-25 23:13: صورة لا تُفتح كانت تتخطى
+        # طبقات البكسل الثلاث صامتة حتى مع strict، فتخرج بلا تغطية
+        # شريط/شارة/أفاتار وبلا إشارة فشل — ليس fail-closed. الصارم
+        # يرمي فيُحجب/يُعاد فحصها، وغير الصارم يسجّل بصوت عالٍ.
+        message = (f"تعذّر فتح الصورة لفحص التمويه البكسلي: "
+                   f"{image_path.name}")
+        if strict:
+            raise OSError(message)
+        logger.warning(message)
+    else:
         banner = _red_banner_box_in(image)
         if banner is not None:
             boxes = boxes + [banner]

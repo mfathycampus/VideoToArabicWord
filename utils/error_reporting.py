@@ -111,4 +111,6 @@ def format_error_for_user(exc: BaseException) -> str:
         described = describe_os_error(exc)
         if described:
             return described
-    return str(exc)
+    # استثناء أبكم (إلغاء بلا رسالة مثلًا) لا يخرج رسالةً فارغة فيُعرض
+    # حوارًا بعنوان فقط — T-16 حيًّا: حوار 108px فارغ بعد الإلغاء.
+    return str(exc).strip() or "حدث خطأ غير متوقع. أعد المحاولة."

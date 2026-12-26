@@ -30,7 +30,15 @@ from core.exceptions import (
     PipelineCancelledError,
 )
 from core.job_state import JobManager, Stage, atomic_write_text
-from core.pipeline_media import MediaStagesMixin, safe_output_stem
+from core.pipeline_media import (
+    MIN_JOB_NAME_CHARS,
+    OUTPUT_PATH_RESERVE,
+    WINDOWS_PATH_BUDGET,
+    MediaStagesMixin,
+    fit_output_stem,
+    path_units,
+    validate_output_path,
+)
 from core.pipeline_outputs import OutputsMixin
 from core.pipeline_speakers import SpeakersMixin
 from document.planner import TimelinePlanner
@@ -64,6 +72,18 @@ MATCHING_ALGORITHM = "2.0.0"    # تدقيق اليوم 2: ترتيب خطوات
 
 # أقل مساحة حرة مطلوبة قبل بدء المهمة — تعيش مع ``_validate_input``
 from core.pipeline_media import _MIN_FREE_BYTES  # noqa: E402,F401
+
+
+def _has_meaningful_speech(transcript: TranscriptionResult) -> bool:
+    """كلمة واحدة حقيقية على الأقل في المقاطع أو النص النظيف.
+
+    نغمة/ضجيج بلا كلام يخرج من التفريغ فارغًا (أو بعلامات ترقيم
+    وحدها)؛ عدّ الحروف والأرقام وحدها يفرّق الكلام عن الفراغ دون
+    رفض مقطع قصير مشروع فيه كلمة واحدة.
+    """
+    texts = [transcript.full_text_clean or ""]
+    texts.extend(segment.text_clean or "" for segment in transcript.segments)
+    return any(ch.isalnum() for text in texts for ch in text)
 
 
 def _shift_transcript(transcript: TranscriptionResult,
@@ -459,16 +479,24 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         ``_legacy_job_dir_matches``.
         """
         safe = "".join(c for c in video_path.stem if c not in '<>:"/\\|?*').strip()
-        # اسم طويل صالح في مجلده قد يكسر حدود مسار ويندوز داخل الإخراج.
-        name = (safe[:80].strip() or "job")
         label = clip.label() if clip else ""
         suffix = f" [{label}]" if label else ""
+        fingerprint = source_fingerprint(video_path)
+        # اسم طويل صالح في مجلده قد يكسر حدود مسار ويندوز داخل
+        # الإخراج (D-198): القصّ 80 ثابتًا لا يكفي مع قاعدة إخراج
+        # عميقة، فيُحسب السقف من طول القاعدة مع حجز جذع مخرج معقول
+        # وأعمق لاحقة. البصمة تبقى هوية التمييز فلا تصادم بالقصّ،
+        # والقواعد العادية تبقى عند 80 كما كانت (استئناف بلا كسر).
+        name_cap = min(80, max(MIN_JOB_NAME_CHARS, WINDOWS_PATH_BUDGET
+                               - path_units(str(self.output_base_dir))
+                               - 1 - 2 - len(fingerprint) - len(suffix)
+                               - 1 - OUTPUT_PATH_RESERVE - 48))
+        name = (safe[:name_cap].strip() or "job")
 
         legacy_dir = self.output_base_dir / f"{name}{suffix}"
         if _legacy_job_dir_matches(legacy_dir, video_path):
             return legacy_dir
 
-        fingerprint = source_fingerprint(video_path)
         return self.output_base_dir / f"{name}__{fingerprint}{suffix}"
 
     #: صيغة التصدير ← لاحقة ملفها بجوار المستند (T-17).
@@ -696,12 +724,30 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                     f"إعادة البناء: حُجبت {dropped} لقطة حساسة مثبتة "
                     "ببوابة الخصوصية.")
             metadata = scrub_metadata(metadata, anonymize=anonymize)
+            # مستند قائم في مجلد المهمة يُستبدل في مكانه باسمه نفسه:
+            # اشتقاق جذع أقصر بميزانية D-198 كان سيترك المخرجات
+            # القديمة يتيمة بجوار الجديدة. الجديد وحده يُختصر.
+            _existing = [p for p in sorted(job_dir.glob("*.docx"))
+                         if p.is_file() and not p.is_symlink()]
             target = output_path or (
-                job_dir / f"{safe_output_stem(sanitized_output_stem(Path(metadata.filename).stem, anonymize=anonymize))}.docx")
+                _existing[0] if len(_existing) == 1 else
+                job_dir / f"{fit_output_stem(job_dir, sanitized_output_stem(Path(metadata.filename).stem, anonymize=anonymize))}.docx")
             target = Path(target)
             dest_dir = target.parent
-            dest_dir.mkdir(parents=True, exist_ok=True)
             stem = target.stem
+            # مستند قائم باسمه نفسه في مجلد منقول/عميق: يُفحص كما
+            # هو قبل أي توليد، فلا يفشل الحفظ متأخرًا ولا تُيتّم
+            # المخرجات القائمة (ملحوظة ب في مراجعة D-198).
+            # أعمق لاحقة فعلية لهذه المهمة: أطول صيغة أو
+            # ``<stem>_files/<أطول صورة في الخطة>``.
+            _reserve = max(
+                [17] + [7 + path_units(Path(block.image_filename).name)
+                        for section in plan.sections
+                        for block in section.blocks
+                        if getattr(block, "image_filename", None)])
+            validate_output_path(dest_dir, stem, existing=True,
+                                 reserve=_reserve)
+            dest_dir.mkdir(parents=True, exist_ok=True)
 
             # التفريغ وحزمة الدراسة من ملفاتهما الأصلية — تلفهما خطأ
             # صريح قبل لمس أي مخرج، لا تخطٍّ صامت يفقد TXT/SRT/البطاقات.
@@ -1127,6 +1173,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         job_dirs = [Path(d) for d in job_dirs]
         if len(job_dirs) < 2:
             raise ValueError("الدمج يحتاج مهمّتين على الأقل.")
+        validate_output_path(Path(output_path).parent,
+                             Path(output_path).stem)
 
         anonymize = getattr(self.config.document, "anonymize_names", False)
         withhold = getattr(self.config.document,
@@ -1226,6 +1274,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         # ملاحظات هذه المهمّة وحدها (يقرؤها العامل بعد الانتهاء).
         self.last_notes = []
         job_dir = self.job_dir_for(video_path, clip)
+        # قاعدة عميقة جدًّا: إيقاف صريح قبل إنشاء المهمة والمعالجة
+        # بدل فشل حفظ متأخر (مراجعة D-198).
+        validate_output_path(job_dir)
         job = JobManager.create_or_resume(job_dir, video_path)
         emit = self._make_emitter(progress_callback)
 
@@ -1444,7 +1495,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         from document.privacy import sanitized_output_stem
 
         output_docx = job_dir / (
-            f"{safe_output_stem(sanitized_output_stem(video_path.stem, anonymize=getattr(self.config.document, 'anonymize_names', False)))}.docx")
+            f"{fit_output_stem(job_dir, sanitized_output_stem(video_path.stem, anonymize=getattr(self.config.document, 'anonymize_names', False)))}.docx")
 
         # ---------- 1. التحقق ----------
         job.begin_stage(Stage.VALIDATION)
@@ -1526,7 +1577,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             _anon = getattr(self.config.document, "anonymize_names", False)
             outputs = self._write_transcript_files(
                 scrub_transcript(transcript, anonymize=_anon),
-                job_dir / safe_output_stem(sanitized_output_stem(
+                job_dir / fit_output_stem(job_dir, sanitized_output_stem(
                     video_path.stem, anonymize=_anon)),
                 scrub_value(humanize_title(video_path.stem),
                             detect_names=_anon),
@@ -1710,7 +1761,21 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             self.config.document.subtitle_formats if self.config.document.export_subtitles else None)
         job.register_artifact("document", output_docx, document_fp)
 
-        if output_docx.suffix.lower() == ".docx":
+        if output_docx.suffix.lower() == ".docx" and (
+                not metadata.has_video
+                and not _has_meaningful_speech(transcript)):
+            # مصدر صوتي بلا كلام (نغمة ثانية واحدة، T-36 v1.30.27):
+            # المستند الرئيسي يعلن «لا كلام في المصدر» وهو عقد مقصود،
+            # لكن توليد منظومة الصيغ كاملة (PDF/HTML/PowerPoint/
+            # إنفوجرافيك/SCORM…) من فراغ يوهم بمحتوى ويهدر وقتًا.
+            # تُتخطى الصيغ والترجمات بتنبيه صريح يصل المستخدم، لا صمتًا.
+            # الفيديو بلا كلام لا يدخل هنا: شاشته مصدر محتوى مشروع.
+            self._note_output_failure(
+                "output: لم يُكتشف كلام في الملف الصوتي — كُتب مستند "
+                "يعلن ذلك فقط، ولم تُولَّد الصيغ الإضافية من فراغ. "
+                "إن كان فيه كلام فعلًا، تحقق من مستوى الصوت وأعد المحاولة.")
+            emit(Stage.DOCUMENT, 0.93, "لا كلام مكتشف — مستند إعلان فقط.")
+        elif output_docx.suffix.lower() == ".docx":
             # مخرج إضافي لا شرط نجاح: فشله لا يُفشل المهمة
             emit(Stage.DOCUMENT, 0.85, "كتابة ملفات الترجمة…")
             self._write_subtitles(transcript, output_docx, job,

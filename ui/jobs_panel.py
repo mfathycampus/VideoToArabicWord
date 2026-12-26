@@ -26,6 +26,8 @@ class JobsPanelMixin:
     _current_clip: Any
     _license_allows_processing: Any
     _managed_selected: Any
+    mark_job_credit_start: Any
+    report_job_usage: Any
     _credit_minutes: Any
     _reset_buttons: Any
     _save_config: Any
@@ -169,6 +171,10 @@ class JobsPanelMixin:
         self.thread.finished.connect(self.thread.deleteLater)
         self.thread.finished.connect(self._reset_buttons)
 
+        # بداية رصيد الدفعة تُعلَّم هنا كالمهمة الواحدة: بلا هذا
+        # كان فشل الدفعة بعد خصم مُدار يُبلَّغ بعلم وبداية قديمين
+        # من مهمة سابقة فيكذب سجلّ الدقائق (مراجعة D-198).
+        self.mark_job_credit_start()
         self._set_running(True)
         self.append_log(f"بدأت معالجة {len(sources)} ملفًا…")
         self.thread.start()
@@ -178,6 +184,7 @@ class JobsPanelMixin:
 
     def on_batch_completed(self, succeeded: int, total: int) -> None:
         self.progress.setValue(100)
+        self.report_job_usage()
         self.status_label.setText(f"اكتملت الدفعة: {succeeded} من {total}.")
         QMessageBox.information(
             self, "اكتملت الدفعة",
@@ -253,8 +260,10 @@ class JobsPanelMixin:
         if not ok or not chosen:
             return
 
+        from core.pipeline_media import fit_output_stem
+
         target = (self.config.application.output_dir
-                  / f"{chosen.replace('/', '-')}.docx")
+                  / f"{fit_output_stem(self.config.application.output_dir, chosen.replace('/', '-'))}.docx")
         pipeline = VideoToDocPipeline(
             self.config.application.output_dir, self.config)
         try:

@@ -154,6 +154,12 @@ _MAX_JUNK_RATIO = 0.04
 #: فواصل القوائم وأسهمها. وجودها يعني أن السطر شريط تنقّل لا عنوانًا.
 _NAV_SEPARATORS = re.compile(r"[»«›‹▾▼⌄]|\s\|\s|\bv\s(?=[A-Z])")
 
+#: اسم عنصر مقتبس داخل نص خطوة («Clear») ليس فاصل شريط تنقّل — T-16
+#: حيًّا: تعليق «الخطوة 1: اضغط «Clear»» حُكم عليه قمامة فاستُبدل
+#: بـ«لقطة عند 00:00:00». تُستبعد المقاطع المقتبسة المغلقة من فحص
+#: الفواصل وحده؛ سهم مفرد خارج اقتباس (شريط OCR الحقيقي) يبقى عيبًا.
+_QUOTED_LABEL = re.compile(r"«[^»]*»|“[^”]*”")
+
 # ── بطاقات المشاركين في الاجتماع: رابع ما يقرؤه الـOCR وليس محتوى ──────
 #
 # رُصد على مخرج حقيقي من تسجيل اجتماع (شاشة مشتركة + بطاقات فيديو
@@ -251,7 +257,7 @@ def title_defects(candidate: str, min_chars: int = JUDGE_MIN_CHARS) -> List[str]
     if candidate and (len(_JUNK_CHARS.findall(candidate))
                       / len(candidate) > _MAX_JUNK_RATIO):
         defects.append("قراءة فاشلة")
-    if _NAV_SEPARATORS.search(candidate):
+    if _NAV_SEPARATORS.search(_QUOTED_LABEL.sub(" ", candidate)):
         defects.append("شريط تنقّل")
     if _VIDEO_TILE_NAME.match(candidate):
         defects.append("بطاقة اسم مشارك")
