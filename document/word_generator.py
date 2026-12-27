@@ -140,7 +140,8 @@ def _effective_abstract(plan: DocumentPlan) -> str:
                 "التأكد من وجود صوت واضح في المصدر للحصول على دليل "
                 "مكتوب.")
     if not steps and not _authored(plan):
-        return ("أُعدّ هذا المستند محليًا من التفريغ واللقطات دون إعادة "
+        source = "التفريغ واللقطات" if figures else "التفريغ"
+        return (f"أُعدّ هذا المستند محليًا من {source} دون إعادة "
                 "صياغة بالذكاء الاصطناعي؛ النص كما قيل في التسجيل، "
                 "ولا خطوات إجرائية مرقّمة فيه.")
     return plan.abstract
