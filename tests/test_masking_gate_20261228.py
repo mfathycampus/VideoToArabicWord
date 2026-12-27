@@ -69,6 +69,15 @@ def test_gate_scan_clean_slide_passes():
              "Teacher Guide and Student Workbook\n"
              "شرح الدرس الأول: مقدمة في الفيزياء")
     assert scan_final_text(clean) == []
+    # عنوان + بداية سطر بحروف كبيرة ليست اسم شخص (CI ubuntu).
+    assert scan_final_text(
+        "Water Cycle\nEvaporation from oceans\n"
+        "Condensation in clouds\nRain and snow") == []
+    # «المقدمة» عنوان درس لا شريط دور.
+    assert scan_final_text("المقدمة في الفيزياء") == []
+    # شريط الدور القصير بشطر اسم يبقى محجوبًا (B1).
+    assert "labelled_name" in {h.kind for h in scan_final_text(
+        "المقدمة سات")}
 
 
 # ------------------------------------------------------- منع المخرج كله
