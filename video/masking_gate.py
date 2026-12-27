@@ -227,8 +227,11 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
     """
     from core.exceptions import MaskingGateError
 
-    if ocr_fn is None:
-        from video.ocr import extract_text_and_words as ocr_fn  # type: ignore
+    reader = ocr_fn
+    if reader is None:
+        from video.ocr import extract_text_and_words
+
+        reader = extract_text_and_words
     checked = 0
     for frame in frames:
         if cancel_check is not None:
@@ -254,7 +257,7 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
         digest = _stamp(path)
         if getattr(frame, "gate_checksum", "") == digest:
             continue
-        result = ocr_fn(path)
+        result = reader(path)
         if getattr(result, "failed", False):
             raise MaskingGateError(
                 f"بوابة التمويه: {KIND_AR['ocr_failed']} — اللقطة "
