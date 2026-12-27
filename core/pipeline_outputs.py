@@ -22,6 +22,7 @@ class OutputsMixin:
     config: Any
     planner: Any
     document_generator: Any
+    _last_export_report: Dict[str, Any]
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -30,6 +31,51 @@ class OutputsMixin:
         from licensing import app_gate
 
         return [f for f in (formats or []) if app_gate.export_allowed(str(f))]
+
+    def _enabled_output_formats(self) -> List[str]:
+        """صيغ الإعدادات الحالية المسموحة بالباقة (Q13) — تُقرأ كل تشغيل."""
+        formats = [str(f).strip().lower().lstrip(".")
+                   for f in (getattr(self.config.document,
+                                     "export_formats", []) or []) if f]
+        if getattr(self.config.document, "export_subtitles", True):
+            from document.subtitles import normalize_subtitle_formats
+
+            try:
+                formats += normalize_subtitle_formats(
+                    self.config.document.subtitle_formats)
+            except ValueError:
+                pass
+        return list(dict.fromkeys(self._allowed_formats(formats)))
+
+    def _purge_disabled_outputs(self, base_path: Path) -> None:
+        """Q13 قبل الكتابة: بقايا صيغة عُطّلت لا تبقى في مجلد العميل."""
+        from core.feature_gates import purge_disabled_format_files
+
+        removed = purge_disabled_format_files(
+            Path(base_path), self._enabled_output_formats(),
+            keep_suffix=Path(base_path).suffix)
+        if removed:
+            logger.info("أُزيلت بقايا صيغ معطّلة: "
+                        + "، ".join(p.name for p in removed))
+
+    def _assert_output_formats(self, base_path: Path,
+                               transcript=None) -> None:
+        """Q13 قبل الاكتمال: المفعّل المتاح حاضر والمعطّل غائب.
+
+        الغياب المعلن سببه للمستخدم (اعتماد غائب/تخطٍّ لقلة محتوى)
+        معذور؛ فشل مُصيِّر مفعّل أو غياب صامت يمنع إعلان الاكتمال.
+        """
+        from core.feature_gates import assert_format_gate
+
+        report = getattr(self, "_last_export_report", {}) or {}
+        excused = (set((report.get("unavailable") or {}).keys())
+                   | set((report.get("skipped") or {}).keys()))
+        if transcript is not None and not transcript.segments:
+            # لا كلام = لا ترجمة تُكتب، وسببها معلن في ملاحظات النهاية.
+            excused |= {"srt", "vtt"}
+        assert_format_gate(Path(base_path), self._enabled_output_formats(),
+                           excused=excused,
+                           keep_suffix=Path(base_path).suffix)
 
     def _write_transcript_files(self, transcript, base_path: Path,
                                 title: str, cancel_token=None) -> List[Path]:
@@ -586,6 +632,9 @@ class OutputsMixin:
                                   "failures": [], "failure_reasons": {},
                                   "unavailable": {}, "skipped": {}})
         if not formats:
+            self._last_export_report = {
+                "formats": [], "written": [], "failures": [],
+                "unavailable": {}, "skipped": {}}
             return []
         failures: List[str] = []
         failure_reasons: Dict[str, str] = {}
@@ -627,6 +676,10 @@ class OutputsMixin:
                 strict_report["failures"] = list(formats)
                 strict_report["failure_reasons"] = {
                     name: str(exc) for name in formats}
+            self._last_export_report = {
+                "formats": list(formats), "written": [],
+                "failures": list(formats), "unavailable": {},
+                "skipped": {}}
             return []
         for name, reason in skipped.items():
             self._note_output_failure(
@@ -643,6 +696,12 @@ class OutputsMixin:
                 f"output: تعذّر إخراج: {'، '.join(format_label(f) for f in failures)} — "
                 f"المستند كُتب كاملًا{('؛ ' + reasons) if reasons else ''}")
 
+        # Q13: تقرير الصيغ يقرؤه خط المعالجة قبل إعلان الاكتمال —
+        # فشل مُصيِّر مفعّل لم يعد ملاحظة تمرّ بجانب «اكتملت».
+        self._last_export_report = {
+            "formats": list(formats), "written": list(written),
+            "failures": list(failures),
+            "unavailable": dict(unavailable), "skipped": dict(skipped)}
         if strict_report is not None:
             strict_report.update({
                 "written": list(written), "failures": list(failures),
@@ -695,6 +754,25 @@ class OutputsMixin:
                         (float(getattr(kf, "timestamp", 0.0) or 0.0),
                          kf.ocr_text))
         return kept
+
+    def _finish_screen_plan(self, plan, transcript, keyframes, metadata,
+                            contaminated_count=0):
+        """بوابة Q5 عند باب الخطة لكل مسارات البناء (مرئي/صياغة/زمني)."""
+        plan = self._attach_withheld_screen_text(plan)
+        from core.feature_gates import screen_recording_gate
+
+        has_speech = any(
+            (s.text_clean or s.text_raw or "").strip()
+            for s in transcript.segments)
+        notes = screen_recording_gate(
+            plan, has_video=bool(getattr(metadata, "has_video", False)),
+            has_speech=has_speech,
+            clean_frame_filenames=[
+                getattr(kf, "filename", "") for kf in keyframes],
+            contaminated_count=contaminated_count)
+        self._plan_notes.extend(
+            note for note in notes if note not in self._plan_notes)
+        return plan
 
     def _attach_withheld_screen_text(self, plan):
         """يلحق نصوص الشاشة المحجوبة الآمنة ملاحظاتٍ في مواضعها."""
@@ -867,6 +945,45 @@ class OutputsMixin:
         except Exception:                               # noqa: BLE001
             pass
         keyframes = self._withhold_sensitive(keyframes)
+        # بوابة التمويه الصلبة عند باب المخرج نفسه (2026-12-28):
+        # لقطات مستأنفة لم تمر ببوابة _run_ocr في هذه الجولة
+        # (بلا ختم بصمة مطابق) تُعاد قراءتها الآن قبل أي تخطيط أو
+        # إرسال أو تصيير؛ تسريب مقروء يمنع المخرج كله.
+        org_accepts = bool(getattr(getattr(self.config, "rewrite", None),
+                                   "send_unredacted_images", False))
+        if anonymize and images_dir and not org_accepts:
+            from video.masking_gate import sanitize_ocr_text, verify_final_frames
+
+            for kf in keyframes:
+                if getattr(kf, "ocr_text", ""):
+                    kf.ocr_text = sanitize_ocr_text(kf.ocr_text)
+            verify_final_frames(keyframes, Path(images_dir),
+                                strict_missing=False)
+        # بوابة Q5 (2026-12-28): واجهة «معين» نفسها في تسجيل شاشة
+        # تلوث لا مشهد فعلي — لقطاتها تُحجب قبل أي تخطيط/إرسال/
+        # نص شاشة، وتُسمى في ملاحظات الخطة؛ وكلها واجهة = منع.
+        from core.exceptions import FeatureGateError
+        from core.feature_gates import partition_maeen_ui_frames
+
+        keyframes, contaminated = partition_maeen_ui_frames(keyframes)
+        contaminated_count = len(contaminated)
+        if contaminated_count:
+            stamps = "، ".join(
+                f"{int(k.timestamp) // 60}:{int(k.timestamp) % 60:02d}"
+                for k in contaminated[:8])
+            self._plan_notes.append(
+                f"screen_gate: حُجبت {contaminated_count} لقطة واجهة "
+                f"«معين» عن المخرج ({stamps}) — المشهد الفعلي وحده "
+                "يخرج")
+            logger.info(
+                f"بوابة تسجيل الشاشة: حُجبت {contaminated_count} لقطة "
+                f"واجهة معين ({stamps})")
+            if not keyframes and getattr(metadata, "has_video", False):
+                raise FeatureGateError(
+                    "بوابة تسجيل الشاشة: كل لقطات التسجيل واجهة "
+                    "«معين» نفسها ولا مشهد فعلي فيها — مُنع خروج "
+                    "مخرج ملوث؛ سجّل الشاشة المقصودة ثم أعد "
+                    "المعالجة.")
         try:
             from ai.providers import set_response_dump_dir
 
@@ -929,7 +1046,9 @@ class OutputsMixin:
                         logger.info(f"كُتب المستند مرئيًّا محليًّا عبر "
                                     f"{plan.generated_by} "
                                     f"({author.images_sent} لقطة قُرئت على الجهاز)")
-                        return self._attach_withheld_screen_text(plan)
+                        return self._finish_screen_plan(
+                            plan, transcript, keyframes, metadata,
+                            contaminated_count)
                     except FatalProviderError:
                         raise               # لا نُكمل بنصّ خام بعد نفاد الرصيد
                     except Exception as exc:
@@ -967,6 +1086,16 @@ class OutputsMixin:
             # كان هذا المسار حكرًا على المؤلّف المرئي السحابي قبل قرار
             # النص-فقط، ولا يجوز أن يضيع تسجيل الشاشة الصامت معه.
             rewrite_transcript = transcript
+            if (provider is not None and not has_text
+                    and not provider.info.is_local):
+                # Q9: صامت = صفر خصم. إعادة صياغة غير محلية (مُدارة أو
+                # بمفتاح سحابي) على مصدر بلا كلام تخصم/تكلّف بلا مقابل
+                # معلن — يُبنى من اللقطات محليًا ويُقال ذلك صراحة.
+                self._plan_notes.append(
+                    "silent_source: لا كلام مسموع — لم تُستعمل إعادة "
+                    "الصياغة غير المحلية حتى لا يُخصم عن مصدر صامت؛ "
+                    "المستند من اللقطات ونص الشاشة محليًا")
+                provider = None
             if provider is not None and not has_text:
                 from config.schemas import AudioSegment, TranscriptionResult
 
@@ -1010,6 +1139,14 @@ class OutputsMixin:
                         rewrite_transcript, keyframes, title, subtitle,
                         lambda f, m: emit(Stage.MATCHING, 0.1 + f * 0.8, m),
                         cancel_token=cancel_token)
+                    if rewrite_transcript is not transcript:
+                        # خطوات الصامت مصدرها نص الشاشة المقروء محليًا
+                        # (مقاطع OCR الاصطناعية) — تُختم كذلك لتمييزها
+                        # عن خطوة مخترعة في بوابة Q9.
+                        for section in plan.sections:
+                            for block in section.blocks:
+                                if block.kind == "step" and block.segment_ids:
+                                    block.source = "screen"
                     logger.info(f"أُعيدت الصياغة عبر {plan.generated_by}")
                     raw, total = rewriter.raw_batches, rewriter.total_batches
                     if raw:
@@ -1017,7 +1154,9 @@ class OutputsMixin:
                             f"ai_raw_batches: {raw} من {total} قسمًا بقي نصًّا خامًا "
                             f"لأن ردّ النموذج لم يُستعمل ({rewriter.last_failure[:120]}) "
                             "— الردود محفوظة في ai_debug")
-                    return self._attach_withheld_screen_text(plan)
+                    return self._finish_screen_plan(
+                        plan, transcript, keyframes, metadata,
+                        contaminated_count)
                 except FatalProviderError:
                     raise
                 except Exception as exc:
@@ -1043,8 +1182,9 @@ class OutputsMixin:
                 + ("التفريغ واللقطات، والخطوات الأمرية مرقّمة كما قيلت"
                    if keyframes else
                    "تفريغ التسجيل الصوتي وحده، والنص كما قيل"))
-        return self._attach_withheld_screen_text(
-            self.planner.build(transcript, keyframes, title, subtitle))
+        return self._finish_screen_plan(
+            self.planner.build(transcript, keyframes, title, subtitle),
+            transcript, keyframes, metadata, contaminated_count)
 
 
 def _study_reuse_blocker(stored, fingerprint: str):

@@ -171,17 +171,28 @@ def fingerprint(path: Path) -> str:
     return f"{path.name}|{stat.st_size}|{int(stat.st_mtime)}"
 
 
-def is_stable(path: Path, wait: float = STABLE_SECONDS) -> bool:
-    """هل انتهى نسخ الملفّ؟ فحصان بينهما مهلة."""
+def _stability(path: Path, wait: float = STABLE_SECONDS) -> str:
+    """``stable`` جاهز، ``empty`` صفر بايت ثابت، ``copying`` ما زال يتغيّر.
+
+    بوابة Q3 (2026-12-28): صفر البايت الثابت ملف فاسد يُبلَّغ فشلًا
+    باسمه، لا «ما زال يُنسخ» مؤجلًا كل ليلة بلا نهاية. صفرٌ يتغيّر
+    وقت تعديله نسخٌ بدأ للتوّ فيُؤجَّل بحق.
+    """
     try:
         first = path.stat()
         time.sleep(wait)
         second = path.stat()
     except OSError:
-        return False
-    return (first.st_size == second.st_size
-            and int(first.st_mtime) == int(second.st_mtime)
-            and second.st_size > 0)
+        return "copying"
+    if (first.st_size != second.st_size
+            or int(first.st_mtime) != int(second.st_mtime)):
+        return "copying"
+    return "empty" if second.st_size == 0 else "stable"
+
+
+def is_stable(path: Path, wait: float = STABLE_SECONDS) -> bool:
+    """هل انتهى نسخ الملفّ؟ فحصان بينهما مهلة."""
+    return _stability(path, wait) == "stable"
 
 
 def pending_files(inbox: Path, state: WatchState) -> List[Path]:
@@ -270,8 +281,23 @@ def process_once(inbox: Path, output_dir: Path,
 
     ready: List[Path] = []
     for path in candidates:
-        if is_stable(path, wait=stable_seconds):
+        stability = _stability(path, wait=stable_seconds)
+        if stability == "stable":
             ready.append(path)
+        elif stability == "empty":
+            # فاسد ثابت: فشل مسمّى يُسجَّل (لا ignored، فطريق
+            # retry_failed يعيد فتحه بعد استبداله) وصفر خصم —
+            # لا يدخل المعالجة أصلًا. التأجيل الأبدي ممنوع Q3.
+            message = ("الملف فارغ (0 بايت) فاسد — لم يكتمل نسخه "
+                       "أو تصديره؛ انسخه من جديد ثم أعد محاولة "
+                       "الفاشلة. لن يُخصم عنه شيء.")
+            try:
+                key = fingerprint(path)
+            except OSError:
+                continue
+            state.mark(key, ok=False, name=path.name, output="",
+                       error=message, ignored=False)
+            _say(on_event, f"✗ {path.name} — {message}")
         else:
             _say(on_event, f"ما زال يُنسخ، يُؤجَّل: {path.name}")
     if not ready:
@@ -322,7 +348,9 @@ def process_once(inbox: Path, output_dir: Path,
         _say(on_event,
              ("✓ " if result.ok else "⏭ " if skipped else "✗ ")
              + result.source.name
-             + ("" if result.ok else f" — {result.error}"))
+             + (f" — {result.output.name}"
+                if result.ok and result.output
+                else "" if result.ok else f" — {result.error}"))
         if result.ok:
             done.append(result.source)
     return done

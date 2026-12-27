@@ -114,12 +114,16 @@ _TRUNCATED_NAME = re.compile(
 #: قد يكون خارج قائمة الأسماء الأولى، والوسم وحده دليلٌ كافٍ.
 _INLINE_NAME_LABELS = re.compile(
     r"^(?:by|(?:user|employee|evaluator|supervisor|teacher|name|observer|"
-    r"reviewer|approver|owner|signature):)$", re.I)
+    r"reviewer|approver|owner|signature|instructor|student|presenter|"
+    r"lecturer|speaker|host|participant|author|trainer|tutor|principal):)$",
+    re.I)
 _LINE_NAME_LABELS = re.compile(
     r"^(?:current user|submitted by|signed by|created by|modified by|"
     r"approved by|assigned to|assigned by|evaluator|supervisor|observer|"
     r"employee|employee name|teacher|teacher name|staff name|full name|"
-    r"user name|name|reviewer|approver)\s*:?$", re.I)
+    r"user name|name|reviewer|approver|instructor|student|presenter|"
+    r"lecturer|speaker|host|participant|author|trainer|tutor|principal|"
+    r"instructor name|student name)\s*:?$", re.I)
 #: بادئات الأنساب: Alsubaie، AlOtaibi، Elashry، Abunayyan، Bin، Abdel….
 _SURNAME = re.compile(r"^(?:al|el|abu|bin|abd|ibn)[a-z]{3,}$", re.I)
 

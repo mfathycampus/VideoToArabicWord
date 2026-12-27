@@ -71,7 +71,7 @@ def test_d372_avatar_clipped_at_frame_edge_covered(tmp_path):
 def test_d372_redaction_algorithm_bumped():
     from config.schemas import REDACTION_ALGORITHM_VERSION
 
-    assert REDACTION_ALGORITHM_VERSION == "14.0.0"  # D-389/B1 رفعها من 13
+    assert REDACTION_ALGORITHM_VERSION == "15.0.0"  # بوابة التمويه 2026-12-28 رفعتها من 14
 
 
 def _short_plan():

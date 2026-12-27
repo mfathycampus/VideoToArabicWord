@@ -109,3 +109,16 @@ class AuditLogUnavailableError(EnvironmentError):
 class RecordingToolDownloadError(NetworkError):
     error_code = "E5001"
     """تعذّر تنزيل أداة التسجيل أو فشل التحقق من سلامتها."""
+
+
+class MaskingGateError(DocumentGenerationError):
+    error_code = "E8003"
+    """بوابة التمويه الصلبة: بيان حساس ما زال مقروءًا في لقطة نهائية
+    بعد التمويه، فمُنع خروج المخرج كله (أمر محمد 2026-12-28)."""
+
+
+class FeatureGateError(DocumentGenerationError):
+    error_code = "E8004"
+    """بوابة feature صارمة (Q1-Q13، أمر محمد 2026-12-28): مخرج
+    يخالف معياره لا يخرج كمكتمل — يُوقف قبل خروجه أو استبداله أو
+    إعلان اكتماله بسبب مسمى، ولا تحذير صامت."""
