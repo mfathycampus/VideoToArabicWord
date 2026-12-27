@@ -1,3 +1,7 @@
+## 1.30.31 — إصدار تلقائي (2026-12-27)
+
+- Merge pull request #136 from mfathycampus/fix/bundle-d300-d313-d251-d289-20261226
+
 ## 1.30.30 — إصدار تلقائي (2026-12-26)
 
 - Merge pull request #135 from mfathycampus/fix/cards-bundle-d214-d234-d237-d244-20261226
