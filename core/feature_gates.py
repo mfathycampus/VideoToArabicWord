@@ -107,6 +107,7 @@ def plan_violations(
     start_offset: float = 0.0,
     has_video: bool = True,
     notes: Iterable[str] = (),
+    privacy_guarded: bool = True,
 ) -> list[str]:
     """مخالفات Q1/Q6/Q9 في الخطة قبل أي تصيير — قائمة فارغة = اجتياز."""
     violations: list[str] = []
@@ -239,7 +240,10 @@ def plan_violations(
                 violations.append(
                     "خطوة في مصدر صامت بلا مصدر شاشة مثبت — اختراع ممنوع: "
                     f"«{(block.text or '')[:60]}»")
-        for block in figures:
+        # نظافة اللقطة وعدُ حماية الخصوصية: متى أطفأ المستخدم إخفاء
+        # الأسماء وحجب الشاشات الحساسة صراحةً فخروجها اختياره، كما في
+        # figure_is_safe وبوابة التمويه — لا منع كلي للمهمة بلا OCR.
+        for block in figures if privacy_guarded else []:
             kf = keyframe_by_id.get(block.image_id) if block.image_id else None
             if kf is not None and (kf.sensitive or kf.redaction_failed
                                    or not (kf.privacy_scanned or kf.redacted)):

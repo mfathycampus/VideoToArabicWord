@@ -1829,6 +1829,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             duration_seconds=max(0.0, _gate_end - _gate_start),
             start_offset=_gate_start,
             has_video=bool(metadata.has_video),
+            privacy_guarded=bool(_anonymize or _withhold),
             notes=(list(getattr(self, "last_notes", []) or [])
                    + list(plan.quality_warnings or [])))
         study_pack = self._build_study_pack(

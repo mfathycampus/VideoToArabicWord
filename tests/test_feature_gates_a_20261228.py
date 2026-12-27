@@ -168,6 +168,11 @@ def test_q9_silent_unscanned_figure_blocked():
     v = plan_violations(p, transcript([]), [bad],
                         duration_seconds=300, has_video=True)
     assert any("غير مثبتة النظافة" in x for x in v)
+    # إطفاء إخفاء الأسماء وحجب الشاشات صراحةً اختيار المستخدم إظهار
+    # اللقطات (figure_is_safe): لا منع كلي للمهمة لغياب OCR وحده.
+    assert plan_violations(p, transcript([]), [bad],
+                           duration_seconds=300, has_video=True,
+                           privacy_guarded=False) == []
 
 
 # ── Q11/Q12 إيقاف واستئناف ────────────────────────────────────────────
