@@ -98,9 +98,11 @@ def test_logo_box_offers_the_choices(window, tmp_path, monkeypatch):
     source = tmp_path / "school.png"
     Image.new("RGB", (400, 160), (10, 80, 160)).save(source)
     monkeypatch.setattr(branding, "branding_dir", lambda: tmp_path / "branding")
-    from PyQt6.QtWidgets import QFileDialog
-    monkeypatch.setattr(QFileDialog, "getOpenFileName",
-                        staticmethod(lambda *a, **k: (str(source), "")))
+    # D-321: الاختيار يمر بـui.file_dialogs.open_file (يعيد المسار نصًّا)،
+    # لا QFileDialog.getOpenFileName — تمويه القديم يفتح حوارًا حقيقيًّا يعلّق CI.
+    from ui import file_dialogs
+    monkeypatch.setattr(file_dialogs, "open_file",
+                        lambda *a, **k: str(source))
     assert window._choose_logo()
     assert window.config.document.logo_choice == "custom"
     assert window.config.document.logo_path.parent == tmp_path / "branding"

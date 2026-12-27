@@ -341,7 +341,15 @@ def test_due_check_defers_while_busy_and_plan_gate_blocks(window, tmp_path,
 
 @needs_qt
 def test_auto_run_marks_scheduled_day_manual_early_does_not(
-        app, window, tmp_path):
+        app, window, tmp_path, monkeypatch):
+    # بلا عقد ترخيص (CI) يفتح التشغيل اليدوي حوار التفعيل المشروط
+    # فيعلّق الاختبار للأبد؛ البوابة مختبرة في مواضعها، وهنا التاريخ.
+    from licensing.gate import Status, Verdict
+
+    monkeypatch.setattr(window, "_license_allows_processing", lambda: True)
+    monkeypatch.setattr(
+        "licensing.app_gate.check",
+        lambda *a, **k: Verdict(Status.ACTIVE, "اختبار.", None, 10 ** 6, 0))
     inbox = tmp_path / "in"
     inbox.mkdir()
     night = window.config.night_batch
