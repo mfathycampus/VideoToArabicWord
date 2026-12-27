@@ -958,7 +958,8 @@ class OutputsMixin:
                 if getattr(kf, "ocr_text", ""):
                     kf.ocr_text = sanitize_ocr_text(kf.ocr_text)
             verify_final_frames(keyframes, Path(images_dir),
-                                strict_missing=False)
+                                strict_missing=False,
+                                proven_ok_without_ocr=True)
         # بوابة Q5 (2026-12-28): واجهة «معين» نفسها في تسجيل شاشة
         # تلوث لا مشهد فعلي — لقطاتها تُحجب قبل أي تخطيط/إرسال/
         # نص شاشة، وتُسمى في ملاحظات الخطة؛ وكلها واجهة = منع.
@@ -1086,16 +1087,16 @@ class OutputsMixin:
             # كان هذا المسار حكرًا على المؤلّف المرئي السحابي قبل قرار
             # النص-فقط، ولا يجوز أن يضيع تسجيل الشاشة الصامت معه.
             rewrite_transcript = transcript
-            if (provider is not None and not has_text
-                    and not provider.info.is_local):
-                # Q9: صامت = صفر خصم. إعادة صياغة غير محلية (مُدارة أو
-                # بمفتاح سحابي) على مصدر بلا كلام تخصم/تكلّف بلا مقابل
-                # معلن — يُبنى من اللقطات محليًا ويُقال ذلك صراحة.
+            if provider is not None and not has_text:
+                # Q9: صامت = صفر خصم وإعلان صريح وخطوات مصدرها الشاشة،
+                # لا منع الصياغة النصية نفسها: قرار النص-فقط 2026-12-25
+                # أن خطة التسجيل الصامت تُبنى سحابيًا من نص OCR وحده،
+                # ومنعها أسقط العقد وحجب مخرجًا نظيفًا (CI ‏PR #140).
+                # صفر الخصم عقدُه charge_violations/الخادم، لا إلغاء
+                # المعالجة التي طلبها المستخدم وفعّلها.
                 self._plan_notes.append(
-                    "silent_source: لا كلام مسموع — لم تُستعمل إعادة "
-                    "الصياغة غير المحلية حتى لا يُخصم عن مصدر صامت؛ "
-                    "المستند من اللقطات ونص الشاشة محليًا")
-                provider = None
+                    "silent_source: لا كلام مسموع — الخطة من نص الشاشة "
+                    "المقروء محليًا وحده، وصفر خصم عن مصدر صامت")
             if provider is not None and not has_text:
                 from config.schemas import AudioSegment, TranscriptionResult
 

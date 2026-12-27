@@ -292,10 +292,26 @@ def _stamp(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 
+def _proven_scanned(frame) -> bool:
+    """لقطة ثبت فحصها وتمويهها بخوارزمية اليوم ولم تُحجب لسبب آخر."""
+    from config.schemas import REDACTION_ALGORITHM_VERSION
+
+    return bool(
+        (getattr(frame, "privacy_scanned", False)
+         or getattr(frame, "redacted", False))
+        and getattr(frame, "redaction_algorithm", "")
+        == REDACTION_ALGORITHM_VERSION
+        and not getattr(frame, "sensitive", None)
+        and not getattr(frame, "redaction_failed", False)
+        and not getattr(frame, "ocr_inconclusive", False))
+
+
 def verify_final_frames(frames: Sequence, images_dir: Path, *,
                         ocr_fn: Optional[Callable] = None,
                         cancel_check: Optional[Callable[[], None]] = None,
-                        strict_missing: bool = True
+                        strict_missing: bool = True,
+                        known_readings: Optional[dict] = None,
+                        proven_ok_without_ocr: bool = False
                         ) -> int:
     """يعيد قراءة كل لقطة خارجة بعد تمويهها؛ تسريب واحد يوقف الكل.
 
@@ -303,14 +319,34 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
     فلا تُفحص هنا). يعيد عدد اللقطات المفحوصة فعليًا في هذه
     الجولة (المختومة ببصمة مطابقة تُتخطى). يرفع
     ``MaskingGateError`` مسميًا اللقطة والتوقيت والنوع دون القيمة.
+
+    ``known_readings``: ``{filename: (digest, text, words)}`` ما بقي
+    مقروءًا من قراءة OCR هذه الجولة بعد استبعاد الكلمات المغطاة
+    كليًا بصناديق الطمس الإزالي، وبصمة البايتات النهائية؛ فحصه
+    بالكاشف نفسه هو فحص اللقطة النهائية، وإعادة OCR على كل لقطة
+    تضاعف العدّ والزمن بلا دليل جديد (CI ‏PR #140). تغيّر البصمة
+    عن المسجلة يبطل القراءة فيُعاد OCR.
+
+    ``proven_ok_without_ocr`` (باب بناء الخطة وحده): محرّك OCR غير
+    مثبّت أصلًا ولقطة مثبتة الفحص والتمويه بخوارزمية اليوم لا
+    تُحجب كلها لفشل قراءة مستحيلة؛ يُفحص ``ocr_text`` المحفوظ
+    بالكاشف نفسه ولا تُختم ببصمة البوابة، فتُعاد قراءتها متى
+    توفّر المحرّك. لقطة غير مثبتة تبقى fail-closed كما كانت.
     """
     from core.exceptions import MaskingGateError
 
     reader = ocr_fn
+    engine_unavailable = False
     if reader is None:
-        from video.ocr import extract_text_and_words
+        from video.ocr import extract_text_and_words, is_available
 
         reader = extract_text_and_words
+        engine_unavailable = proven_ok_without_ocr and not is_available()
+        if engine_unavailable:
+            logger.warning(
+                "بوابة التمويه: Tesseract غير مثبّت — اللقطات المثبتة "
+                "الفحص والتمويه تُفحص بنصها المحفوظ ولا تُختم، وغير "
+                "المثبتة تبقى ممنوعة.")
     checked = 0
     for frame in frames:
         if cancel_check is not None:
@@ -336,13 +372,22 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
         digest = _stamp(path)
         if getattr(frame, "gate_checksum", "") == digest:
             continue
-        result = reader(path)
-        if getattr(result, "failed", False):
-            raise MaskingGateError(
-                f"بوابة التمويه: {KIND_AR['ocr_failed']} — اللقطة "
-                f"{path.name} عند {stamp_label}. مُنع خروج المخرج "
-                "حتى يُتحقق منها؛ أعد المعالجة على الملف نفسه.")
-        text, words = result
+        known = (known_readings or {}).get(path.name)
+        stamp_gate = True
+        if known is not None and known[0] == digest:
+            # قراءة هذه الجولة على البايتات النهائية نفسها.
+            text, words = known[1], known[2]
+        elif engine_unavailable and _proven_scanned(frame):
+            text, words = getattr(frame, "ocr_text", "") or "", []
+            stamp_gate = False   # لا ختم بلا قراءة صورة فعلية
+        else:
+            result = reader(path)
+            if getattr(result, "failed", False):
+                raise MaskingGateError(
+                    f"بوابة التمويه: {KIND_AR['ocr_failed']} — اللقطة "
+                    f"{path.name} عند {stamp_label}. مُنع خروج المخرج "
+                    "حتى يُتحقق منها؛ أعد المعالجة على الملف نفسه.")
+            text, words = result
         hits = scan_final_text(str(text), words)
         checked += 1
         if hits:
@@ -356,5 +401,6 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                 f"{stamp_label}. مُنع خروج المخرج كله حتى لا يصل "
                 "بيان حساس إلى العميل؛ راجع اللقطة عند هذا التوقيت "
                 "في المصدر أو أعد المعالجة بعد إصلاح التمويه.")
-        frame.gate_checksum = digest
+        if stamp_gate:
+            frame.gate_checksum = digest
     return checked

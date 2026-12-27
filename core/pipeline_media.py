@@ -506,7 +506,8 @@ class MediaStagesMixin:
                                "show_screen_text", False))
 
     @staticmethod
-    def _guard_faces(kf, path: Path, words, text) -> tuple:
+    def _guard_faces(kf, path: Path, words, text,
+                     boxes_out: list | None = None) -> tuple:
         """Q-1: شبكة اجتماع تُحجب كلّها، ووجه واحد يُطمس ويبقى المحتوى.
 
         يعيد ``(نجاح الطمس، عدد الوجوه المطموسة)``. الحجب عبر
@@ -575,6 +576,8 @@ class MediaStagesMixin:
                 boxes = expand_face_boxes(faces) + \
                     expand_initials_boxes(initials_boxes)
                 if blur_boxes(path, boxes):
+                    if boxes_out is not None:
+                        boxes_out.extend(boxes)
                     return True, len(faces)
             except Exception as exc:                    # noqa: BLE001
                 logger.warning(f"تعذّر طمس وجه في {path.name}: {exc}")
@@ -607,6 +610,9 @@ class MediaStagesMixin:
         unread: List[str] = []
         unblurred: List[str] = []
         inconclusive: List[str] = []
+        # قراءات OCR على بايتات لم يغيّرها طمس: بوابة التمويه تفحصها
+        # بالكاشف نفسه بدل إعادة OCR على البايتات عينها (CI ‏#140).
+        final_readings: dict = {}
         for index, kf in enumerate(keyframes):
             cancel_token.raise_if_cancelled()
             emit(Stage.KEYFRAMES, 0.85 + 0.15 * (index / total),
@@ -639,8 +645,11 @@ class MediaStagesMixin:
                 # التصنيف قبل الطمس: «Password» و«Sign in» قد تُحذف من النصّ.
                 kf.sensitive = classify_screen(_privacy_text(text, words))
                 blur_ok = True
+                blurred_boxes: list = []
                 try:
-                    kf.ocr_text, names = redact_keyframe(path, words, text, strict=True)
+                    kf.ocr_text, names = redact_keyframe(
+                        path, words, text, strict=True,
+                        boxes_out=blurred_boxes)
                 except Exception:                     # noqa: BLE001 - سُجّل في redact
                     from video.redact import find_name_boxes, scrub_text
                     names = find_name_boxes(words)[1]
@@ -655,11 +664,13 @@ class MediaStagesMixin:
                 if boxes:
                     try:
                         blur_boxes(path, boxes)
+                        blurred_boxes.extend(boxes)
                     except Exception as exc:          # noqa: BLE001
                         logger.warning(f"تعذّر طمس {path.name}: {exc}")
                         blur_ok = False
                     kf.ocr_text = scrub_screen_text(kf.ocr_text, tokens)
-                face_ok, face_count = self._guard_faces(kf, path, words, text)
+                face_ok, face_count = self._guard_faces(
+                    kf, path, words, text, boxes_out=blurred_boxes)
                 blur_ok = blur_ok and face_ok
                 # P0: جدول طلاب/شهادة تعذّر التأكد من تغطية أسمائه
                 # كاملة يُحجب كلّه — منطقة التمويه وحدها لا تكفي
@@ -688,6 +699,25 @@ class MediaStagesMixin:
                     try:
                         kf.checksum = hashlib.sha256(
                             path.read_bytes()).hexdigest()[:16]
+                    except OSError:
+                        pass
+                # الطمس إزالي فقط (تعبئة صلبة): ما بقي مقروءًا في
+                # اللقطة النهائية هو كلمات القراءة الأولى غير المغطاة
+                # كليًا بصندوق طمس. البوابة تفحص تلك الكلمات بالكاشف
+                # نفسه بدل إعادة OCR على كل لقطة (طبقة البكسل تطمس
+                # زوايا الشريط دائمًا فتتغير البايتات ولو لا اسم —
+                # إعادة القراءة ضاعفت عدّ OCR في CI ‏PR #140).
+                # كلمة فاتها الطمس تبقى في الفحص فتُمسك، وكلمة غُطّيت
+                # جزئيًا تبقى fail-closed. فشل طمس = لا قراءة معروفة.
+                if blur_ok:
+                    try:
+                        final_digest = hashlib.sha256(
+                            path.read_bytes()).hexdigest()[:16]
+                        remaining = [
+                            w for w in words
+                            if not _fully_covered(w, blurred_boxes)]
+                        final_readings[kf.filename] = (
+                            final_digest, "", remaining)
                     except OSError:
                         pass
             else:
@@ -774,10 +804,11 @@ class MediaStagesMixin:
                           and not kf.ocr_inconclusive]
             checked = verify_final_frames(
                 exit_bound, images_dir,
-                cancel_check=cancel_token.raise_if_cancelled)
+                cancel_check=cancel_token.raise_if_cancelled,
+                known_readings=final_readings)
             if checked:
                 logger.info(
-                    f"بوابة التمويه: أُعيدت قراءة {checked} لقطة نهائية "
+                    f"بوابة التمويه: فُحصت {checked} لقطة نهائية "
                     "بعد التمويه وخلت من اسم/رقم/بريد/هاتف حساس.")
         if not self.config.frames.enable_ocr:
             # D-234 (T-60 على v1.30.29): مفتاح OCR مطفأً كان بلا أثر
@@ -799,6 +830,33 @@ class MediaStagesMixin:
             logger.info("لقطات شبكة اجتماع/وجوه محجوبة: " + "، ".join(
                 f"{k.image_id}@{int(k.timestamp) // 60}:{int(k.timestamp) % 60:02d}"
                 for k in grids))
+
+
+def _fully_covered(word, boxes) -> bool:
+    """كلمة غطّاها صندوق طمس كليًا (بهامش الطمس) فلم تعد مقروءة.
+
+    التغطية الجزئية لا تُستبعد: بقية الكلمة قد تُقرأ، فتبقى في
+    فحص بوابة التمويه fail-closed.
+    """
+    try:
+        left, top = float(word["left"]), float(word["top"])
+        right = left + float(word["width"])
+        bottom = top + float(word["height"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    for box in boxes or []:
+        try:
+            margin = 12.0
+            if (float(box["left"]) - margin <= left
+                    and float(box["top"]) - margin <= top
+                    and right <= float(box["left"])
+                    + float(box["width"]) + margin
+                    and bottom <= float(box["top"])
+                    + float(box["height"]) + margin):
+                return True
+        except (KeyError, TypeError, ValueError):
+            continue
+    return False
 
 
 def _privacy_text(text: str, words) -> str:
