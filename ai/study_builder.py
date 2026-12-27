@@ -58,6 +58,11 @@ SYSTEM_PROMPT = """أنت مصمّم مواد تعليمية عربي. أمام�
 6. الهدف التعليمي يبدأ بفعل قابل للقياس: «يشرح»، «يميّز بين»، «يحسب».
 7. التعريف في المسرد جملة واحدة مما ورد في المقاطع لا من عندك.
 8. اكتب بالعربية الفصحى. أبقِ المصطلح الأجنبي كما ورد حرفيًا.
+9. بطاقات المراجعة: بطاقة واحدة لكل مفهوم أو مصطلح رئيسي في المقاطع —
+   لا تكتفِ بثلاثة إن كانت المفاهيم أكثر. وجه كل بطاقة سؤال عربي كامل
+   ينتهي بـ«؟» (لا مصطلح مفرد وحده)، وظهرها الإجابة المختصرة من
+   المقاطع. لا تكرّر المفهوم نفسه بصياغتين ولا إجابة واحدة لسؤالين
+   متقاربين.
 
 أعِد **JSON فقط** بلا أي نص خارجه:
 {"objectives": [{"text": "يميّز بين TCP و UDP", "s": [12, 13]}],
@@ -68,7 +73,7 @@ SYSTEM_PROMPT = """أنت مصمّم مواد تعليمية عربي. أمام�
                {"kind": "true_false", "q": "عبارة تُحكم بصح أو خطأ",
                 "answer": "صح", "why": "", "s": [13]},
                {"kind": "short", "q": "سؤال إجابته سطر", "answer": "الإجابة", "s": [13]}],
- "flashcards": [{"front": "المصطلح أو السؤال", "back": "الإجابة المختصرة", "s": [12]}]}"""
+ "flashcards": [{"front": "ما المقصود بالمصطلح؟", "back": "الإجابة المختصرة", "s": [12]}]}"""
 
 
 @dataclass
@@ -89,6 +94,9 @@ class StudyConfig:
     max_objectives: int = 8
     max_glossary: int = 25
     max_flashcards: int = 30
+    #: بطاقة لكل مفهوم في الدفعة (D-308): سقف «حتى ثلاث» القديم
+    #: أعطى درس ستة مفاهيم ثلاث بطاقات فقط.
+    flashcards_per_batch: int = 8
     #: استكمال المسرد إحصائيًّا بما لم يذكره النموذج. مجّاني ولا يحتاجه.
     augment_glossary: bool = True
     anonymize_names: bool = False
@@ -265,9 +273,10 @@ class StudyBuilder:
 
         pack = verify(pack, transcript,
                       [k.ocr_text for k in keyframes if (k.ocr_text or "").strip()])
-        self._apply_caps(pack)
         if config.augment_glossary:
             _augment_glossary(pack, transcript, keyframes, config.max_glossary)
+        _supplement_cards_from_glossary(pack, config.max_flashcards)
+        self._apply_caps(pack)
         if config.anonymize_names:
             from document.privacy import scrub_study_pack
 
@@ -331,7 +340,11 @@ class StudyBuilder:
         return prefix + (
             f"اكتب من المقاطع التالية: هدفًا تعليميًّا أو هدفين، وحتى ثلاثة "
             f"مصطلحات بتعريفاتها، و{config.questions_per_batch} أسئلة متنوّعة "
-            f"(اختيار من متعدد، صح/خطأ، سؤال قصير)، وحتى ثلاث بطاقات مراجعة.\n"
+            f"(اختيار من متعدد، صح/خطأ، سؤال قصير)، وبطاقة مراجعة واحدة "
+            f"لكل مفهوم أو مصطلح رئيسي في المقاطع (حتى "
+            f"{config.flashcards_per_batch} بطاقات) وجه كل بطاقة سؤال "
+            f"عربي كامل ينتهي بـ«؟» لا مصطلح مفرد، وبلا تكرار مفهوم "
+            f"بصياغتين.\n"
             f"إن لم تكفِ المقاطع لعنصرٍ ما، اترك قائمته فارغة — لا تملأها "
             f"بما ليس فيها.\n\n"
             f"المقاطع:\n{_render_batch(batch)}")
@@ -408,17 +421,116 @@ def _augment_glossary(pack: StudyPack, transcript: TranscriptionResult,
             pack.glossary.append(candidate)
 
 
+def _supplement_cards_from_glossary(pack: StudyPack, limit: int) -> None:
+    """بطاقة لكل مفهوم معرّف في المسرد لم تغطِّه بطاقة (D-308).
+
+    النموذج قد يعرّف ستة مفاهيم في المسرد ويكتب ثلاث بطاقات فقط؛
+    المفهوم المعرّف بمصدر موثّق يستحق بطاقته من تعريفه نفسه بلا
+    نداء إضافي ولا معلومة جديدة. مصطلح بلا تعريف أو بلا مقطع مصدر
+    (مشتق إحصائيًّا) لا تُخترع له بطاقة هنا.
+    """
+    from ai.study_verify import fold, is_near_duplicate_card, question_front
+
+    if limit and limit > 0 and len(pack.flashcards) >= limit:
+        return
+    covered = fold(" ".join(
+        f"{card.front} {card.back}" for card in pack.flashcards))
+    for term in pack.glossary:
+        if limit and limit > 0 and len(pack.flashcards) >= limit:
+            break
+        definition = " ".join((term.definition or "").split())
+        if not definition or not term.segment_ids:
+            continue
+        if fold(term.term) and fold(term.term) in covered:
+            continue
+        front = question_front(term.term)
+        if is_near_duplicate_card(front, definition, pack.flashcards):
+            continue
+        pack.flashcards.append(Flashcard(
+            front=front, back=definition,
+            segment_ids=list(term.segment_ids),
+            source_start=term.source_start, source_end=term.source_end))
+        covered += " " + fold(f"{front} {definition}")
+    pack.flashcards.sort(key=lambda card: (
+        card.source_start is None, card.source_start or 0.0))
+
+
+def _local_flashcards(plan: DocumentPlan,
+                      transcript: TranscriptionResult,
+                      glossary, limit: int) -> List[Flashcard]:
+    """بطاقات استخراجية بلا نموذج (D-308): سؤال عن المصطلح وظهره
+    نصّ المقطع الذي ورد فيه حرفيًّا — لا تعريف مخترع.
+
+    المحلي كان يخرج صفر بطاقات فيُكتشف الغياب بعد اكتمال المعالجة.
+    إن لم يُعثر على مصطلح في مقطع بعينه تُبنى بطاقة لكل قسم من
+    الخطة ظهرها ملخصه أو أول مقطع فيه، فلا صفر صامت متى وُجد كلام.
+    """
+    from ai.study_verify import fold, is_near_duplicate_card, question_front
+
+    cards: List[Flashcard] = []
+    segments = [s for s in transcript.segments
+                if (s.text_clean or s.text_raw or "").strip()]
+    folded = [(s, fold(s.text_clean or s.text_raw or "")) for s in segments]
+    for term in glossary:
+        if limit and limit > 0 and len(cards) >= limit:
+            break
+        key = fold(term.term)
+        if not key:
+            continue
+        hit = next((s for s, text in folded if key in text), None)
+        if hit is None:
+            continue
+        back = " ".join((hit.text_clean or hit.text_raw).split())
+        if len(back) > 280:
+            back = back[:280].rstrip() + "…"
+        front = question_front(term.term)
+        if is_near_duplicate_card(front, back, cards):
+            continue
+        cards.append(Flashcard(
+            front=front, back=back, segment_ids=[hit.id],
+            source_start=hit.start, source_end=hit.end))
+    if not cards:
+        for section in plan.sections:
+            if limit and limit > 0 and len(cards) >= limit:
+                break
+            title = " ".join((section.title or "").split())
+            if not title:
+                continue
+            start = section.start_timestamp or 0.0
+            hit = next((s for s in segments if s.end >= start), None)
+            back = " ".join((section.summary or "").split())
+            if not back and hit is not None:
+                back = " ".join((hit.text_clean or hit.text_raw).split())[:280]
+            if not back:
+                continue
+            front = f"ما أهم ما ورد في قسم «{title}»؟"
+            if is_near_duplicate_card(front, back, cards):
+                continue
+            cards.append(Flashcard(
+                front=front, back=back,
+                segment_ids=[hit.id] if hit is not None else [],
+                source_start=hit.start if hit is not None else start,
+                source_end=hit.end if hit is not None else None))
+    cards.sort(key=lambda card: (
+        card.source_start is None, card.source_start or 0.0))
+    return cards
+
+
 def build_without_model(plan: DocumentPlan, transcript: TranscriptionResult,
                         keyframes: Sequence[KeyframeMetadata] = (),
-                        limit: int = 25) -> StudyPack:
-    """المسار بلا مزوّد: قائمة مصطلحات وحدها، بلا ادّعاء تعريفات.
+                        limit: int = 25,
+                        max_flashcards: int = 30) -> StudyPack:
+    """المسار بلا مزوّد: مصطلحات وبطاقات استخراجية، بلا ادّعاء تعريفات.
 
-    تُستدعى حين يكون التوليد مطلوبًا والمزوّد غير متاح. تخرج حزمة
-    صغيرة صادقة بدل لا شيء — ومصطلحاتها تُلصق في خانة «مصطلحات المادة»
-    فترفع دقّة تفريغ المحاضرة التالية.
+    تُستدعى حين يكون التوليد مطلوبًا والمزوّد غير متاح (محلي غير
+    مشغّل مثلًا). تخرج حزمة صغيرة صادقة بدل لا شيء — مصطلحاتها
+    تُلصق في خانة «مصطلحات المادة» فترفع دقّة تفريغ المحاضرة
+    التالية، وبطاقاتها من نصّ المقاطع نفسه (D-308).
     """
     pack = StudyPack(title=plan.title or "", generated_by="screen")
     pack.glossary = build_glossary(transcript, keyframes, limit=limit)
+    pack.flashcards = _local_flashcards(
+        plan, transcript, pack.glossary, max_flashcards)
     from document.privacy import scrub_study_pack
     pack = scrub_study_pack(pack, anonymize=True)
     _log_summary(pack)

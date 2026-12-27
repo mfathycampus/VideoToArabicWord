@@ -52,6 +52,10 @@ markers = [
   "asr: تحتاج نموذج تفريغ مثبّتًا",
 ]
 filterwarnings = ["ignore::DeprecationWarning"]
+# اختبار معلّق (حوار مشروط/خيط لا ينتهي) كان يعلّق CI ساعات بلا اسم:
+# بعد 7 دقائق في اختبار واحد يُطبع مكدّس الخيوط ويخرج بدل الصمت.
+faulthandler_timeout = 420
+faulthandler_exit_on_timeout = true
 
 # ---------------------------------------------------------------------
 [tool.ruff]

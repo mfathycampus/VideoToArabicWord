@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -22,7 +23,6 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
 
 from core.job_registry import JobSummary, list_jobs
 from ui import theme
+from ui.dialogs import arabic_information, arabic_warning
 
 COLUMNS = ("المهمة", "الحالة", "المرحلة", "التقدّم", "آخر تحديث")
 
@@ -84,6 +85,11 @@ class JobsDialog(QDialog):
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        # D-335: بقية الأعمدة على قدر محتواها — «آخر تحديث» كان يُقصّ
+        # خلف «…» فيختفي الوقت الذي العمود موجود لأجله.
+        for column in range(1, len(COLUMNS)):
+            header.setSectionResizeMode(
+                column, QHeaderView.ResizeMode.ResizeToContents)
         self.table.itemSelectionChanged.connect(self._update_buttons)
         self.table.itemDoubleClicked.connect(lambda *_: self.open_document())
         layout.addWidget(self.table, 1)
@@ -92,6 +98,12 @@ class JobsDialog(QDialog):
         self.detail.setWordWrap(True)
         self.detail.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         layout.addWidget(self.detail)
+
+        # D-335: «تحديث» بلا أي أثر مرئي كان يبدو معطّلًا.
+        self.refresh_label = QLabel("")
+        self.refresh_label.setStyleSheet(
+            f"color: {theme.MUTED}; font-size: 12px;")
+        layout.addWidget(self.refresh_label)
 
         buttons = QHBoxLayout()
         self.open_button = QPushButton("فتح المستند")
@@ -124,6 +136,10 @@ class JobsDialog(QDialog):
 
     # ------------------------------------------------------------------
     def refresh(self) -> None:
+        # D-335: التحديث كان يعيد الاختيار والتمرير للأولى دائمًا؛
+        # يُحفظ المختار بمجلده ويُستعاد إن بقي في القائمة.
+        chosen = self.selected()
+        chosen_dir = chosen.job_dir if chosen else None
         self.jobs = list_jobs(self.output_dir, include_guides=True)
         self.table.setRowCount(len(self.jobs))
         for row, job in enumerate(self.jobs):
@@ -131,7 +147,7 @@ class JobsDialog(QDialog):
             if moment is not None and moment.tzinfo is not None:
                 moment = moment.astimezone()   # D-252: لا عرض UTC خامًا
             updated = moment.strftime("%Y-%m-%d %H:%M") if moment else "—"
-            values = (job.name, job.status_label, job.stage or "—",
+            values = (job.name, job.status_label, job.stage_label,
                       f"{job.progress:.0f}%", updated)
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
@@ -141,7 +157,13 @@ class JobsDialog(QDialog):
         if self.jobs:
             # ‏setCurrentCell لا selectRow: الثانية لم تحدّد الصفّ في هذا الجدول
             # (رأسٌ عمودي مخفي) فبقيت الأزرار معطّلة حتى ينقر المستخدم.
-            self.table.setCurrentCell(0, 0)
+            row = next((i for i, job in enumerate(self.jobs)
+                        if job.job_dir == chosen_dir), 0)
+            self.table.setCurrentCell(row, 0)
+            self.table.scrollToItem(self.table.item(row, 0))
+        self.refresh_label.setText(
+            f"حُدّثت القائمة {datetime.now():%H:%M:%S} — "
+            f"{len(self.jobs)} مهمة")
         self._update_buttons()
 
     def selected(self) -> Optional[JobSummary]:
@@ -179,11 +201,12 @@ class JobsDialog(QDialog):
         parts = [f"المصدر: {job.source.name if job.source else '—'}"]
         if job.document:
             parts.append(f"المخرج: {job.document.name}")
-        if job.last_error:
-            parts.append(f"آخر خطأ: {job.last_error.splitlines()[0][:160]}")
+        if job.last_error_label:
+            parts.append(f"آخر خطأ: {job.last_error_label}")
         if job.source and not job.source.exists():
             parts.append("⚠ الملف المصدر لم يعد في مكانه — المتابعة متعذّرة.")
-        self.detail.setText("   ·   ".join(parts))
+        # كل جزء في سطر: السطر الواحد كان يقصّ المصدر/المخرج (D-335).
+        self.detail.setText("\n".join(parts))
 
     # ------------------------------------------------------------------
     def open_document(self) -> None:
@@ -216,7 +239,7 @@ class JobsDialog(QDialog):
         try:
             editor = TranscriptEditor(job.job_dir, self, on_rebuild=rebuild)
         except TranscriptEditError as exc:
-            QMessageBox.warning(self, "تعذّر فتح التفريغ", str(exc))
+            arabic_warning(self, "تعذّر فتح التفريغ", str(exc))
             return
         editor.exec()
         self.refresh()
@@ -234,7 +257,7 @@ class JobsDialog(QDialog):
             self.on_rebuild(job)
             self.refresh()
         elif job:
-            QMessageBox.information(self, "غير متاح",
+            arabic_information(self, "غير متاح",
                                     "إعادة البناء غير متاحة من هنا.")
 
     def resume(self) -> None:

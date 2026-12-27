@@ -267,6 +267,72 @@ def write(record: AuditRecord, *extra_dirs: Optional[Path]) -> List[Path]:
     return written
 
 
+#: حقول لا تُنقّى نصيًا عند التصدير: بصمات/طوابع/حالات ثابتة لا هوية فيها.
+_EXPORT_KEEP = {"at", "app_version", "build", "os", "source_type",
+                "egress_status", "status", "line_hash", "prev_hash",
+                "egress_content_sha256", "engine", "model"}
+
+
+def _sanitize_export_row(row: dict) -> dict:
+    """صف سجلّ ← صف آمن للمشاركة، ولو كُتب قبل تنقية اليوم.
+
+    D-305 حيًّا على v1.30.30: التصدير كان ينسخ الصفوف حرفيًا فسرّب
+    التاريخ القديم مسارات ``C:\\Users\\Admin\\...`` كاملة واسم
+    المستخدم واسم الجهاز وأسماء ملفات قديمة، بينما السطر الجديد
+    نظيف. حدّ المشاركة هو التصدير، فالتنقية هنا على كل صف: هوية
+    بصمة، ومسارات/أسماء منقّاة، واسم مستخدم/جهاز هذا الجهاز يُحذف
+    أينما ظهر داخل أي قيمة (اسم ملف/رسالة خطأ).
+    """
+    import re
+
+    from video.sensitive import scrub_sensitive_text
+
+    literals = [v for v in (_current_user(), _hostname())
+                if v and v != "?" and len(v) >= 3]
+
+    def clean(value, *, path_field: bool = False):
+        if isinstance(value, str):
+            # حقل مسار كامل: يُحذف كله؛ تنقية نمطية تترك شطر اسم
+            # بعد مسافة في اسم مجلد («...\\سارة التجريبية»).
+            if path_field and ("\\" in value or "/" in value):
+                return "[مسار محذوف]"
+            for literal in literals:
+                value = re.sub(re.escape(literal), "[محذوف]", value,
+                               flags=re.I)
+            return scrub_sensitive_text(value, detect_names=True)
+        if isinstance(value, list):
+            return [clean(v, path_field=path_field) for v in value]
+        if isinstance(value, dict):
+            return {k: clean(v) for k, v in value.items()}
+        return value
+
+    out: dict = {}
+    for key, value in row.items():
+        if key in ("user", "host", "source_name", "job_dir"):
+            # D-324: اسم المصدر ومجلد المهمة بصمة لا نص صريح في CSV
+            # يُشارك للامتثال — التمييز/العدّ يبقى والهوية لا تخرج.
+            # يشمل الصفوف القديمة الصريحة عند كل تصدير.
+            text = str(value or "")
+            out[key] = text if text.startswith("sha256:") or not text \
+                else _identity_hash(text)
+        elif key == "outputs":
+            # أسماء المخرجات تحمل عنوان المصدر نفسه غالبًا.
+            values = value if isinstance(value, list) else [value]
+            out[key] = [_identity_hash(str(v)) if str(v or "") else ""
+                        for v in values]
+        elif key in ("cloud_providers", "permitted_providers"):
+            # لا اسم مزوّد صريح في ملف يُشارك (قاعدة محمد)؛ العدد
+            # والفرق مسموح/مستعمل يبقيان بلا هوية المزوّد. بصمة اسم
+            # معروف قابلة للتخمين، فالوصف العام أصدق أمنًا.
+            values = value if isinstance(value, list) else [value]
+            out[key] = ["مزود سحابي" for v in values if str(v or "")]
+        elif key in _EXPORT_KEEP:
+            out[key] = value
+        else:
+            out[key] = clean(value, path_field=key in ("job_dir", "outputs"))
+    return out
+
+
 def export_csv(directory: Optional[Path] = None) -> Optional[Path]:
     """يصدّر السجلّ المركزي CSV يفتحه Excel — لمسؤول الامتثال."""
     import csv
@@ -282,7 +348,7 @@ def export_csv(directory: Optional[Path] = None) -> Optional[Path]:
             continue
         if not isinstance(row, dict):
             continue
-        rows.append(row)
+        rows.append(_sanitize_export_row(row))
         for key in row:
             if key not in fields:
                 fields.append(key)

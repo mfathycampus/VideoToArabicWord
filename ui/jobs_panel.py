@@ -11,12 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import Qt, QThread
-from PyQt6.QtWidgets import (
-    QFileDialog,
-    QMessageBox,
-)
 
 from core.pipeline import VideoToDocPipeline
+from ui import file_dialogs
 from ui.dialogs import arabic_information, arabic_question, arabic_warning
 from utils.cancellation import CancellationToken
 
@@ -32,6 +29,7 @@ class JobsPanelMixin:
     _current_clip: Any
     _license_allows_processing: Any
     _managed_selected: Any
+    _night_running: Any
     mark_job_credit_start: Any
     report_job_usage: Any
     _credit_minutes: Any
@@ -66,7 +64,7 @@ class JobsPanelMixin:
             return
         from core.batch import iter_media
 
-        folder = QFileDialog.getExistingDirectory(
+        folder = file_dialogs.existing_directory(
             self, "اختر مجلد الوسائط", str(Path.home()))
         if not folder:
             return
@@ -75,7 +73,7 @@ class JobsPanelMixin:
         sources = iter_media(Path(folder))
         ignored = ignored_files(Path(folder))
         if not sources:
-            QMessageBox.information(
+            arabic_information(
                 self, "لا توجد ملفات",
                 "لم يُعثر على ملفات فيديو أو صوت في هذا المجلد.")
             return
@@ -84,16 +82,23 @@ class JobsPanelMixin:
 
         _count, _size = batch_estimate(sources)
         duplicates = find_duplicates(sources)
-        media_minutes, unknown = self._batch_media_minutes(sources)
+        media_minutes, unknown, excluded = self._batch_media_minutes(sources)
         credit_note = ""
         if media_minutes is not None:
-            credit_note = (f"مجموع مدة الوسائط نحو {media_minutes:.0f} "
-                           "دقيقة"
-                           + (f" (و{unknown} ملفًا تعذّر قياس مدته)"
-                              if unknown else "")
-                           + "، وهو ما يُخصم تقريبًا من رصيد المعالجة "
-                             "بالذكاء الاصطناعي إن اخترتها.\n")
-        answer = QMessageBox.question(
+            from licensing.client import format_credit_minutes
+
+            credit_note = (
+                f"مجموع مدة الملفات القابلة للمعالجة نحو "
+                f"{format_credit_minutes(media_minutes)} دقيقة"
+                + (f" (و{excluded} ملفًا مكررًا أو تالفًا لن يُخصم عنه)"
+                   if excluded else "")
+                + "، وهو ما يُخصم تقريبًا من رصيد المعالجة "
+                  "بالذكاء الاصطناعي إن اخترتها.\n")
+        elif unknown:
+            credit_note = (f"تعذّر قياس مدة {unknown} ملفًا قد يكون "
+                           "سليمًا، فقد تمنع المعالجة المُدارة البدء "
+                           "حتى يُقاس.\n")
+        answer = arabic_question(
             self, "معالجة دفعية",
             f"سيُعالَج {len(sources)} ملفًا ({_size / 1e9:.2f}GB) "
             f"واحدًا تلو الآخر. {credit_note}\n"
@@ -106,10 +111,8 @@ class JobsPanelMixin:
             + ("\nلن يُعالج لامتداد غير مدعوم: "
                + "، ".join(p.name for p in ignored[:5]) if ignored else "")
             + "\nالمستوى الأول من المجلد فقط؛ المجلدات الفرعية لا تُعالج."
-            + "\n\nفشل ملف لا يوقف البقية. هل نبدأ؟",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes)
-        if answer != QMessageBox.StandardButton.Yes:
+            + "\n\nفشل ملف لا يوقف البقية. هل نبدأ؟", default_yes=True)
+        if not answer:
             return
         if not self._confirm_egress():
             return
@@ -117,21 +120,22 @@ class JobsPanelMixin:
 
     @staticmethod
     def _batch_media_minutes(sources):
-        """(مجموع دقائق الوسائط المقاسة, عدد ما تعذّر قياسه)."""
-        from core.batch import is_audio
-        from utils.media_probe import extract_video_facts, probe_raw
+        """(المطلوب القابل للخصم أو None, مجهول بحق, مستبعَد بلا خصم).
 
-        total, unknown = 0.0, 0
-        for path in sources:
-            try:
-                facts = extract_video_facts(
-                    probe_raw(path), allow_audio_only=is_audio(path))
-                total += float(facts["duration_seconds"]) / 60.0
-            except Exception:                          # noqa: BLE001
-                unknown += 1
-        return (total if total > 0 else None), unknown
+        D-327: المكرر والتالف لا يدخلان المطلوب ولا يجعلانه مجهولًا
+        (انظر ``core.batch.batch_credit_minutes``)."""
+        from core.batch import batch_credit_minutes
+
+        return batch_credit_minutes(sources)
 
     def _start_batch(self, sources) -> None:
+        if getattr(self, "_night_running", lambda: False)():
+            # D-251: لا دفعة يدوية فوق دفعة ليلية جارية.
+            arabic_warning(
+                self, "الدفعات الليلية تعمل",
+                "الدفعة الليلية جارية الآن، فلا تبدأ دفعة يدوية "
+                "فوقها. انتظر انتهاءها أو ألغها ثم أعد المحاولة.")
+            return
         from licensing import app_gate
         if not app_gate.feature_allowed("batch"):
             self._show_upgrade("batch")
@@ -143,10 +147,12 @@ class JobsPanelMixin:
         if self._managed_selected():
             known = getattr(self, "_credit_minutes", None)
             stale = bool(getattr(self, "_credit_stale", False))
-            needed, _unknown = self._batch_media_minutes(sources)
-            if _unknown:
-                needed = None   # مدة مجهولة لبعض الملفات: حد صارم D-214
-            if (app_gate.managed_credit_exhausted(known, stale)
+            needed, _unknown, _excluded = self._batch_media_minutes(sources)
+            # D-327: صفر قابل للخصم (كلها مكرر/تالف) لا يوقفه حارس
+            # رصيد — تبدأ الدفعة وتبلّغ كل ملف منفردًا بلا خصم.
+            # مجهول بحق يبقي needed=None فيمنع D-214 كما هو.
+            if needed != 0 and (
+                    app_gate.managed_credit_exhausted(known, stale)
                     or app_gate.managed_credit_insufficient(
                         known, needed, stale)):
                 # D-214 fail-closed كالمهمة الواحدة: غير المعروف/القديم
@@ -155,7 +161,7 @@ class JobsPanelMixin:
                     fetch = getattr(self, "_fetch_credit", None)
                     if fetch is not None:
                         fetch()
-                    QMessageBox.warning(
+                    arabic_warning(
                         self, "تعذّرت قراءة رصيد الدقائق",
                         "تعذّرت قراءة حديثة لرصيد دقائق المعالجة "
                         "بالذكاء الاصطناعي، فلن تبدأ الدفعة المُدارة "
@@ -165,9 +171,13 @@ class JobsPanelMixin:
                     return
                 detail = ""
                 if known is not None and needed:
-                    detail = (f" المتبقي {float(known):.0f} دقيقة ومجموع "
-                              f"الملفات نحو {needed:.0f} دقيقة.")
-                QMessageBox.warning(
+                    from licensing.client import format_credit_minutes
+
+                    detail = (
+                        f" المتبقي {format_credit_minutes(known)} دقيقة "
+                        f"والمطلوب للملفات القابلة للمعالجة نحو "
+                        f"{format_credit_minutes(needed)} دقيقة.")
+                arabic_warning(
                     self, "رصيد الدقائق لا يكفي",
                     "رصيد دقائق المعالجة بالذكاء الاصطناعي لا يكفي "
                     f"هذه الدفعة، فلن تبدأ ثم تنقطع في المنتصف.{detail} "
@@ -179,7 +189,7 @@ class JobsPanelMixin:
         try:
             clip = self._current_clip()
         except ValueError as exc:
-            QMessageBox.warning(self, "نطاق غير صالح", str(exc))
+            arabic_warning(self, "نطاق غير صالح", str(exc))
             return
 
         self.cancel_token = CancellationToken()
@@ -226,7 +236,7 @@ class JobsPanelMixin:
                         if skipped_duplicate else "")
         self.status_label.setText(
             f"اكتملت الدفعة: {succeeded} من {total}{skipped_note}.")
-        QMessageBox.information(
+        arabic_information(
             self, "اكتملت الدفعة",
             f"نجح {succeeded} من {total}{skipped_note}.\n"
             f"المخرجات في:\n{self.config.application.output_dir}")
@@ -317,7 +327,7 @@ class JobsPanelMixin:
     def _resume_job(self, job) -> None:
         """يعيد اختيار مصدر المهمة ويبدأ — الاستئناف يتكفّل بالباقي."""
         if job.source is None or not job.source.exists():
-            QMessageBox.warning(self, "المصدر مفقود",
+            arabic_warning(self, "المصدر مفقود",
                                 "لم يعد ملف المصدر في مكانه.")
             return
         # استعادة نطاق المقطع من اسم مجلد المهمة [clip-30-90] (مراجعة
@@ -345,7 +355,8 @@ class JobsPanelMixin:
         self.file_label.setText(
             f"{job.source.name}   ({'صوت' if self.audio_only else 'فيديو'})")
         self.start_button.setEnabled(True)
-        self.append_log(f"استئناف: {job.name} (من {job.stage or 'البداية'})")
+        self.append_log(
+            f"استئناف: {job.name} (من {job.stage_label if job.stage else 'البداية'})")
         self.start()
 
     def merge_jobs(self) -> None:
@@ -355,7 +366,7 @@ class JobsPanelMixin:
         jobs = [j for j in list_jobs(self.config.application.output_dir)
                 if j.can_rebuild]
         if len(jobs) < 2:
-            QMessageBox.information(
+            arabic_information(
                 self, "لا يكفي",
                 "الدمج يحتاج مهمّتين منتهيتين على الأقل في مجلد الحفظ.")
             return
@@ -380,12 +391,12 @@ class JobsPanelMixin:
         try:
             result = pipeline.merge_documents([j.job_dir for j in jobs], target)
         except Exception as exc:
-            QMessageBox.warning(self, "تعذّر الدمج", str(exc))
+            arabic_warning(self, "تعذّر الدمج", str(exc))
             return
         self.result_path = result
         self.open_button.setEnabled(True)
         self.append_log(f"مستند مدموج: {result}")
-        QMessageBox.information(self, "تم", f"أُنشئ المستند المدموج:\n{result}")
+        arabic_information(self, "تم", f"أُنشئ المستند المدموج:\n{result}")
 
     def rebuild_document(self) -> None:
         """يعيد توليد المستند من الخطة المحفوظة بالإعدادات الحالية."""

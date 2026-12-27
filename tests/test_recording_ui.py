@@ -105,7 +105,7 @@ def test_cannot_close_while_recording(app, tmp_path, exe, monkeypatch):
     config.recording.obs_path = str(exe)
     dialog, recorder = _dialog(config, tmp_path)
     shown = []
-    monkeypatch.setattr(QMessageBox, "information",
+    monkeypatch.setattr("ui.recording_dialog.arabic_information",
                         lambda *a, **k: shown.append(a[2]))
 
     recorder.state = RecorderState.RECORDING

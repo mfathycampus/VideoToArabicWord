@@ -14,10 +14,11 @@
 from __future__ import annotations
 
 import csv
+import re
 from pathlib import Path
 from typing import List, Optional
 
-from config.schemas import DocumentPlan, StudyPack
+from config.schemas import DocumentPlan, Flashcard, StudyPack
 from document.exporters import ExportContext, register, sanitized_context
 from document.exporters import _design as D
 from document.exporters._design import esc
@@ -547,41 +548,75 @@ def export_study(ctx: ExportContext) -> Optional[Path]:
     return path
 
 
+def _anki_lesson_name(ctx: ExportContext, pack: StudyPack) -> str:
+    """اسم الدرس للمجموعة والوسم — من عنوان الحزمة أو الخطة أو الملف."""
+    raw = (pack.title or getattr(ctx.plan, "title", "") or "").strip()
+    if not raw:
+        raw = ctx.base_path.stem
+    # «::» فاصل مجموعات فرعية في Anki والفاصلة فاصل أعمدة هنا؛
+    # عنوان يحملهما يفتح مجموعة غريبة أو يكسر التوجيهات.
+    name = re.sub(r"[:#,\r\n]+", " ", raw)
+    name = " ".join(name.split()).strip(" ._-")[:80].strip()
+    return name or "درس بلا عنوان"
+
+
 def export_flashcards(ctx: ExportContext) -> Optional[Path]:
+    """بطاقات بصيغة يستوردها Anki مباشرةً (D-308/D-313).
+
+    حيًّا على v1.30.30: عمود ``SourceTime`` ثالثًا سقط عند استيراد
+    Basic (حقلان فقط) ودخلت البطاقات مجموعة Default بلا وسم.
+    الآن وقت المصدر داخل ظهر البطاقة نفسه ووسمًا، والمجموعة والوسم
+    باسم الدرس عبر ``#deck column``/``#tags column`` (عمود المجموعة
+    ينشئها في Anki إن لم توجد، بخلاف ``#deck`` الذي يضبط الموجودة
+    فقط). الوجه سؤال كامل والتكرار القريب يُحذف هنا أيضًا فتصلح
+    الحزم المحفوظة القديمة عند إعادة البناء بلا نداء نموذج.
+    فاصلة و``utf-8-sig`` ليفتح Excel العربية سليمًا، وتوجيهات ``#``
+    يقرأها Anki ولا تدخل بطاقة زائدة.
+    """
+    from ai.study_verify import fold, is_near_duplicate_card, question_front
     from document.privacy import atomic_write_with, check_cancel
 
     check_cancel(ctx.cancel_token)
     ctx = sanitized_context(ctx)
-    """بطاقات بصيغة يستوردها Anki مباشرةً.
-
-    فاصلة لا جدولة، وترميز ``utf-8-sig``: بلا BOM يفتح Excel العربية
-    محارفَ مشوّهة، وهو أوّل ما يجرّبه المعلّم قبل Anki. لا صف عناوين
-    بيانات: كان «الوجه,الظهر,التوقيت» يدخل Anki كبطاقة زائدة؛ بدلًا
-    منه توجيهات ``#`` التي يقرأها Anki ويتجاهلها Excel كصف أول،
-    و``#columns`` يسمّي الحقول فلا ينزاح التوقيت إلى الظهر.
-    """
     pack = _load_pack(ctx)
     if pack is None or not pack.flashcards:
         return None
+    lesson = _anki_lesson_name(ctx, pack)
+    deck = f"معين::{lesson}"
+    lesson_tag = "معين::" + re.sub(r"\s+", "_", lesson)
     path = ctx.sibling(".flashcards.csv")
 
     def _write(tmp: Path) -> None:
         with open(tmp, "w", encoding="utf-8-sig", newline="") as handle:
             handle.write("#separator:comma\n")
             handle.write("#html:false\n")
-            handle.write("#columns:Front,Back,SourceTime\n")
+            handle.write("#notetype:Basic\n")
+            handle.write(f"#deck:{deck}\n")
+            handle.write("#columns:Front,Back,Tags,Deck\n")
+            handle.write("#tags column:3\n")
+            handle.write("#deck column:4\n")
             writer = csv.writer(handle)
-            seen = set()
+            seen: set = set()
+            kept: list = []
             for card in pack.flashcards:
                 check_cancel(ctx.cancel_token)
-                front, back = card.front.strip(), card.back.strip()
-                if not front or not back or front in seen:
+                front = question_front(card.front or "")
+                back = " ".join((card.back or "").split())
+                if not front or not back or fold(front) in seen:
                     continue
-                seen.add(front)
+                if is_near_duplicate_card(front, back, kept):
+                    continue
+                seen.add(fold(front))
+                kept.append(Flashcard(front=front, back=back))
+                tags = [lesson_tag]
+                if card.source_start is not None:
+                    stamp = seconds_to_display(card.source_start)
+                    back = f"{back}\n\nوقت المصدر في التسجيل: {stamp}"
+                    tags.append("معين::وقت-المصدر-"
+                                + stamp.replace(":", "-"))
                 writer.writerow([
                     _csv_safe(front), _csv_safe(back),
-                    seconds_to_display(card.source_start)
-                    if card.source_start is not None else ""])
+                    " ".join(tags), deck])
 
     atomic_write_with(path, _write)
     return path

@@ -40,10 +40,7 @@ def dialogs(monkeypatch):
             return answers.question if kind == "question" else None
         return show
 
-    monkeypatch.setattr(QMessageBox, "information", note("information"))
-    monkeypatch.setattr(QMessageBox, "warning", note("warning"))
-    monkeypatch.setattr(QMessageBox, "question", note("question"))
-    # حوارات D-266/D-267 العربية: التأكيد يجيب من answers.question،
+    # حوارات D-266/D-267/D-313 العربية: التأكيد يجيب من answers.question،
     # ورسائل النجاح/الخطأ تُسجَّل كـinformation/warning.
     monkeypatch.setattr(
         jobs_panel, "arabic_question",
@@ -56,7 +53,9 @@ def dialogs(monkeypatch):
     monkeypatch.setattr(
         jobs_panel, "arabic_warning",
         lambda parent, title, text: shown.append(("warning", title, text)))
-    monkeypatch.setattr(jobs_panel.QFileDialog, "getExistingDirectory",
+    # D-321: اختيار المجلد يمر بـfile_dialogs.existing_directory،
+    # ولم يعد في ui.jobs_panel اسم QFileDialog أصلًا.
+    monkeypatch.setattr(jobs_panel.file_dialogs, "existing_directory",
                         lambda *a, **k: answers.folder)
     from PyQt6.QtWidgets import QInputDialog
     monkeypatch.setattr(QInputDialog, "getItem", lambda *a, **k: answers.item)
@@ -249,12 +248,15 @@ def test_resume_job_selects_the_source_and_starts(window, monkeypatch, tmp_path)
     monkeypatch.setattr(window, "start", lambda: started.append(True))
     source = tmp_path / "talk.mp3"
     source.write_bytes(b"0")
-    window._resume_job(SimpleNamespace(source=source, name="talk", stage="transcribe"))
+    # D-335: العرض بـstage_label العربي، لا مفتاح المرحلة الخام.
+    window._resume_job(SimpleNamespace(source=source, name="talk",
+                                       stage="transcription",
+                                       stage_label="التفريغ الصوتي"))
     assert started == [True]
     assert window.video_path == source and window.audio_only is True
     assert "(صوت)" in window.file_label.text()
     assert window.start_button.isEnabled()
-    assert window.log_lines[-1] == "استئناف: talk (من transcribe)"
+    assert window.log_lines[-1] == "استئناف: talk (من التفريغ الصوتي)"
 
 
 # ── الدمج ─────────────────────────────────────────────────────────────

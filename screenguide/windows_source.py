@@ -249,6 +249,7 @@ _sig(user32.GetWindow, wt.HWND, wt.HWND, wt.UINT)
 _sig(user32.GetWindowLongW, ctypes.c_long, wt.HWND, ctypes.c_int)
 _sig(user32.GetWindowThreadProcessId, wt.DWORD, wt.HWND, ctypes.POINTER(wt.DWORD))
 _sig(user32.GetWindowTextW, ctypes.c_int, wt.HWND, wt.LPWSTR, ctypes.c_int)
+_sig(user32.GetWindowRect, wt.BOOL, wt.HWND, ctypes.POINTER(wt.RECT))
 _sig(user32.GetClassNameW, ctypes.c_int, wt.HWND, wt.LPWSTR, ctypes.c_int)
 _sig(user32.GetForegroundWindow, wt.HWND)
 _sig(user32.IsWindowVisible, wt.BOOL, wt.HWND)
@@ -1163,6 +1164,31 @@ class WindowsScreenRecorder(ScreenEventSource):
             except Exception:
                 logger.debug("screen guide: an input could not be captured", exc_info=True)
 
+    def _bar_mask(self, rect: wt.RECT) -> tuple[tuple[float, float, float, float], ...]:
+        """Bar rectangle in frame coordinates, as a mask box.
+
+        Display affinity alone left bar remnants in the final shot
+        (D-304, v1.30.30: top-right residue) — BitBlt/shadow/child
+        windows are not guaranteed excluded on every Windows build.
+        The bar geometry is known, so mask it deterministically
+        (plus a shadow margin) in every frame; the recorder paints
+        it with the surrounding colour.
+        """
+        if not self._bar:
+            return ()
+        bar = wt.RECT()
+        if not user32.GetWindowRect(self._bar, ctypes.byref(bar)):
+            return ()
+        margin = 14
+        left = max(rect.left, bar.left - margin)
+        top = max(rect.top, bar.top - margin)
+        right = min(rect.right, bar.right + margin)
+        bottom = min(rect.bottom, bar.bottom + margin)
+        if right <= left or bottom <= top:
+            return ()
+        return ((float(left - rect.left), float(top - rect.top),
+                 float(right - left), float(bottom - top)),)
+
     def _capture(self, item: tuple[Any, ...]) -> None:
         programs = self._programs
         assert programs is not None
@@ -1212,7 +1238,7 @@ class WindowsScreenRecorder(ScreenEventSource):
             self._down_sent[button] = True
             self._put_described({"kind": "click", "button": button, "x": x, "y": y,
                                  "tick": tick, "rect": rect, "frame": frame,
-                                 "hwnd": hwnd})
+                                 "hwnd": hwnd, "mask_boxes": self._bar_mask(rect)})
             return
         if kind == "key":
             _, vk, ctrl, alt, shift, win, tick = item
@@ -1265,7 +1291,8 @@ class WindowsScreenRecorder(ScreenEventSource):
                                 and vk == 0x20 else "")
             self._put_described({"kind": record, "keys": keys, "tick": tick,
                                  "rect": rect, "frame": frame, "hwnd": foreground,
-                                 "caret": caret})
+                                 "caret": caret,
+                                 "mask_boxes": self._bar_mask(rect)})
 
     def _final_frame(self, programs: Programs, *, source: str) -> dict[str, Any]:
         if self._paused:
@@ -1284,7 +1311,7 @@ class WindowsScreenRecorder(ScreenEventSource):
             logger.warning("screen guide: final frame grab failed", exc_info=True)
             frame = None
         return {"kind": "finish", "frame": frame, "rect": rect, "hwnd": window,
-                "source": source}
+                "source": source, "mask_boxes": self._bar_mask(rect)}
 
     # --------------------------------------------------------- describe thread
     def _describe_loop(self) -> None:
@@ -1322,7 +1349,9 @@ class WindowsScreenRecorder(ScreenEventSource):
         window = programs.window(hwnd) if hwnd else ScreenWindow()
         rect = item.get("rect")
         if kind == "finish":
-            return ScreenEvent(kind="finish", frame=item.get("frame"), window=window)
+            return ScreenEvent(kind="finish", frame=item.get("frame"),
+                               window=window,
+                               mask_boxes=tuple(item.get("mask_boxes") or ()))
         found: dict[str, Any] | None = None
         point: tuple[float, float] | None = None
         screen_point: tuple[float, float] | None = None
@@ -1351,6 +1380,7 @@ class WindowsScreenRecorder(ScreenEventSource):
             kind=kind, at_ms=int(item.get("tick") or 0), button=item.get("button", "left"),
             point=point, screen_point=screen_point, keys=item.get("keys", ""),
             frame=item.get("frame"), target=target, window=window,
+            mask_boxes=tuple(item.get("mask_boxes") or ()),
         )
 
     # ------------------------------------------------------------ watch thread

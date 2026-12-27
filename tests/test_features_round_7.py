@@ -295,6 +295,18 @@ def test_markdown_export_has_time_headings():
     assert "## 00:00:20" in markdown
 
 
+def test_markdown_header_never_names_internal_engine_or_model():
+    """D-312: ترويسة MD للعميل بلا اسم محرك/نموذج/مزود داخلي."""
+    from document.transcript_export import render_markdown
+
+    transcript = _transcript()
+    transcript.engine = {"name": "faster-whisper", "model": "large-v3-turbo"}
+    markdown = render_markdown(transcript, "محاضرة تجريبية")
+    assert "faster-whisper" not in markdown
+    assert "large-v3-turbo" not in markdown
+    assert "> تفريغ آلي · أُعدّ بواسطة معين" in markdown
+
+
 def test_write_transcript_produces_every_format(tmp_path):
     from document.transcript_export import write_transcript
 

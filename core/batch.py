@@ -13,6 +13,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import os
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence
@@ -120,6 +121,59 @@ def source_selection_error(path: Path, audio_only: bool = False) -> Optional[str
     except OSError:
         return None
     return None
+
+
+def probe_source_content(path: Path, audio_only: bool = False):
+    """يفحص محتوى المصدر عند الاختيار: ``(رسالة رفض أو None, المدة)``.
+
+    الامتداد والحجم وحدهما لا يكفيان (D-333/D-334 حيًا على
+    v1.30.30): ملف نصي باسم ‎.mp4‎ وصوت صفر ثانية قُبلا «جاهز»
+    وفُعّل «ابدأ المعالجة» بلا تحذير، لأن فحص المحتوى كان يحدث
+    داخل تقدير المدة ويُبتلع خطؤه. الحكم هنا قبل أي تفعيل:
+    مسار وسائط حقيقي من نوع الزر ومدة موجبة، وإلا رفض عربي
+    بالحلّ. المدة تُعاد مع القبول لتُخزَّن فلا يُفحص الملف مرتين.
+    ملف غير موجود لا يُحكم عليه هنا (مسار البدء يبلّغ غيابه).
+    """
+    path = Path(path)
+    if not path.is_file():
+        return None, None
+    kind = "صوتي" if audio_only else "فيديو"
+    remedy = ("حوّله إلى MP3 أو M4A سليم ثم اختره من جديد."
+              if audio_only else
+              "حوّله إلى MP4 (H.264) سليم ثم اختره من جديد.")
+    from core.exceptions import (
+        FFmpegExecutionError,
+        FFprobeNotFoundError,
+        MediaValidationError,
+    )
+    from utils.media_probe import extract_video_facts, probe_raw
+
+    try:
+        facts = extract_video_facts(probe_raw(path),
+                                    allow_audio_only=audio_only)
+    except MediaValidationError as exc:
+        reason = str(exc).replace(str(path), path.name)
+        if "0 ثانية" in reason:
+            return (f"لن يُعالج «{path.name}»: مدته صفر ثانية، فلا "
+                    f"محتوى {kind} فيه يُفرَّغ. {remedy}"), None
+        return (f"لن يُعالج «{path.name}»: {reason} {remedy}"), None
+    except FFprobeNotFoundError:
+        return (f"تعذّر فحص «{path.name}» لغياب أداة فحص الوسائط "
+                "في التثبيت، فلن يُفعَّل البدء على ملف غير مفحوص. "
+                "أعد تثبيت معين أو حدّثه ثم اختر الملف من جديد."), None
+    except (FFmpegExecutionError, OSError, ValueError,
+            subprocess.TimeoutExpired) as exc:
+        # نصي باسم .mp4 أو تالف: ffprobe يرفضه أصلًا. لا تُعرض
+        # رسالة الأداة الإنجليزية ولا مسار الملف على العميل.
+        logger.warning(f"رفض مصدر عند الاختيار {path.name}: {exc}")
+        return (f"لن يُعالج «{path.name}»: محتواه ليس ملف {kind} "
+                "سليمًا (قد يكون تالفًا أو أُعيدت تسميته بامتداد "
+                f"مضلل). {remedy}"), None
+    duration = float(facts["duration_seconds"])
+    if duration <= 0:  # دفاع ثانٍ إن تغيّر عقد extract_video_facts
+        return (f"لن يُعالج «{path.name}»: مدته صفر ثانية، فلا "
+                f"محتوى {kind} فيه يُفرَّغ. {remedy}"), None
+    return None, duration
 
 
 def _walk(folder: Path, recursive: bool) -> List[Path]:
@@ -255,6 +309,51 @@ def batch_estimate(sources: Sequence[Path]) -> tuple:
         except OSError:
             pass
     return len(sources), total
+
+
+def batch_credit_minutes(sources: Sequence[Path]):
+    """دقائق الدفعة القابلة للخصم فعلًا: ``(المطلوب, مجهول, مستبعَد)``.
+
+    D-327 حيًا على v1.30.30: عينة (صالح+مكرر مطابق+تالف) برصيد
+    1792.33 رُفضت «رصيد الدقائق لا يكفي» ووقفت كلها، لأن التالف
+    جعل المدة «مجهولة» فصار المطلوب ``None`` وحارس D-214 يرفض
+    المجهول، والمكرر حُسب مرتين. الحقيقة من ``process_folder``:
+    المكرر يُتخطى بلا خصم والتالف/صفر-الثانية يفشل منفردًا قبل
+    أي معالجة مُدارة فلا يُخصم عنه — فلا يدخلان المطلوب أصلًا.
+    ما يبقى مجهولًا بحق (أداة فحص غائبة/مهلة/قراءة متعذرة لملف
+    قد يكون سليمًا) يبقي المطلوب ``None`` فيمنع الحارس المُدارة
+    fail-closed كما D-214. صفر ملف قابل للخصم يعيد ``0.0``:
+    لا شيء يُخصم فلا حارس رصيد يوقف تقرير الفشل المنفرد.
+    """
+    from core.exceptions import (
+        FFmpegExecutionError,
+        FFprobeNotFoundError,
+        MediaValidationError,
+    )
+    from utils.media_probe import extract_video_facts, probe_raw
+
+    duplicates = find_duplicates(sources)
+    total, unknown, excluded = 0.0, 0, 0
+    for source in sources:
+        path = Path(source)
+        if path in duplicates:
+            excluded += 1
+            continue
+        try:
+            facts = extract_video_facts(
+                probe_raw(path), allow_audio_only=is_audio(path))
+            duration = float(facts["duration_seconds"])
+        except (MediaValidationError, FFmpegExecutionError, ValueError):
+            excluded += 1   # تالف/مضلل/صفر ثانية: يفشل منفردًا بلا خصم
+            continue
+        except (FFprobeNotFoundError, subprocess.TimeoutExpired, OSError):
+            unknown += 1    # قد يكون سليمًا: fail-closed D-214
+            continue
+        if duration <= 0:
+            excluded += 1
+            continue
+        total += duration / 60.0
+    return (None if unknown else total), unknown, excluded
 
 
 def _is_fatal_for_batch(exc: Exception) -> Optional[str]:

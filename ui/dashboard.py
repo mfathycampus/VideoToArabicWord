@@ -370,7 +370,12 @@ class StatsDashboard(QWidget):
         self.empty.setVisible(expanded and stats.is_empty)
         self.content.setVisible(expanded and not stats.is_empty)
         since = _day_label(stats.first_at or "")
-        self.subtitle.setText(f"منذ {since} · على هذا الجهاز" if since else "على هذا الجهاز")
+        # D-335: «تحديث» الإحصاءات بلا أثر مرئي/وقت كان يبدو معطّلًا،
+        # خصوصًا واللوحة مطوية — وقت آخر تحديث يبقى ظاهرًا في العنوان.
+        updated = f"آخر تحديث {datetime.now():%H:%M:%S}"
+        self.subtitle.setText(
+            f"منذ {since} · على هذا الجهاز · {updated}" if since
+            else f"على هذا الجهاز · {updated}")
 
         # المقام نفسه في البطاقتين: ما انتهى (اكتمل أو فشل) — انظر
         # ``UsageStats.finished``. كانت «5 من 7» بجانب «83٪».

@@ -50,6 +50,7 @@ from utils.fingerprints import (
     processing_fingerprint,
     source_fingerprint,
 )
+from utils.format_labels import format_label
 from utils.frames import resolve_rotation_plan
 from utils.logger import logger
 from utils.media_probe import extract_video_facts, probe_raw
@@ -720,7 +721,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             plan, dropped = gate_plan_figures(
                 plan, job_dir, job_dir / "keyframes",
                 anonymize=anonymize, withhold=withhold,
-                manifest_required=True)
+                manifest_required=True,
+                show_screen_text=bool(getattr(
+                    self.config.document, "show_screen_text", False)))
             if dropped:
                 logger.warning(
                     f"إعادة البناء: حُجبت {dropped} لقطة حساسة مثبتة "
@@ -839,13 +842,13 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                     if fmt not in allowed_subs:
                         if fmt in prior_subtitles:
                             problems.append(
-                                f"{fmt.upper()}: خارج الباقة الحالية "
+                                f"{format_label(fmt)}: خارج الباقة الحالية "
                                 "ولها ملف قائم لن يُستبدل")
                     elif transcript is not None and transcript.segments:
                         subtitle_required.add(fmt)
                     elif fmt in prior_subtitles:
                         problems.append(
-                            f"{fmt.upper()}: لا تفريغ محفوظًا لإعادة "
+                            f"{format_label(fmt)}: لا تفريغ محفوظًا لإعادة "
                             "توليدها ولها ملف قائم لن يُستبدل")
             if problems:
                 raise DocumentGenerationError(
@@ -903,7 +906,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 got_subs = {p.suffix.lstrip(".").lower()
                             for p in written_subs}
                 for fmt in sorted(subtitle_required - got_subs):
-                    problems.append(f"{fmt.upper()}: لم يُكتب ملف الترجمة")
+                    problems.append(f"{format_label(fmt)}: لم يُكتب ملف الترجمة")
 
             export_formats = list(enabled)
             if main_staged.suffix.lower() == ".pdf" \
@@ -933,19 +936,19 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 reason = (report.get("failure_reasons") or {}).get(fmt, "")
                 if fmt in required or fmt not in self._REBUILD_FORMAT_SUFFIXES:
                     problems.append(
-                        f"{fmt.upper()}: تعذّر إخراجها"
+                        f"{format_label(fmt)}: تعذّر إخراجها"
                         + (f" ({reason})" if reason else ""))
                 else:
                     logger.warning(
-                        f"إعادة البناء: تعذّر إخراج {fmt.upper()}"
+                        f"إعادة البناء: تعذّر إخراج {format_label(fmt)}"
                         + (f" ({reason})" if reason else "")
                         + " — صيغة مفعّلة بلا مخرج قائم، تنبيه لا فشل.")
             for fmt, reason in (report.get("unavailable") or {}).items():
                 if fmt in required:
-                    problems.append(f"{fmt.upper()}: {reason}")
+                    problems.append(f"{format_label(fmt)}: {reason}")
             for fmt, reason in (report.get("skipped") or {}).items():
                 if fmt in required:
-                    problems.append(f"{fmt.upper()}: {reason}")
+                    problems.append(f"{format_label(fmt)}: {reason}")
 
             staged_files = [p for p in staging.iterdir() if p.is_file()]
             staged_names = {p.name for p in staged_files}
@@ -954,15 +957,15 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 suffix = self._REBUILD_FORMAT_SUFFIXES.get(fmt)
                 if suffix is None:
                     if fmt not in (report.get("failures") or []):
-                        problems.append(f"{fmt.upper()}: صيغة غير معروفة")
+                        problems.append(f"{format_label(fmt)}: صيغة غير معروفة")
                     continue
                 name = f"{staged_stem}{suffix}"
                 path = staging / name
                 if name not in staged_names or path.stat().st_size == 0:
-                    if not any(p.startswith(fmt.upper() + ":")
+                    if not any(p.startswith(format_label(fmt) + ":")
                                for p in problems):
                         problems.append(
-                            f"{fmt.upper()}: لم تُنتج الصيغة المفعّلة")
+                            f"{format_label(fmt)}: لم تُنتج الصيغة المفعّلة")
             if "infographic" in required:
                 # الواجهة تعد بصورة PNG + HTML؛ فشل الرسم كان يُبتلع
                 # ويبقى HTML وحده مع رسالة «تم» (T-17).
@@ -1776,7 +1779,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         plan = scrub_plan(plan, anonymize=_anonymize)
         plan, _dropped = gate_plan_figures(
             plan, job_dir, images_dir, anonymize=_anonymize,
-            withhold=_withhold, manifest_required=bool(keyframes))
+            withhold=_withhold, manifest_required=bool(keyframes),
+            show_screen_text=bool(getattr(
+                self.config.document, "show_screen_text", False)))
         transcript = scrub_transcript(transcript, anonymize=_anonymize)
         metadata = scrub_metadata(metadata, anonymize=_anonymize)
         study_pack = self._build_study_pack(

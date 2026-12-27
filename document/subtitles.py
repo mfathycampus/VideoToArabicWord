@@ -29,6 +29,10 @@ MAX_CUE_CHARS = MAX_LINE_CHARS * 2
 MAX_SENTENCE_CUE_CHARS = MAX_LINE_CHARS * 3
 # أقصى مدة لبطاقة واحدة — بطاقة طويلة تبقى على الشاشة بعد انتهاء الكلام
 MAX_CUE_SECONDS = 7.0
+#: جملة كاملة واحدة تُعرض بطاقة واحدة ولو طال نطقها لضعف السقف
+#: (D-307): قطعها نصفين عند 7 ثوانٍ ترك نصف جملة على الشاشة، وهو
+#: العيب المرفوض صارمًا؛ بقاؤها حتى نهاية نطقها أصدق تزامنًا.
+MAX_SENTENCE_CUE_SECONDS = MAX_CUE_SECONDS * 2
 MIN_CUE_SECONDS = 0.7
 
 _GENERIC_SPEAKER = re.compile(
@@ -42,6 +46,13 @@ _SENTENCE_END = re.compile(r"[.؟?!…]+[»\"”’)]*$")
 
 def _ends_sentence(token: str) -> bool:
     return bool(_SENTENCE_END.search(token or ""))
+
+
+_CLAUSE_END = re.compile(r"[،؛:]+[»\"”’)]*$")
+
+
+def _ends_clause(token: str) -> bool:
+    return bool(_CLAUSE_END.search(token or ""))
 
 
 def _is_single_sentence_cue(text: str) -> bool:
@@ -177,17 +188,22 @@ def _token_chunks(tokens: List[str], parts: int) -> List[List[str]]:
         # عند حدّ جملة تُقرأ كاملة، وبطاقة متوازنة الحروف تقطع الجملة
         # نصفين (D-274). النافذة واسعة لكنها لا تسرق بطاقة تالية كاملة.
         limit = len(tokens) - (parts - part - 1)
-        best_end, best_gap = end, None
-        running = 0
-        for candidate in range(start + 1, limit + 1):
-            running += len(tokens[candidate - 1]) + 1
-            if not _ends_sentence(tokens[candidate - 1]):
-                continue
-            if not 0.5 * target <= running <= 1.6 * target:
-                continue
-            gap = abs(running - target)
-            if best_gap is None or gap < best_gap:
-                best_end, best_gap = candidate, gap
+        # نهاية الجملة أولًا، فإن غابت فحدّ عبارة (فاصلة/فاصلة منقوطة)
+        # خير من قطع وسط عبارة حين تطول الجملة عن بطاقة (D-307).
+        for boundary in (_ends_sentence, _ends_clause):
+            best_end, best_gap = end, None
+            running = 0
+            for candidate in range(start + 1, limit + 1):
+                running += len(tokens[candidate - 1]) + 1
+                if not boundary(tokens[candidate - 1]):
+                    continue
+                if not 0.5 * target <= running <= 1.6 * target:
+                    continue
+                gap = abs(running - target)
+                if best_gap is None or gap < best_gap:
+                    best_end, best_gap = candidate, gap
+            if best_gap is not None:
+                break
         if best_gap is not None:
             end = best_end
             size = sum(len(token) + 1 for token in tokens[start:end])
@@ -203,6 +219,9 @@ def _split_by_tokens(start: float, end: float,
     if not tokens:
         return []
     duration = max(0.0, end - start)
+    if (_is_single_sentence_cue(text)
+            and duration <= MAX_SENTENCE_CUE_SECONDS):
+        return [(start, end, text)]
     parts = max(
         1,
         math.ceil(duration / MAX_CUE_SECONDS) if duration else 1,
@@ -269,6 +288,9 @@ def _split_segment(segment: AudioSegment
     if end - start <= MAX_CUE_SECONDS and (
             len(text) <= MAX_CUE_CHARS or _is_single_sentence_cue(text)):
         return [(start, end, text)]
+    if (_is_single_sentence_cue(text)
+            and end - start <= MAX_SENTENCE_CUE_SECONDS):
+        return [(start, end, text)]
 
     words = _valid_words(segment, start, end)
     # توقيت الكلمات يفيد حين يغطي المقطع فعلًا؛ كلمات قليلة من مقطع
@@ -294,7 +316,7 @@ def _split_segment(segment: AudioSegment
                         completes_sentence = (
                             _is_single_sentence_cue(" ".join(ahead))
                             and next_word[1] - current[0][0]
-                            <= MAX_CUE_SECONDS * 1.5)
+                            <= MAX_SENTENCE_CUE_SECONDS)
                         break
             if current and not completes_sentence and (
                     word_end - current[0][0] > MAX_CUE_SECONDS
@@ -322,7 +344,7 @@ def _split_segment(segment: AudioSegment
             text = " ".join(item[2] for item in current)
             cue_end = current[-1][1]
             if not (_is_single_sentence_cue(text)
-                    and cue_end - current[0][0] <= MAX_CUE_SECONDS * 1.5):
+                    and cue_end - current[0][0] <= MAX_SENTENCE_CUE_SECONDS):
                 cue_end = min(cue_end, current[0][0] + MAX_CUE_SECONDS)
             cues.append((current[0][0], cue_end, text))
         return cues
@@ -331,6 +353,66 @@ def _split_segment(segment: AudioSegment
 
 # الاسم القديم يبقى لأي مستدعٍ خارجي/اختبار قديم.
 _split_long_segment = _split_segment
+
+
+#: سقف دمج شظايا الجملة الواحدة عبر المقاطع: ثلاث بطاقات تقريبًا.
+#: أطول من ذلك جملةٌ لا تنتهي فعلًا، وتقسيمها القسري أهون من بطاقة
+#: واحدة تبقى نصف دقيقة.
+MAX_MERGED_SECONDS = MAX_CUE_SECONDS * 3
+MAX_MERGED_CHARS = MAX_SENTENCE_CUE_CHARS * 2
+#: فجوة صمت أطول من هذا حدُّ جملة طبيعي ولو غابت علامة الترقيم.
+MAX_FRAGMENT_GAP_SECONDS = 2.5
+
+
+def _merge_sentence_fragments(
+        segments: List[AudioSegment]) -> List[AudioSegment]:
+    """يدمج مقاطع التفريغ التي تقطع جملة واحدة عبر حدودها (D-307).
+
+    ‏Whisper يقطع عند الصمت القصير لا عند نهاية الجملة، فخرجت بطاقة
+    تنتهي «عند حدوث ظرف مفاجئ،» وتكملتها في البطاقة التالية — وكل
+    مقطع وحده سليم التوقيت فلم يره أي فحص داخل المقطع. الدمج قبل
+    التقسيم يجعل حدود البطاقات حدود جمل: مقطع لا ينتهي بعلامة نهاية
+    جملة يلتحق بتاليه إن كان المتحدث نفسه والفجوة قصيرة، ثم يقسّم
+    ``_split_segment`` المدمج عند نهايات الجمل بتوقيت الكلمات إن وُجد.
+    """
+    merged: List[AudioSegment] = []
+    for segment in segments:
+        text = _clean_text(segment.text_clean) or _clean_text(
+            segment.text_raw)
+        if not text:
+            continue
+        # مقطع بتوقيت فاسد/قبل البداية لا يلتحق ولا يُلتحق به: كان
+        # يُسقَط وحده في _split_segment، ودمجه يسرّب نصه لبطاقة سليمة.
+        valid = (_finite(segment.start) is not None
+                 and _finite(segment.end) is not None
+                 and segment.end > 0)
+        if merged and valid:
+            previous = merged[-1]
+            previous_text = _clean_text(previous.text_clean)
+            gap = segment.start - previous.end
+            same_speaker = (
+                _clean_text(previous.speaker) == _clean_text(segment.speaker))
+            if (same_speaker
+                    and _finite(previous.start) is not None
+                    and _finite(previous.end) is not None
+                    and previous.end > 0
+                    and not _ends_sentence(previous_text.split()[-1])
+                    and -1.0 <= gap <= MAX_FRAGMENT_GAP_SECONDS
+                    and segment.end - previous.start <= MAX_MERGED_SECONDS
+                    and len(previous_text) + 1 + len(text)
+                    <= MAX_MERGED_CHARS):
+                joined = f"{previous_text} {text}"
+                merged[-1] = previous.model_copy(update={
+                    "end": max(previous.end, segment.end),
+                    "text_raw": joined,
+                    "text_clean": joined,
+                    "words": list(previous.words or [])
+                    + list(segment.words or []),
+                })
+                continue
+        merged.append(segment.model_copy(update={
+            "text_clean": text, "text_raw": text}))
+    return merged
 
 
 def _speaker_prefix(segment: AudioSegment) -> str:
@@ -356,7 +438,7 @@ def build_cues(transcript: TranscriptionResult
                if _GENERIC_SPEAKER.match(_clean_text(s.speaker))}
     raw: List[Tuple[float, float, str]] = []
     previous_speaker = ""
-    for segment in segments:
+    for segment in _merge_sentence_fragments(segments):
         pieces = _split_segment(segment)
         speaker = _speaker_prefix(segment)
         if _GENERIC_SPEAKER.match(speaker) and len(generic) < 2:

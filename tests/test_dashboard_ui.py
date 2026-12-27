@@ -98,9 +98,11 @@ def test_logo_box_offers_the_choices(window, tmp_path, monkeypatch):
     source = tmp_path / "school.png"
     Image.new("RGB", (400, 160), (10, 80, 160)).save(source)
     monkeypatch.setattr(branding, "branding_dir", lambda: tmp_path / "branding")
-    from PyQt6.QtWidgets import QFileDialog
-    monkeypatch.setattr(QFileDialog, "getOpenFileName",
-                        staticmethod(lambda *a, **k: (str(source), "")))
+    # D-321: الاختيار يمر بـui.file_dialogs.open_file (يعيد المسار نصًّا)،
+    # لا QFileDialog.getOpenFileName — تمويه القديم يفتح حوارًا حقيقيًّا يعلّق CI.
+    from ui import file_dialogs
+    monkeypatch.setattr(file_dialogs, "open_file",
+                        lambda *a, **k: str(source))
     assert window._choose_logo()
     assert window.config.document.logo_choice == "custom"
     assert window.config.document.logo_path.parent == tmp_path / "branding"
@@ -158,16 +160,14 @@ def test_share_stats_locked_by_policy(app, tmp_path):
 
 def test_first_launch_asks_before_any_usage_report(window, monkeypatch):
     """1.20.0: السؤال قبل أول إرسال، والجواب يُحفظ ويُعكس في الإعدادات."""
-    from PyQt6.QtWidgets import QMessageBox
-
     from utils import stats_report
     sent = []
     monkeypatch.setattr(stats_report, "should_ask", lambda config: True)
     monkeypatch.setattr(stats_report, "report_in_background",
                         lambda config, **k: sent.append(stats_report.enabled(config)))
     monkeypatch.delenv("VTAD_DISABLE_USAGE_REPORT", raising=False)
-    monkeypatch.setattr(QMessageBox, "question",
-                        lambda *a, **k: QMessageBox.StandardButton.No)
+    monkeypatch.setattr("ui.main_window.arabic_question",
+                        lambda *a, **k: False)
     window._ask_usage_stats_then_report()
     app_cfg = window.config.application
     assert app_cfg.usage_stats_asked is True and app_cfg.share_usage_stats is False

@@ -74,10 +74,9 @@ def render_text(transcript: TranscriptionResult,
 def render_markdown(transcript: TranscriptionResult, title: str) -> str:
     """‏Markdown بعناوين زمنية — صالح للويكي وتطبيقات الملاحظات."""
     lines = [f"# {title}", ""]
-    engine = transcript.engine or {}
-    if engine.get("model"):
-        lines += [f"> تفريغ آلي · {engine.get('name', '')} "
-                  f"{engine.get('model', '')}".strip(), ""]
+    # D-312: اسم المحرّك/النموذج الداخلي لا يخرج للعميل في أي صيغة؛
+    # الترويسة تقول ما الملف ومن أعدّه بلغة عامة فقط.
+    lines += ["> تفريغ آلي · أُعدّ بواسطة معين", ""]
     for start, text in _paragraphs(transcript):
         lines += [f"## {seconds_to_display(start)}", "", text, ""]
     return "\n".join(lines)

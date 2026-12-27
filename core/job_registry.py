@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +29,23 @@ STATUS_LABELS = {
     "recoverable": "قابلة للاستئناف",
 }
 
+#: D-335: المرحلة تُحفظ بمفتاحها الإنجليزي في الحالة وتُعرض عربيًّا —
+#: العميل كان يرى «transcription/validation» خامًا في عمود المرحلة.
+STAGE_LABELS = {
+    "validation": "فحص الملف",
+    "metadata": "قراءة بيانات الملف",
+    "audio_extraction": "استخراج الصوت",
+    "transcription": "التفريغ الصوتي",
+    "scene_detection": "رصد المشاهد",
+    "keyframes": "اللقطات المفتاحية",
+    "matching": "مطابقة اللقطات بالنص",
+    "document": "بناء المستند",
+}
+
+#: بادئة اسم صنف الاستثناء في الخطأ المحفوظ («MediaValidationError: …»)
+#: تفصيلٌ داخلي لا يراه العميل؛ الرسالة العربية بعدها هي ما يُعرض.
+_ERROR_PREFIX = re.compile(r"^[A-Za-z_][\w.]*?(?:Error|Exception):\s*")
+
 
 @dataclass
 class JobSummary:
@@ -45,6 +63,19 @@ class JobSummary:
     kind: str = "video"
     #: عنوان الدليل كما سمّاه صاحبه (للأدلة وحدها) — به يُفتح للمراجعة.
     guide_title: str = ""
+
+    @property
+    def stage_label(self) -> str:
+        """المرحلة كما تُعرض: عربيًّا، والدليل نصّه العربي كما هو."""
+        if not self.stage:
+            return "—"
+        return STAGE_LABELS.get(self.stage, self.stage)
+
+    @property
+    def last_error_label(self) -> Optional[str]:
+        if not self.last_error:
+            return None
+        return _ERROR_PREFIX.sub("", self.last_error.splitlines()[0])[:160]
 
     @property
     def is_guide(self) -> bool:

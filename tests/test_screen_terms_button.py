@@ -63,9 +63,9 @@ class _Complaints:
 
     def __init__(self, monkeypatch):
         self.seen: list[tuple[str, str]] = []
-        for name in ("warning", "information", "critical"):
+        for name in ("arabic_warning", "arabic_information"):
             monkeypatch.setattr(
-                QMessageBox, name,
+                f"ui.main_window.{name}",
                 lambda _p, title, text, *a, _s=self, **k:
                     _s.seen.append((title, text)))
 

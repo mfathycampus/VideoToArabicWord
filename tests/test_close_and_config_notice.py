@@ -60,7 +60,7 @@ def _window(app, config=None):
 def test_corrupt_config_is_announced_in_the_gui(app, monkeypatch):
     """كان سطر الأوامر وحده يعرضه، والمعلّم لا يستعمل سطر الأوامر."""
     shown = []
-    monkeypatch.setattr(QMessageBox, "warning",
+    monkeypatch.setattr("ui.main_window.arabic_warning",
                         lambda *args, **kw: shown.append(args[2]))
 
     config = AppConfig()
@@ -74,7 +74,7 @@ def test_corrupt_config_is_announced_in_the_gui(app, monkeypatch):
 
 def test_a_healthy_config_says_nothing(app, monkeypatch):
     shown = []
-    monkeypatch.setattr(QMessageBox, "warning",
+    monkeypatch.setattr("ui.main_window.arabic_warning",
                         lambda *args, **kw: shown.append(args))
     window = _window(app)
     assert not shown
@@ -87,9 +87,8 @@ def test_closing_mid_run_asks_first(app, monkeypatch):
     """محاضرة ثلاث ساعات كانت تُلغى بنقرة على «×» بلا سؤال."""
     asked = []
     monkeypatch.setattr(
-        QMessageBox, "question",
-        lambda *args, **kw: (asked.append(args[2]),
-                             QMessageBox.StandardButton.No)[1])
+        "ui.main_window.arabic_question",
+        lambda *args, **kw: (asked.append(args[2]), False)[1])
 
     window = _window(app)
     window.thread = _Thread(running=True)
@@ -105,9 +104,8 @@ def test_the_question_says_the_work_is_not_lost(app, monkeypatch):
     """السؤال يخبر أن المراحل محفوظة — لا يخوّف فحسب."""
     asked = []
     monkeypatch.setattr(
-        QMessageBox, "question",
-        lambda *args, **kw: (asked.append(args[2]),
-                             QMessageBox.StandardButton.No)[1])
+        "ui.main_window.arabic_question",
+        lambda *args, **kw: (asked.append(args[2]), False)[1])
     window = _window(app)
     window.thread = _Thread(running=True)
     window.closeEvent(_Event())
@@ -117,8 +115,8 @@ def test_the_question_says_the_work_is_not_lost(app, monkeypatch):
 
 
 def test_confirming_closes_and_cancels(app, monkeypatch):
-    monkeypatch.setattr(QMessageBox, "question",
-                        lambda *args, **kw: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr("ui.main_window.arabic_question",
+                        lambda *args, **kw: True)
 
     class _Token:
         cancelled = False
@@ -144,7 +142,7 @@ def test_confirming_closes_and_cancels(app, monkeypatch):
 def test_closing_while_idle_asks_nothing(app, monkeypatch):
     """لا سؤال بلا سبب: نافذة خاملة تُغلق فورًا."""
     asked = []
-    monkeypatch.setattr(QMessageBox, "question",
+    monkeypatch.setattr("ui.main_window.arabic_question",
                         lambda *args, **kw: asked.append(args))
     window = _window(app)
     event = _Event()

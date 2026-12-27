@@ -191,7 +191,11 @@ def pending_files(inbox: Path, state: WatchState) -> List[Path]:
         return []
     ready: List[Path] = []
     for path in sorted(inbox.iterdir(), key=lambda p: p.name):
-        if not path.is_file() or path.name.startswith("."):
+        # رابط رمزي قد يشير خارج ما اختاره المستخدم واردًا (D-251):
+        # لا تخرج المعالجة به إلى ملفات لم تُختر. يُبلَّغ عنه مرة
+        # واحدة في process_once ويُتخطى.
+        if path.is_symlink() or not path.is_file() \
+                or path.name.startswith("."):
             continue
         if path.suffix.lower() not in MEDIA_SUFFIXES:
             continue
@@ -222,7 +226,33 @@ def process_once(inbox: Path, output_dir: Path,
     # حتى لا يتكرر الإبلاغ كل دورة فحص.
     from core.batch import ignored_files, unsupported_message
 
+    # روابط رمزية (وسائط أو غيرها): تُتخطى وتُبلَّغ مرة واحدة بالحلّ
+    # وتُسجَّل، فلا تخرج المعالجة خارج الوارد ولا يتكرر الإبلاغ كل دورة.
+    if Path(inbox).is_dir():
+        for path in sorted(Path(inbox).iterdir(), key=lambda p: p.name):
+            if not path.is_symlink() or path.name.startswith("."):
+                continue
+            try:
+                key = fingerprint(path)
+            except OSError:
+                # رابط مكسور: هوية من الرابط نفسه حتى يُبلَّغ مرة واحدة.
+                try:
+                    stat = path.lstat()
+                except OSError:
+                    continue
+                key = f"{path.name}|link|{int(stat.st_mtime)}"
+            if state.seen(key):
+                continue
+            message = (f"تُخطي «{path.name}» لأنه رابط رمزي قد يشير "
+                       "خارج مجلد الوارد — انسخ الملف نفسه إلى المجلد "
+                       "إن أردت معالجته.")
+            state.mark(key, ok=False, name=path.name, output="",
+                       error=message, ignored=True)
+            _say(on_event, "⏭ " + message)
+
     for path in ignored_files(inbox):
+        if path.is_symlink():
+            continue
         try:
             key = fingerprint(path)
         except OSError:

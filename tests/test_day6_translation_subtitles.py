@@ -199,8 +199,10 @@ def test_translated_files_keep_cue_count_and_timings_en_and_ur(tmp_path):
         assert sorted(p.name for p in written) == [
             f"درس.{target}.srt", f"درس.{target}.vtt"]
         srt = (tmp_path / f"درس.{target}.srt").read_text(encoding="utf-8")
-        assert srt.count(" --> ") == 4
-        assert "00:00:00,000 --> 00:00:03,000" in srt
+        # D-307: المقطعان الأولان جملة واحدة مقطوعة عبر حدّهما فبطاقة
+        # واحدة 0-6، والمترجم يحفظ عدد بطاقات المصدر وتوقيتاتها.
+        assert srt.count(" --> ") == 3
+        assert "00:00:00,000 --> 00:00:06,000" in srt
         assert "00:00:09,000 --> 00:00:12,000" in srt
 
 

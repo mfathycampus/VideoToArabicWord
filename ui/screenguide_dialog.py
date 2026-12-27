@@ -30,7 +30,6 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QStackedWidget,
     QTableWidget,
@@ -43,6 +42,7 @@ from config.settings import AppConfig
 from screenguide import screen_guide_supported
 from screenguide.guide import Guide, GuideOutputs, list_guides
 from ui import theme
+from ui.dialogs import arabic_information, arabic_question, arabic_warning
 from ui.recording_dialog import _TaskWorker
 from utils.cancellation import CancellationToken
 
@@ -238,12 +238,12 @@ class ScreenGuideDialog(QDialog):
         if not (title and journey):
             return
         if not bool(getattr(self.config.document, "anonymize_names", True)):
-            answer = QMessageBox.question(
+            answer = arabic_question(
                 self, "تمويه الأسماء والوجوه مطفأ",
                 "إخفاء الأسماء مطفأ في إعداداتك: صور هذا التسجيل ستُظهر "
                 "أسماء الأشخاص والوجوه كما هي على الشاشة، ولن تُموَّه. "
                 "متابعة التسجيل هكذا؟")
-            if answer != QMessageBox.StandardButton.Yes:
+            if not answer:
                 return
         language = self.language_combo.currentData() or "ar"
         try:
@@ -637,11 +637,11 @@ class ScreenGuideDialog(QDialog):
         jid = self._journey_id(self.journey_list.currentRow())
         if guide is None or jid is None:
             return
-        answer = QMessageBox.question(
+        answer = arabic_question(
             self, "حذف إجراء",
             "حذف هذا الإجراء من الدليل؟ تُحذف صوره المسجّلة، ويبقى المستند بنسخته "
             "الحالية حتى «حفظ وإعادة الإخراج».")
-        if answer != QMessageBox.StandardButton.Yes:
+        if not answer:
             return
         self._current_journey = None
         guide.remove(jid)
@@ -727,14 +727,14 @@ class ScreenGuideDialog(QDialog):
             self._recording = False
             self.pages.setCurrentIndex(PAGE_SETUP)
         self.status.setText("")
-        QMessageBox.warning(
+        arabic_warning(
             self, "سجّلني",
             (message or "").strip() or "حدث خطأ غير متوقع. أعد المحاولة.")
 
     # ================================================================ الإغلاق
     def reject(self) -> None:
         if self._recording:
-            QMessageBox.information(
+            arabic_information(
                 self, "تسجيل جارٍ",
                 "أنهِ التسجيل أولًا (زر «إنهاء وحفظ» في الشريط أعلى الشاشة أو هنا).")
             return

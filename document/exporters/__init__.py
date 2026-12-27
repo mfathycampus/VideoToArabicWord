@@ -100,7 +100,8 @@ def sanitized_context(ctx: "ExportContext") -> "ExportContext":
             plan, job_dir, Path(ctx.images_dir),
             anonymize=ctx.anonymize, withhold=ctx.withhold,
             manifest_required=bool(
-                ctx.options.get("privacy_manifest_required")))
+                ctx.options.get("privacy_manifest_required")),
+            show_screen_text=ctx.show_screen_text)
     options = dict(ctx.options)
     options["_sanitized"] = True
     if options.get("study_pack") is not None:

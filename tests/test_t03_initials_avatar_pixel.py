@@ -310,8 +310,8 @@ def test_small_shortcut_icon_untouched(tmp_path):
     path = tmp_path / "icon.png"
     image = Image.new("RGB", (1280, 800), (240, 244, 248))
     draw = ImageDraw.Draw(image)
-    draw.ellipse([120, 120, 163, 163], fill=(30, 110, 200))
-    draw.text((141, 141), "Z", fill=(255, 255, 255), font=font(26),
+    draw.ellipse([120, 120, 155, 155], fill=(30, 110, 200))
+    draw.text((137, 137), "Z", fill=(255, 255, 255), font=font(26),
               anchor="mm")
     draw.text((105, 175), "Shortcut", fill=(20, 20, 20), font=font(20))
     image.save(path)

@@ -16,8 +16,14 @@ def app():
     yield QApplication.instance() or QApplication([])
 
 
-def test_reversed_clip_disables_start_and_warns_in_settings(app, tmp_path):
+def test_reversed_clip_disables_start_and_warns_in_settings(
+        app, tmp_path, monkeypatch):
+    import core.batch
     from ui.main_window import MainWindow
+
+    # محتوى العينة وهمي؛ فحص المحتوى D-333 له اختباراته الخاصة.
+    monkeypatch.setattr(core.batch, "probe_source_content",
+                        lambda *a, **k: (None, 60.0))
 
     window = MainWindow(AppConfig())
     source = tmp_path / "clip.mp4"

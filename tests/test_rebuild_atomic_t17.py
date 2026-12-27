@@ -190,7 +190,7 @@ def test_partial_export_failure_preserves_every_original(tmp_path,
         _pipeline(tmp_path).rebuild_document(job)
 
     message = str(excinfo.value)
-    assert "INFOGRAPHIC" in message and "لم تُمسّ" in message
+    assert "الإنفوجرافيك" in message and "لم تُمسّ" in message
     assert not list(job.glob("stale-*"))
     assert not list(job.glob(".r-*"))
     assert not list(job.glob(".maeen-rebuild-*"))
@@ -223,7 +223,7 @@ def test_unknown_enabled_format_fails_honestly_and_preserves(tmp_path):
     before = {name: (job / name).read_bytes() for name in EXPECTED}
     with pytest.raises(DocumentGenerationError) as excinfo:
         _pipeline(tmp_path, formats=["html", "bogusfmt"]).rebuild_document(job)
-    assert "BOGUSFMT" in str(excinfo.value)
+    assert "bogusfmt" in str(excinfo.value)
     for name, content in before.items():
         assert (job / name).read_bytes() == content, name
     assert not list(job.glob("stale-*"))

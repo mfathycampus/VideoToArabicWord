@@ -454,7 +454,27 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
                    for chip in chips]
     chip_rows = _chip_rows(chip_widths, inner)
     chips_h = len(chip_rows) * chip_h + max(0, len(chip_rows) - 1) * 10
+    # D-311: الشعار كان في HTML وحده؛ رسم PNG لم يقرأ logo_data_uri
+    # أصلًا فخرج الملصق المشارَك بتذييل نصي فقط. يُفكّ هنا ويُحجز له
+    # ارتفاعه في الترويسة قبل القياس، على بطاقة بيضاء كـHTML.
+    logo_image = QImage()
+    if poster.logo_data_uri.startswith("data:image/") and "," in (
+            poster.logo_data_uri):
+        try:
+            logo_image.loadFromData(base64.b64decode(
+                poster.logo_data_uri.split(",", 1)[1]))
+        except Exception:
+            logo_image = QImage()
+    logo_h = 0.0
+    logo_w = 0.0
+    if not logo_image.isNull():
+        logo_h = min(84.0, float(logo_image.height()))
+        logo_w = min(320.0, logo_h * logo_image.width()
+                     / max(1, logo_image.height()))
+        logo_h = logo_w * logo_image.height() / max(1, logo_image.width())
     header_h = 54 + kicker.size().height() + 8 + title.size().height() + 20 + chips_h
+    if logo_h:
+        header_h += logo_h + 18 + 16
     if start_docs:
         header_h += 18 + sum(d.size().height() + 4 for d in start_docs)
     header_h += 58
@@ -534,6 +554,16 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
     p.drawEllipse(QPointF(80 if ar else W - 80, header_h + 30), 170, 170)
 
     hy = 54.0
+    if logo_h and not logo_image.isNull():
+        # بطاقة بيضاء خلف الشعار فيُقرأ الملوّن على الترويسة الداكنة،
+        # عند بداية السطر (يمين العربية) كموضعه في HTML.
+        card_w, card_h = logo_w + 28, logo_h + 16
+        card_x = W - header_pad - card_w if ar else header_pad
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 235))
+        p.drawRoundedRect(QRectF(card_x, hy, card_w, card_h), 14, 14)
+        p.drawImage(QRectF(card_x + 14, hy + 8, logo_w, logo_h), logo_image)
+        hy += card_h + 18
     draw_doc(p, kicker, header_pad, hy)
     hy += kicker.size().height() + 8
     draw_doc(p, title, header_pad, hy)

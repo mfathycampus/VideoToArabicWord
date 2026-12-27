@@ -310,32 +310,95 @@ def _verify_questions(items: List[QuizQuestion], spans,
     return kept
 
 
+#: بدايات سؤال عربية معروفة — وجهٌ يبدأ بها سؤالٌ ولو غابت «؟».
+_QUESTION_STARTERS = (
+    "ما ", "ماذا", "كيف", "لماذا", "متى", "أين", "اين", "من ", "هل ",
+    "كم ", "أي ", "اي ", "اذكر", "اشرح", "عرّف", "عرف", "قارن",
+    "ما المقصود", "ما الفرق", "ما أهم", "ما اهم",
+)
+
+
+def question_front(front: str) -> str:
+    """وجه البطاقة سؤالًا عربيًّا كاملًا لا مصطلحًا مفردًا (D-308).
+
+    النموذج كان يخرج وجهين «قاعدة 50-30-20»/«التنويع» — مصطلح وحده
+    لا يسأل الطالب عن شيء. المصطلح القصير يُلفّ في سؤال تعريف،
+    والعبارة الطويلة بلا علامة استفهام تُختم بها. يُستعمل في التحقق
+    وفي التصدير معًا فتصلح الحزم المحفوظة القديمة عند إعادة البناء.
+    """
+    text = " ".join((front or "").split()).strip(" .")
+    if not text:
+        return text
+    if text.endswith(("؟", "?")):
+        return text
+    if text.startswith(_QUESTION_STARTERS):
+        return text + "؟"
+    if len(text.split()) <= 6:
+        return f"ما المقصود بـ«{text}»؟"
+    return text + "؟"
+
+
+def _numbers(text: str) -> set:
+    return set(re.findall(r"\d+", fold(text)))
+
+
+def _same_back(left: str, right: str) -> bool:
+    if fold(left) == fold(right):
+        return True
+    # ظهرٌ يختلف برقم وحده («رقم 0»/«رقم 1») بطاقتان مختلفتان ولو
+    # تطابقت كلمات المضمون — الرقم هو المعلومة.
+    if _numbers(left) != _numbers(right):
+        return False
+    a, b = _content_tokens(left), _content_tokens(right)
+    return bool(a and b and len(a & b) / max(1, len(a | b)) >= 0.8)
+
+
+def is_near_duplicate_card(front: str, back: str, kept) -> bool:
+    """بطاقة تكرّر مضمون محفوظة بصياغة أخرى (D-313).
+
+    حيًّا: «ما أول خطوة…؟» و«ما الخطوة الأولى…؟» بنفس الإجابة مرّتا
+    لأن تشابه الوجهين بمقياس Jaccard دون 0.8 (أول/الأولى). المعيار
+    الآن: ظهرٌ واحد (حرفيًّا أو بتشابه 0.8) ووجهان يتقاطعان في نصف
+    كلمات الأقصر على الأقل. وجهان بلا تقاطع وإجابة واحدة (عاصمة/
+    برج) بطاقتان شرعيتان تبقيان، ووجهان متشابهان بظهرين مختلفين
+    (TCP/UDP) لا يُمسّان.
+    """
+    tokens = _content_tokens(front)
+    if not tokens:
+        return False
+    for other in kept:
+        if (_numbers(front) and _numbers(other.front)
+                and _numbers(front) != _numbers(other.front)):
+            continue
+        if not _same_back(other.back, back):
+            continue
+        other_tokens = _content_tokens(other.front)
+        if not other_tokens:
+            continue
+        overlap = len(tokens & other_tokens)
+        if overlap / max(1, min(len(tokens), len(other_tokens))) >= 0.5:
+            return True
+    return False
+
+
 def _verify_flashcards(items: List[Flashcard], spans,
                        dropped: List[str]) -> List[Flashcard]:
     kept: List[Flashcard] = []
     seen: set = set()
     for item in items:
-        front = " ".join((item.front or "").split())
+        front = question_front(item.front or "")
         back = " ".join((item.back or "").split())
         if not front or not back:
             dropped.append(f"بطاقة ناقصة: «{front[:40]}»")
             continue
         key = fold(front)
         if key in seen:
+            dropped.append(f"بطاقة مكرّرة: «{front[:40]}»")
             continue
         if not _resolve_sources(item, spans):
             dropped.append(f"بطاقة بلا مقطع مصدر موجود: «{front[:40]}»")
             continue
-        # تكرار قريب: وجهٌ شبه مطابق وظهرٌ مطابق — بطاقتان لمعلومة
-        # واحدة بصياغتين. الشرطان معًا عمدًا: وجهان متشابهان بظهرين
-        # مختلفين (TCP/UDP) بطاقتان شرعيتان لا تُمسّان.
-        tokens = _content_tokens(front)
-        near = any(
-            fold(other.back) == fold(back) and tokens
-            and len(tokens & _content_tokens(other.front))
-            / max(1, len(tokens | _content_tokens(other.front))) >= 0.8
-            for other in kept)
-        if near:
+        if is_near_duplicate_card(front, back, kept):
             dropped.append(f"بطاقة شبه مكرّرة: «{front[:40]}»")
             continue
         item.front, item.back = front, back
