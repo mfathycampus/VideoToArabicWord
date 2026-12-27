@@ -83,7 +83,10 @@ class NightBatchWorker(QObject):
     يُعلَّم منجزًا في سجل الوارد فيُعاد لاحقًا، والمكتمل يبقى.
     """
 
-    event = pyqtSignal(str)
+    # لا تُسمَّ event: QObject.event() افتراضية تستدعيها Qt عند
+    # moveToThread، وإشارة بنفس الاسم تجعلها غير قابلة للاستدعاء فينهار
+    # البرنامج (abort على PyQt6.12/Python3.12، تعليق/مرور صامت قبلها).
+    log_event = pyqtSignal(str)
     completed = pyqtSignal(object)     # core.night_batch.NightRunSummary
     failed = pyqtSignal(str)
     finished = pyqtSignal()
@@ -105,7 +108,7 @@ class NightBatchWorker(QObject):
             summary = run_night_batch(
                 self.inbox, self.output_dir, self.config,
                 cancel_token=self.cancel_token,
-                on_event=self.event.emit,
+                on_event=self.log_event.emit,
                 retry_failed=self.retry_failed)
             self.completed.emit(summary)
         except Exception as exc:

@@ -2829,7 +2829,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             self.cancel_token, retry_failed=retry_failed)
         self._night_worker.moveToThread(self._night_thread)
         self._night_thread.started.connect(self._night_worker.run)
-        self._night_worker.event.connect(self._on_night_event)
+        self._night_worker.log_event.connect(self._on_night_event)
         self._night_worker.completed.connect(self._on_night_completed)
         self._night_worker.failed.connect(self._on_night_failed)
         self._night_worker.finished.connect(self._night_thread.quit)
