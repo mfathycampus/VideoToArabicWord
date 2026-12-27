@@ -276,16 +276,16 @@ class DocumentGenerator:
                     f"فهرس الأشكال طويل ({plan.total_figures_out} شكلًا) "
                     "وسيمتدّ صفحاتٍ عدّة قبل المحتوى؛ لتعطيله أوقف "
                     "enable_figure_index في الإعدادات.")
-            entries = []
+            fig_entries: list[tuple[str, str]] = []
             for section in plan.sections:
                 for block in section.blocks:
                     if block.image_id is not None:
                         caption = _derived_caption(block.caption)
-                        entries.append((
+                        fig_entries.append((
                             caption or "لقطة من التسجيل عند "
                             + seconds_to_display(block.timestamp or 0),
-                            f"_MaeenFig{len(entries) + 1}"))
-            add_figure_index(document, self.theme, entries=entries)
+                            f"_MaeenFig{len(fig_entries) + 1}"))
+            add_figure_index(document, self.theme, entries=fig_entries)
 
         self._add_abstract(document, plan)
         # D-306: صفر لقطات بعد حجب الوحيدة كان يخرج بلا تفسير داخل
@@ -622,7 +622,7 @@ class DocumentGenerator:
                     self._add_figure(
                         document, path, block, figure_number,
                         max_height=figure_cap,
-                        caption=_derived_caption(block.caption))
+                        caption_override=_derived_caption(block.caption))
                 elif block.kind == "bullets":
                     for item in block.bullets:
                         bullet = document.add_paragraph(style="List Bullet")
@@ -731,7 +731,7 @@ class DocumentGenerator:
 
     def _add_figure(self, document, path: Path, block, number: int,
                     max_height: Optional[float] = None,
-                    caption: Optional[str] = None) -> None:
+                    caption_override: Optional[str] = None) -> None:
         """الصورة + تسمية واحدة تحمل الرقم والتوقيت.
 
         فقرة توقيت منفصلة كانت تضخّم مجموعة الشكل، فتُدفع المجموعة كاملة
@@ -767,8 +767,8 @@ class DocumentGenerator:
         # الفهرس 36 سطرًا من التوقيتات لا يفيد قارئ الدليل شيئًا.
         # والتوقيت سطرٌ صغير مستقلّ تحتها، خارج الفهرس.
         # التعليق الحقيقي (أو لا تعليق) يحلّ محلّ «لقطة عند…» العام.
-        text = (block.caption or "").strip() if caption is None \
-            else caption.strip()
+        text = (block.caption or "").strip() if caption_override is None \
+            else caption_override.strip()
         caption = document.add_paragraph(style=CAPTION)
         set_paragraph_rtl(caption, WD_ALIGN_PARAGRAPH.CENTER)
         add_bookmark(caption, f"_MaeenFig{number}")

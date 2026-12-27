@@ -659,8 +659,9 @@ def _foreign_mask(boxes, *, size: Optional[Tuple[int, int]],
     for box in boxes or ():
         if not box or len(box) != 4 or box[2] <= 0 or box[3] <= 0:
             continue
-        pieces = _subtract(tuple(float(v) for v in box), protected) \
-            if protected else [tuple(float(v) for v in box)]
+        box4: Box = (float(box[0]), float(box[1]),
+                     float(box[2]), float(box[3]))
+        pieces = _subtract(box4, protected) if protected else [box4]
         carved.extend(pieces)
     if cap and size and carved:
         frame_area = float(size[0] * size[1])
