@@ -113,7 +113,7 @@ def _derived_caption(caption: str) -> str:
 def _plan_counts(plan: DocumentPlan) -> tuple[int, int, int]:
     """(خطوات مرقّمة، لقطات، كتل نصّية) في الخطة كلها."""
     steps = figures = texts = 0
-    for section in plan.sections:
+    for section in getattr(plan, "sections", None) or []:
         for block in section.blocks:
             if block.kind == "step":
                 steps += 1
