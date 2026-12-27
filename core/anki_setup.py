@@ -18,7 +18,7 @@ import subprocess
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Mapping, Optional
 
 RELEASE_API = "https://api.github.com/repos/ankitects/anki/releases/latest"
 _USER_AGENT = "Maeen-Anki-Setup"
@@ -38,13 +38,13 @@ class AnkiRelease:
 
 def find_anki(env: Optional[dict] = None) -> Optional[Path]:
     """مسار anki.exe إن كان مثبّتًا، وإلا None. بلا أي تعديل."""
-    env = env if env is not None else os.environ
-    found = shutil.which("anki", path=env.get("PATH"))
+    env_map: Mapping[str, str] = env if env is not None else os.environ
+    found = shutil.which("anki", path=env_map.get("PATH"))
     if found:
         return Path(found)
     candidates = []
     for key in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"):
-        base = env.get(key)
+        base = env_map.get(key)
         if base:
             candidates += [
                 Path(base) / "Programs" / "Anki" / "anki.exe",

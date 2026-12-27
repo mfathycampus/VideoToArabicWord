@@ -40,8 +40,7 @@ from config.profiles import PROFILES, profile_choices
 from config.settings import GREEDY_SPEEDUP, AppConfig
 from core.pipeline import VideoToDocPipeline
 from identity import APP_SLOGAN, APP_SLOGAN_SUB
-from ui import theme
-from ui import file_dialogs
+from ui import file_dialogs, theme
 from ui.dialogs import arabic_information, arabic_question, arabic_warning
 from ui.jobs_panel import JobsPanelMixin
 from ui.rewrite_panel import RewritePanelMixin
@@ -150,7 +149,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._shutdown_threads: list = []
         self._shutdown_ticks = 0
         # مثبِّت تحديث نزل أثناء معالجة: يُثبَّت بعد انتهائها (D-300).
-        self._pending_update_install = None
+        self._pending_update_install: Optional[tuple] = None
         self._night_thread: Optional[QThread] = None
         self._night_worker: Optional[NightBatchWorker] = None
         self._night_deferred_key: str = ""

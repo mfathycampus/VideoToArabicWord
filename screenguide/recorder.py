@@ -678,7 +678,8 @@ def _png(frame: Any, *, mask: Optional[List[Box]] = None,
                     ring.append(image.getpixel((left - 2, py)))
                 if right + 1 < image.width:
                     ring.append(image.getpixel((right + 1, py)))
-            fill = (tuple(sorted(px[ch] for px in ring)[len(ring) // 2]
+            fill = (tuple(sorted(int(px[ch]) if isinstance(px, tuple) else int(px or 0)
+                                 for px in ring)[len(ring) // 2]
                           for ch in range(3)) if ring else (32, 32, 32))
             if (x, y, w, h) in [tuple(b) for b in (secret_mask or [])]:
                 # حقل سرّي يُطلى داكنًا صريحًا لا بلون خلفيته.

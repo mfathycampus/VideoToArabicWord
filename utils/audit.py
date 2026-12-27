@@ -306,7 +306,7 @@ def _sanitize_export_row(row: dict) -> dict:
             return {k: clean(v) for k, v in value.items()}
         return value
 
-    out = {}
+    out: dict = {}
     for key, value in row.items():
         if key in ("user", "host", "source_name", "job_dir"):
             # D-324: اسم المصدر ومجلد المهمة بصمة لا نص صريح في CSV

@@ -27,8 +27,8 @@ from core.night_batch import (
     parse_run_time,
     validate_inbox,
 )
-from ui.dialogs import arabic_warning
 from ui import file_dialogs
+from ui.dialogs import arabic_warning
 
 
 class NightBatchDialog(QDialog):

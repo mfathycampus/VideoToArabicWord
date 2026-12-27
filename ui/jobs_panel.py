@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import Qt, QThread
+
 from core.pipeline import VideoToDocPipeline
-from ui.dialogs import arabic_information, arabic_question, arabic_warning
 from ui import file_dialogs
+from ui.dialogs import arabic_information, arabic_question, arabic_warning
 from utils.cancellation import CancellationToken
 
 
