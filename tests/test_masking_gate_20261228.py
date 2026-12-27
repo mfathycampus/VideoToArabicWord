@@ -107,15 +107,15 @@ def test_gate_clean_frame_passes_and_stamps_checksum(tmp_path):
     from video.masking_gate import verify_final_frames
 
     frame = _frame(tmp_path)
-    checked = verify_final_frames(
+    gate = verify_final_frames(
         [frame], tmp_path,
         ocr_fn=_ocr_returning("Introduction to Photosynthesis"))
-    assert checked == 1
+    assert gate.checked == 1 and gate.withheld == []
     assert frame.gate_checksum
     # ختم مطابق = لا إعادة قراءة في الجولة التالية.
     assert verify_final_frames(
         [frame], tmp_path,
-        ocr_fn=_ocr_returning("Instructor: Test Person")) == 0
+        ocr_fn=_ocr_returning("Instructor: Test Person")).checked == 0
     # تغيّر البايتات يبطل الختم فيُعاد الفحص ويُمنع التسريب.
     Image.new("RGB", (320, 180), (10, 10, 10)).save(
         tmp_path / frame.filename)
@@ -127,15 +127,30 @@ def test_gate_clean_frame_passes_and_stamps_checksum(tmp_path):
             ocr_fn=_ocr_returning("Instructor: Test Person"))
 
 
-def test_gate_ocr_failure_blocks_fail_closed(tmp_path):
+def test_gate_ocr_failure_withholds_frame_fail_closed(tmp_path):
+    """تعذّر إعادة القراءة ليس تسريبًا مثبتًا: اللقطة وحدها تُحجب
+    (لقطة طُمس كل نصها تُقرأ فارغة)، والصرامة ترفع عند طلبها."""
     from core.exceptions import MaskingGateError
     from video.masking_gate import verify_final_frames
 
     frame = _frame(tmp_path)
     failed = SimpleNamespace(failed=True)
+    gate = verify_final_frames([frame], tmp_path,
+                               ocr_fn=lambda _p: failed)
+    assert gate.checked == 0 and gate.withheld == [frame]
     with pytest.raises(MaskingGateError):
         verify_final_frames([frame], tmp_path,
-                            ocr_fn=lambda _p: failed)
+                            ocr_fn=lambda _p: failed,
+                            on_unreadable="raise")
+
+
+def test_gate_calculator_keypad_numbers_pass():
+    """أزرار حاسبة «789 456 123» ليست رقم هوية — حجبها كاذب."""
+    from video.masking_gate import scan_final_text
+
+    words = [_word("789"), _word("456", 120), _word("123", 220),
+             _word("0", 10, top=140), _word(".", 120, top=140)]
+    assert scan_final_text("789 456 123", words) == []
 
 
 # ------------------------------------------------------------- ocr_text

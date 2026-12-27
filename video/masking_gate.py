@@ -141,6 +141,8 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
             break
     if _PHONE.search(haystack):
         add("phone")
+    if re.search(r"\b[A-Z]{2}\d{2}(?:[ ]?\d{4}){3,}\b", haystack):
+        add("identifier")
     for match in _EN_LABELLED_NAME.finditer(haystack):
         value = match.group("value").split()
         value = [v for v in value
@@ -165,8 +167,10 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
 
             _boxes, counts, _tokens = find_sensitive_boxes(list(words))
             for kind in counts:
-                if kind in ("id_row", "grouped_id", "labelled_value",
-                            "otp"):
+                # grouped_id مستبعد: أزرار حاسبة «789 456 123»
+                # مجموعات رقمية بريئة حُجبت بها لقطة نظيفة؛ الهاتف
+                # المفرّق يلتقطه _PHONE والآيبان نمطه أعلاه.
+                if kind in ("id_row", "labelled_value", "otp"):
                     add("identifier")
                 elif kind == "email":
                     add("email")
@@ -213,26 +217,52 @@ def _stamp(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 
+@dataclass
+class GateResult:
+    """نتيجة البوابة: مفحوصة فعليًا، ومحجوبة لتعذّر إعادة قراءتها."""
+
+    checked: int = 0
+    withheld: list = None  # type: ignore[assignment]
+
+    def __post_init__(self):
+        if self.withheld is None:
+            self.withheld = []
+
+
 def verify_final_frames(frames: Sequence, images_dir: Path, *,
                         ocr_fn: Optional[Callable] = None,
                         cancel_check: Optional[Callable[[], None]] = None,
-                        strict_missing: bool = True
-                        ) -> int:
+                        strict_missing: bool = True,
+                        on_unreadable: str = "withhold"
+                        ) -> GateResult:
     """يعيد قراءة كل لقطة خارجة بعد تمويهها؛ تسريب واحد يوقف الكل.
 
     ``frames`` لقطات ستدخل مخرجًا فعلًا (المحجوبة أصلًا لا تخرج
-    فلا تُفحص هنا). يعيد عدد اللقطات المفحوصة فعليًا في هذه
-    الجولة (المختومة ببصمة مطابقة تُتخطى). يرفع
-    ``MaskingGateError`` مسميًا اللقطة والتوقيت والنوع دون القيمة.
+    فلا تُفحص هنا). يعيد ``GateResult`` (المختومة ببصمة مطابقة
+    تُتخطى). بيان حساس مقروء يرفع ``MaskingGateError`` مسميًا
+    اللقطة والتوقيت والنوع دون القيمة فيمنع المخرج كله. تعذّر
+    إعادة القراءة (لقطة بلا نص مقروء بعد طمس كل نصها مثلًا) ليس
+    تسريبًا مثبتًا: تُحجب اللقطة وحدها fail-closed ويسميها السجل،
+    ولا يسقط المخرج كله — ``on_unreadable="raise"`` للصرامة.
     """
     from core.exceptions import MaskingGateError
 
     reader = ocr_fn
     if reader is None:
-        from video.ocr import extract_text_and_words
+        from video.ocr import extract_text_and_words, is_available
 
+        if not is_available():
+            # بلا محرك OCR لا إعادة قراءة ممكنة: اللقطات غير
+            # المفحوصة تحجبها بوابات الحجب القائمة أصلًا، والمفحوصة
+            # أثبتها فحصها الأول. في الحزمة المشحونة Tesseract
+            # مدمج فالبوابة فعّالة؛ غيابه يُعلن ولا يمر صامتًا.
+            logger.warning(
+                "بوابة التمويه: Tesseract غير متاح — تعذّرت إعادة "
+                "قراءة اللقطات النهائية، والاعتماد على فحصها الأول "
+                "وحجب غير المفحوص.")
+            return GateResult()
         reader = extract_text_and_words
-    checked = 0
+    result = GateResult()
     for frame in frames:
         if cancel_check is not None:
             cancel_check()
@@ -257,15 +287,22 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
         digest = _stamp(path)
         if getattr(frame, "gate_checksum", "") == digest:
             continue
-        result = reader(path)
-        if getattr(result, "failed", False):
-            raise MaskingGateError(
-                f"بوابة التمويه: {KIND_AR['ocr_failed']} — اللقطة "
-                f"{path.name} عند {stamp_label}. مُنع خروج المخرج "
-                "حتى يُتحقق منها؛ أعد المعالجة على الملف نفسه.")
-        text, words = result
+        read = reader(path)
+        if getattr(read, "failed", False):
+            if on_unreadable == "raise":
+                raise MaskingGateError(
+                    f"بوابة التمويه: {KIND_AR['ocr_failed']} — اللقطة "
+                    f"{path.name} عند {stamp_label}. مُنع خروج المخرج "
+                    "حتى يُتحقق منها؛ أعد المعالجة على الملف نفسه.")
+            logger.warning(
+                "بوابة التمويه: تعذّرت إعادة قراءة اللقطة %s عند %s "
+                "— حُجبت وحدها عن المخرج fail-closed.",
+                path.name, stamp_label)
+            result.withheld.append(frame)
+            continue
+        text, words = read
         hits = scan_final_text(str(text), words)
-        checked += 1
+        result.checked += 1
         if hits:
             reasons = "؛ ".join(hit.reason_ar for hit in hits)
             logger.warning(
@@ -278,4 +315,4 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                 "بيان حساس إلى العميل؛ راجع اللقطة عند هذا التوقيت "
                 "في المصدر أو أعد المعالجة بعد إصلاح التمويه.")
         frame.gate_checksum = digest
-    return checked
+    return result

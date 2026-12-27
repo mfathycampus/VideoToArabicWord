@@ -769,13 +769,19 @@ class MediaStagesMixin:
                           if kf.privacy_scanned and not kf.sensitive
                           and not kf.redaction_failed
                           and not kf.ocr_inconclusive]
-            checked = verify_final_frames(
+            gate = verify_final_frames(
                 exit_bound, images_dir,
                 cancel_check=cancel_token.raise_if_cancelled)
-            if checked:
+            for kf in gate.withheld:
+                # تعذّرت إعادة قراءتها: تُحجب وحدها عن كل مخرج.
+                if "masking_gate_unreadable" not in kf.sensitive:
+                    kf.sensitive = list(kf.sensitive) + [
+                        "masking_gate_unreadable"]
+                kf.redaction_failed = True
+            if gate.checked:
                 logger.info(
-                    f"بوابة التمويه: أُعيدت قراءة {checked} لقطة نهائية "
-                    "بعد التمويه وخلت من اسم/رقم/بريد/هاتف حساس.")
+                    f"بوابة التمويه: أُعيدت قراءة {gate.checked} لقطة "
+                    "نهائية بعد التمويه وخلت من اسم/رقم/بريد/هاتف حساس.")
         if not self.config.frames.enable_ocr:
             # D-234 (T-60 على v1.30.29): مفتاح OCR مطفأً كان بلا أثر
             # — القراءة تجري لفحص الخصوصية/الصياغة فيبقى نصّها
