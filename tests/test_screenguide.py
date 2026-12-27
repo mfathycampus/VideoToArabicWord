@@ -58,6 +58,16 @@ def frame(colour: str = "white") -> Image.Image:
     return Image.new("RGB", (800, 600), colour)
 
 
+def marked_frame() -> Image.Image:
+    """إطار أبيض بعلامة سوداء أعلى يسار: القناع يطليها بلون المحيط
+    (وسيط الحلقة، D-304) فتختفي، والهدف المحمي يبقى كما هو."""
+    from PIL import ImageDraw
+
+    image = frame()
+    ImageDraw.Draw(image).rectangle([10, 10, 30, 30], fill=(0, 0, 0))
+    return image
+
+
 def click(name: str, role: str, box, *, at: int, window: ScreenWindow = EXCEL,
           button: str = "left", checked=None, point=None) -> ScreenEvent:
     x, y = point or (box[0] + box[2] / 2, box[1] + box[3] / 2)
@@ -425,6 +435,11 @@ def test_recording_round_trips_through_json():
     (0x09, {"alt": True}, None),                   # Alt+Tab: تنقّل بين البرامج
     (0x41, {"shift": True}, None),                 # حرف كبير
     (0x2E, {"ctrl": True, "shift": True}, "Ctrl+Shift+Delete"),
+    (0x79, {}, None),                              # F10 وحدها: إنهاء لا خطوة
+    (0x79, {"ctrl": True, "shift": True}, None),   # Ctrl+Shift+F10
+    (0x77, {"ctrl": True, "shift": True}, None),   # Ctrl+Shift+F8 تراجع
+    (0x78, {}, None),                              # F9 إيقاف
+    (0x79, {"shift": True}, "Shift+F10"),          # اختصار البرنامج نفسه
 ])
 def test_shortcuts_are_named_as_a_reader_presses_them(vk, mods, expected):
     import sys
@@ -523,6 +538,74 @@ def test_cap_and_repeat_shortcut_are_announced_not_silent(tmp_path):
                         frame=frame(), window=EXCEL) for i in range(5)]
     recording2, _, _ = record(tmp_path / "b", keys)
     assert len(recording2.steps) == 1
+
+
+def test_recorder_control_keys_never_become_steps(tmp_path):
+    """B2: F10 مرتين لوّثتا الدليل خطوتين؛ مفاتيح المسجِّل لا خطوات."""
+    events = [click("Eight", "button", (300, 200, 80, 60), at=1000)]
+    for i, keys in enumerate(("F10", "Ctrl+Shift+F10", "F8", "Ctrl+Shift+F8",
+                              "F9", "Ctrl+Shift+F9")):
+        events.append(ScreenEvent(kind="shortcut", keys=keys,
+                                  at_ms=2000 + i * 1000, frame=frame(),
+                                  window=EXCEL))
+    events.append(ScreenEvent(kind="shortcut", keys="Ctrl+S", at_ms=9000,
+                              frame=frame(), window=EXCEL))
+    recording, _, _ = record(tmp_path, events)
+    assert [s.label for s in recording.steps] == ["Eight", "Ctrl+S"]
+
+
+def test_foreign_window_mask_never_covers_the_click_target(tmp_path):
+    """B2: قناع غريب غطّى زر Eight فراغًا؛ يُحفر حول الهدف ويبقى ظاهرًا."""
+    event = click("Eight", "button", (300, 200, 80, 60), at=1000)
+    event.frame = marked_frame()
+    event.mask_boxes = ((0.0, 0.0, 800.0, 600.0),)
+    recording, _, folder = record(tmp_path, [event])
+    image = Image.open(folder / recording.steps[0].shot)
+    assert image.getpixel((340, 230)) == (255, 255, 255)   # Eight ظاهر
+    assert image.getpixel((20, 20)) == (255, 255, 255)     # العلامة مطليّة
+
+
+def test_foreign_mask_cannot_empty_the_result_picture(tmp_path):
+    """B2: صورة النتيجة شبه فارغة رمادية؛ قناع يغطي الشاشة يُتجاهل ويُعلن."""
+    events = [
+        click("Equals", "button", (300, 200, 80, 60), at=1000),
+        ScreenEvent(kind="finish", frame=frame("lightgrey"), window=EXCEL,
+                    mask_boxes=((0.0, 0.0, 800.0, 600.0),)),
+    ]
+    recording, _, folder = record(tmp_path, events)
+    assert recording.final_shot
+    image = Image.open(folder / recording.final_shot)
+    assert image.getpixel((400, 100)) == (211, 211, 211)   # النتيجة ظاهرة
+    assert any("قناع" in w for w in recording.warnings)
+
+
+def test_moderate_foreign_mask_still_applies_around_result(tmp_path):
+    events = [
+        click("Equals", "button", (300, 200, 80, 60), at=1000),
+        ScreenEvent(kind="finish", frame=marked_frame(), window=EXCEL,
+                    mask_boxes=((0.0, 0.0, 800.0, 300.0),)),
+    ]
+    recording, _, folder = record(tmp_path, events)
+    image = Image.open(folder / recording.final_shot)
+    assert image.getpixel((340, 230)) == (255, 255, 255)   # موضع النتيجة
+    assert image.getpixel((20, 20)) == (255, 255, 255)     # العلامة مطليّة
+    assert image.getpixel((400, 500)) == (255, 255, 255)
+
+
+def test_secret_box_masked_in_result_even_with_foreign_mask(tmp_path):
+    field = (200, 200, 240, 24)
+    events = [
+        ScreenEvent(kind="click", at_ms=1000, point=(250, 210),
+                    screen_point=(250, 210), frame=frame(), window=EXCEL,
+                    target=ScreenTarget(name="Password", role="textbox",
+                                        box=field, secret=True, editable=True)),
+        ScreenEvent(kind="finish", frame=marked_frame(), window=EXCEL,
+                    mask_boxes=((0.0, 0.0, 100.0, 100.0),)),
+    ]
+    recording, _, folder = record(tmp_path, events)
+    image = Image.open(folder / recording.final_shot)
+    assert image.getpixel((210, 210)) == (32, 32, 32)      # السرّي داكن
+    assert image.getpixel((20, 20)) == (255, 255, 255)     # والغريب مطليّ
 
 
 def test_typing_after_tab_and_paste_and_button_space(tmp_path):

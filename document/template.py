@@ -366,20 +366,27 @@ def _write_value(paragraph, text: str, theme: Theme, size_pt: float,
 def add_cover_page(document: Document, theme: Theme, *, title: str,
                    subtitle: str, facts: list[tuple[str, str]],
                    kicker: str = "تفريغ ومحتوى مرئي",
-                   compact: bool = False) -> None:
+                   compact: bool = False,
+                   highlights: Optional[list[str]] = None) -> None:
     """غلاف احترافي: شعار، شريط لوني، عنوان، بيانات المصدر.
 
     ``compact`` لمستند قصير (D-372/D-373 على v1.30.31: عينة 36
     ثانية ودليل 4 خطوات خرجا 3 صفحات أولها وأخيرها شبه فارغتين):
     الغلاف ترويسة مضغوطة بلا كسر صفحة فيتدفق الجسم بعدها، بدل
     صفحة غلاف شبه فارغة تسبق صفحة محتوى واحدة.
+
+    غير المضغوط موزَّع على طول الصفحة لا مكدَّسًا في نصفها الأعلى
+    (B4 v1.30.32: غلاف انتهى عند 40٪ وباقيه بياض) مع أقسام حقيقية
+    «في هذا الدليل»؛ الفراغ قبل سطر الإنشاء محسوب من البيانات
+    والعنوان والأقسام حتى لا يفيض الغلاف لصفحة ثانية.
     """
+    highlights = [h for h in (highlights or []) if h.strip()][:6]
     logo = theme.resolved_logo()
     if logo:
         logo_paragraph = document.add_paragraph()
         set_paragraph_rtl(logo_paragraph, WD_ALIGN_PARAGRAPH.CENTER)
-        logo_paragraph.paragraph_format.space_before = Pt(6 if compact else 30)
-        logo_paragraph.paragraph_format.space_after = Pt(8 if compact else 22)
+        logo_paragraph.paragraph_format.space_before = Pt(6 if compact else 64)
+        logo_paragraph.paragraph_format.space_after = Pt(8 if compact else 30)
         logo_paragraph.paragraph_format.keep_with_next = True
         picture = _add_logo_picture(
             logo_paragraph.add_run(), logo, Inches(theme.logo_width_inches))
@@ -458,10 +465,40 @@ def add_cover_page(document: Document, theme: Theme, *, title: str,
         _write_value(line, value, theme, 11, color=theme.accent,
                      align=WD_ALIGN_PARAGRAPH.CENTER)
 
-    if not compact:
-        document.add_paragraph()
+    if highlights:
+        head = document.add_paragraph()
+        set_paragraph_rtl(head, WD_ALIGN_PARAGRAPH.CENTER)
+        head.paragraph_format.space_before = Pt(8 if compact else 14)
+        head.paragraph_format.space_after = Pt(6)
+        head.paragraph_format.keep_with_next = True
+        style_arabic_run(head.add_run("في هذا الدليل"), theme.heading_font,
+                         12, bold=True, color=theme.accent_soft)
+        for number, item in enumerate(highlights, 1):
+            entry = document.add_paragraph()
+            entry.paragraph_format.space_after = Pt(3)
+            entry.paragraph_format.keep_with_next = number < len(highlights)
+            if dominant_direction(item) == "rtl":
+                set_paragraph_rtl(entry, WD_ALIGN_PARAGRAPH.CENTER)
+                style_arabic_run(entry.add_run(f"{number}.  "), theme.font,
+                                 11, bold=True, color=theme.accent_soft)
+                add_mixed_text(entry, item, theme.font, 11,
+                               color=theme.accent)
+            else:
+                set_paragraph_ltr(entry, WD_ALIGN_PARAGRAPH.CENTER)
+                style_ltr_run(entry.add_run(f"{number}.  {item}"),
+                              theme.font, 11, color=theme.accent)
+
     generated = document.add_paragraph()
     set_paragraph_rtl(generated, WD_ALIGN_PARAGRAPH.CENTER)
+    if not compact:
+        # سطر الإنشاء قرب أسفل الغلاف: فراغ تقديري من حجم ما سبقه
+        # (بيان ×44pt، قسم ×24pt، سطر عنوان إضافي ×32pt) بسقف وأرضية.
+        title_lines = max(1, -(-len(title.strip()) // 30))
+        lead_space = (300 - 44 * len(facts) - 24 * len(highlights)
+                      - 32 * (title_lines - 1) - (24 if subtitle else 0))
+        generated.paragraph_format.space_before = Pt(
+            max(36, min(230, lead_space)))
+        generated.paragraph_format.space_after = Pt(0)
     # صيغة عربية طبيعية: لا مجموعات أرقام مفصولة بشرطات تنعكس بصريًا
     add_mixed_text(generated, f"أُنشئ آليًا في {arabic_datetime()}",
                    theme.font, 9, color=theme.muted)
@@ -469,7 +506,9 @@ def add_cover_page(document: Document, theme: Theme, *, title: str,
     if compact:
         generated.paragraph_format.space_after = Pt(10)
     else:
-        document.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+        # كسر الصفحة داخل سطر الإنشاء لا فقرة بعده: فقرة كسر منفصلة
+        # تفيض وحدها لصفحة بيضاء حين يقترب الغلاف من أسفل الصفحة.
+        generated.add_run().add_break(WD_BREAK.PAGE)
 
 
 def add_bookmark(paragraph, name: str) -> None:
@@ -597,7 +636,15 @@ def add_figure_index(document: Document, theme: Theme,
             _normalize_entries(entries), 1):
         _index_entry(document, theme, text, bookmark, index)
 
-    document.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+    # فقرة الكسر بحجم نقطة: بحجمها العادي تفيض وحدها لصفحة بيضاء
+    # حين يمتلئ الفهرس حتى أسفل الصفحة.
+    breaker = document.add_paragraph()
+    breaker.paragraph_format.space_before = Pt(0)
+    breaker.paragraph_format.space_after = Pt(0)
+    breaker.paragraph_format.line_spacing = Pt(1)
+    run = breaker.add_run()
+    run.font.size = Pt(1)
+    run.add_break(WD_BREAK.PAGE)
 
 
 def add_sequence_number(paragraph, identifier: str, theme: Theme,

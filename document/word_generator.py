@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Optional
@@ -92,6 +93,58 @@ RECORDED = "recording"
 def _authored(plan: DocumentPlan) -> bool:
     """خطةٌ كتبها مؤلّفٌ يعرف نوع المستند (المؤلّف المرئي أو «سجّلني»)."""
     return plan.generated_by.startswith("ai:") or plan.generated_by == RECORDED
+
+
+#: تعليق المخطّط الاحتياطي حين لا وصف للقطة: «لقطة عند 00:00:14».
+_GENERIC_CAPTION = re.compile(r"^لقطة عند [\d:]+$")
+
+
+def _derived_caption(caption: str) -> str:
+    """تعليق الشكل كما يُطبع: وصفٌ حقيقي أو لا شيء (B4 v1.30.32).
+
+    «شكل 1: لقطة عند 00:00:14» وتحته «التوقيت» تكرار لا يصف
+    الصورة. العام يُحذف ويبقى «شكل N» وتوقيته؛ ولا يُشتق من النص
+    السابق لأن تكرار جملة التفريغ تعليقًا يكسر ظهور كل جملة مرة.
+    """
+    text = (caption or "").strip()
+    return "" if _GENERIC_CAPTION.match(text) else text
+
+
+def _plan_counts(plan: DocumentPlan) -> tuple[int, int, int]:
+    """(خطوات مرقّمة، لقطات، كتل نصّية) في الخطة كلها."""
+    steps = figures = texts = 0
+    for section in getattr(plan, "sections", None) or []:
+        for block in section.blocks:
+            if block.kind == "step":
+                steps += 1
+            elif block.kind == "figure":
+                figures += 1
+            elif block.text.strip() or block.bullets:
+                texts += 1
+    return steps, figures, texts
+
+
+def _effective_abstract(plan: DocumentPlan) -> str:
+    """ملخّصٌ لا يدّعي ما ليس في المستند (C1 v1.30.32).
+
+    خطة صفر تفريغ (لقطات فقط) خرجت بملخّص «الخطوات كما قيلت» —
+    دليل بلا خطوة يبدو مكتملًا. لا اختلاق تفريغ، بل إعلان غيابه
+    صراحة في أول المستند. ونص بلا خطوات لا يُقدَّم خطواتٍ.
+    """
+    steps, figures, texts = _plan_counts(plan)
+    if figures and not steps and not texts \
+            and plan.generated_by != RECORDED:
+        return ("تنبيه: لم يُستخرج تفريغ صوتي من هذا التسجيل، فلا نصّ "
+                "ولا خطوات مرقّمة في هذا المستند؛ اللقطات التالية "
+                "مرتّبة زمنيًا كما ظهرت في التسجيل. أعد المعالجة بعد "
+                "التأكد من وجود صوت واضح في المصدر للحصول على دليل "
+                "مكتوب.")
+    if not steps and not _authored(plan):
+        source = "التفريغ واللقطات" if figures else "التفريغ"
+        return (f"أُعدّ هذا المستند محليًا من {source} دون إعادة "
+                "صياغة بالذكاء الاصطناعي؛ النص كما قيل في التسجيل، "
+                "ولا خطوات إجرائية مرقّمة فيه.")
+    return plan.abstract
 
 
 def _set_alt_text(picture, alt: str) -> None:
@@ -181,12 +234,19 @@ class DocumentGenerator:
         body_height = sum(self._estimated_height_inches(sec)
                           for sec in plan.sections)
         compact_cover = body_height <= 7.5 and len(plan.sections) <= 4
+        # أقسام حقيقية على الغلاف («في هذا الدليل») لا عناوين
+        # ترتيبية («القسم الأول — من…») لا تقول للقارئ شيئًا.
+        highlights = [s.title for s in plan.sections if s.level == 1
+                      and not re.match(r"^القسم \S+ — من [\d:]+$",
+                                       s.title.strip())]
         add_cover_page(
             document, self.theme,
             title=plan.title,
             subtitle="" if cover_kwargs else plan.subtitle,
             facts=self._cover_facts(plan, metadata),
-            compact=compact_cover, **cover_kwargs)
+            compact=compact_cover,
+            highlights=highlights if len(highlights) >= 2 else None,
+            **cover_kwargs)
         # الغلاف بلا رأس ولا تذييل: شعارٌ صغير ورقم «صفحة 1 من 8» فوق
         # الشعار الكبير والعنوان يجعلان الغلاف صفحةً عادية.
         document.sections[0].different_first_page_header_footer = True
@@ -201,7 +261,7 @@ class DocumentGenerator:
         # دون العتبة لا بنية فيه أصلًا.
         if self.config.enable_toc and len(plan.sections) >= MIN_TOC_SECTIONS:
             entries: list[tuple[str, str, bool]] = []
-            if plan.abstract or plan.key_points:
+            if _effective_abstract(plan) or plan.key_points:
                 entries.append(("ملخّص تنفيذي", "_MaeenAbstract", False))
             entries += [
                 (s.title, f"_MaeenToc{index}", True)
@@ -217,13 +277,16 @@ class DocumentGenerator:
                     f"فهرس الأشكال طويل ({plan.total_figures_out} شكلًا) "
                     "وسيمتدّ صفحاتٍ عدّة قبل المحتوى؛ لتعطيله أوقف "
                     "enable_figure_index في الإعدادات.")
-            add_figure_index(document, self.theme, entries=[
-                ((b.caption or "").strip()
-                 or f"لقطة عند {seconds_to_display(b.timestamp or 0)}",
-                 f"_MaeenFig{index}")
-                for index, b in enumerate(
-                    (b for s in plan.sections for b in s.blocks
-                     if b.image_id is not None), 1)])
+            fig_entries: list[tuple[str, str]] = []
+            for section in plan.sections:
+                for block in section.blocks:
+                    if block.image_id is not None:
+                        caption = _derived_caption(block.caption)
+                        fig_entries.append((
+                            caption or "لقطة من التسجيل عند "
+                            + seconds_to_display(block.timestamp or 0),
+                            f"_MaeenFig{len(fig_entries) + 1}"))
+            add_figure_index(document, self.theme, entries=fig_entries)
 
         self._add_abstract(document, plan)
         # D-306: صفر لقطات بعد حجب الوحيدة كان يخرج بلا تفسير داخل
@@ -368,10 +431,51 @@ class DocumentGenerator:
         elif metadata.duration_seconds:
             facts.append(("المدة", humanize_duration(metadata.duration_seconds,
                                                      precise=True)))
+        # ما سيجده القارئ فعلًا بعدّه الحقيقي لا بوعد النوع: غلاف
+        # «دليل إجرائي» لمستند صفر خطوات كان ادعاءً بلا محتوى.
+        steps, figures, texts = _plan_counts(plan)
+
+        def counted(count: int, one: str, two: str, many: str) -> str:
+            if count == 1:
+                return one
+            if count == 2:
+                return two
+            return f"{count} {many}"
+
+        parts = []
+        if steps:
+            parts.append(counted(steps, "خطوة مرقّمة واحدة",
+                                 "خطوتان مرقّمتان", "خطوات مرقّمة"))
+        if figures:
+            parts.append(counted(figures, "لقطة واحدة", "لقطتان", "لقطات"))
+        if parts:
+            content = " · ".join(parts)
+            if figures and not steps and not texts:
+                content += " بلا تفريغ صوتي"
+            facts.append(("المحتوى", content))
         return facts
 
+    def _write_directional(self, paragraph, text: str, size: float,
+                           *, bold: bool = False, italic: bool = False,
+                           color=None) -> None:
+        """فقرة باتجاه نصّها: عربي RTL وإنجليزي خالص LTR (B4)."""
+        if dominant_direction(text) == "rtl":
+            set_paragraph_rtl(paragraph)
+            add_mixed_text(paragraph, text, self.theme.font, size,
+                           bold=bold, color=color)
+            if italic:
+                for run in paragraph.runs:
+                    run.italic = True
+        else:
+            set_paragraph_ltr(paragraph, WD_ALIGN_PARAGRAPH.LEFT)
+            run = paragraph.add_run(text)
+            style_ltr_run(run, self.theme.font, size, bold=bold,
+                          color=color)
+            run.italic = italic
+
     def _add_abstract(self, document, plan: DocumentPlan) -> None:
-        if not (plan.abstract or plan.key_points):
+        abstract = _effective_abstract(plan)
+        if not (abstract or plan.key_points):
             return
         heading = document.add_paragraph(style="Heading 1")
         heading.paragraph_format.keep_with_next = True
@@ -382,21 +486,18 @@ class DocumentGenerator:
                          self.theme.heading_font, 17, bold=True,
                          color=self.theme.accent)
 
-        if plan.abstract:
+        if abstract:
             paragraph = document.add_paragraph(style=LEAD)
-            set_paragraph_rtl(paragraph)
             paragraph.paragraph_format.keep_with_next = bool(plan.key_points)
-            style_arabic_run(paragraph.add_run(plan.abstract),
-                             self.theme.font, self.theme.body_pt + 1)
+            self._write_directional(paragraph, abstract,
+                                    self.theme.body_pt + 1)
 
         if plan.key_points:
             for point in plan.key_points:
                 bullet = document.add_paragraph(style="List Bullet")
-                set_paragraph_rtl(bullet)
                 bullet.paragraph_format.keep_together = True
                 bullet.paragraph_format.widow_control = True
-                style_arabic_run(bullet.add_run(point), self.theme.font,
-                                 self.theme.body_pt)
+                self._write_directional(bullet, point, self.theme.body_pt)
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -519,8 +620,10 @@ class DocumentGenerator:
                         logger.warning(f"صورة مفقودة: {block.image_filename}")
                         continue
                     figure_number += 1
-                    self._add_figure(document, path, block, figure_number,
-                                     max_height=figure_cap)
+                    self._add_figure(
+                        document, path, block, figure_number,
+                        max_height=figure_cap,
+                        caption_override=_derived_caption(block.caption))
                 elif block.kind == "bullets":
                     for item in block.bullets:
                         bullet = document.add_paragraph(style="List Bullet")
@@ -628,7 +731,8 @@ class DocumentGenerator:
             self._review_mark(paragraph)
 
     def _add_figure(self, document, path: Path, block, number: int,
-                    max_height: Optional[float] = None) -> None:
+                    max_height: Optional[float] = None,
+                    caption_override: Optional[str] = None) -> None:
         """الصورة + تسمية واحدة تحمل الرقم والتوقيت.
 
         فقرة توقيت منفصلة كانت تضخّم مجموعة الشكل، فتُدفع المجموعة كاملة
@@ -663,7 +767,9 @@ class DocumentGenerator:
         # تحتها، فحين يحدّث Word الحقول (وهو يفعل عند الحفظ PDF) صار
         # الفهرس 36 سطرًا من التوقيتات لا يفيد قارئ الدليل شيئًا.
         # والتوقيت سطرٌ صغير مستقلّ تحتها، خارج الفهرس.
-        text = (block.caption or "").strip()
+        # التعليق الحقيقي (أو لا تعليق) يحلّ محلّ «لقطة عند…» العام.
+        text = (block.caption or "").strip() if caption_override is None \
+            else caption_override.strip()
         caption = document.add_paragraph(style=CAPTION)
         set_paragraph_rtl(caption, WD_ALIGN_PARAGRAPH.CENTER)
         add_bookmark(caption, f"_MaeenFig{number}")

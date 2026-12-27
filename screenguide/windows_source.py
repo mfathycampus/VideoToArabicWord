@@ -1494,6 +1494,13 @@ def _shortcut(vk: int, *, ctrl: bool, alt: bool, shift: bool, win: bool) -> str 
         return None   # AltGr: a character, not a shortcut
     if alt and not ctrl and vk in (VK_TAB, VK_ESCAPE):
         return None   # switching programs is how the person moves, not a step
+    if vk in (VK_F8, VK_F9, VK_F10) and not alt and not win \
+            and (ctrl == shift):
+        # The recorder's own keys (undo/pause/finish), full or bare:
+        # never a step in the procedure (B2: bare F10 polluted the
+        # guide). Not swallowed either - F10 still opens the
+        # program's menu; it just is not recorded.
+        return None
     function_key = VK_F1 <= vk <= VK_F12
     if not (ctrl or alt or win or function_key):
         return None

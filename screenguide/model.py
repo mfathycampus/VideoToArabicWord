@@ -180,7 +180,8 @@ class ScreenEvent:
     frame: Any = None
     target: ScreenTarget = field(default_factory=ScreenTarget)
     window: ScreenWindow = field(default_factory=ScreenWindow)
-    #: صناديق سرّية إضافية تُطلى في ``frame`` قبل الحفظ (صورة النتيجة).
+    #: صناديق شريط المسجِّل والنوافذ الغريبة تُطلى في ``frame`` قبل
+    #: الحفظ؛ لا تحجب هدف النقر ولا تفرّغ صورة النتيجة (يفرضه المسجِّل).
     mask_boxes: Tuple[Box, ...] = ()
     #: أحداث أُسقطت لامتلاء الطوابير — تُعلن في الرحلة لا تُبتلع.
     dropped: int = 0

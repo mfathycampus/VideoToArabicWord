@@ -129,8 +129,11 @@ class AuditRecord:
                         if self.job_dir else ""),
             "outputs": [_identity_hash(o) if o else ""
                         for o in self.outputs],
-            "engine": self.engine,
-            "model": self.model,
+            # B3 v1.30.32: اسم المحرك/النموذج الداخلي مكتوب في
+            # audit مجلد المهمة الذي يقرأه العميل. الوصف العام يثبت
+            # أن التفريغ محلي بلا تسمية مزوّد/نموذج.
+            "engine": "محرك محلي" if self.engine else "",
+            "model": "نموذج محلي" if self.model else "",
             "text_left_device": self.text_left_device,
             "cloud_providers": self.cloud_providers,
             "permitted_providers": self.permitted_providers,
