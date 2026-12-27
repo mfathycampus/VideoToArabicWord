@@ -15,6 +15,8 @@ from types import SimpleNamespace
 
 from PIL import Image, ImageDraw, ImageFont
 
+from config.schemas import REDACTION_ALGORITHM_VERSION
+
 
 def _font(size: int):
     for candidate in (
@@ -51,8 +53,9 @@ def test_d302_role_label_rtl_geometry_name_hidden():
          "width": 70, "height": 20},
     ]
     boxes, names = find_name_boxes(words)
-    assert names == ["سات"]
-    assert [b["text"] for b in boxes] == ["سات"]
+    # D-389/B1: الشريط كله (الوسم + صندوق اتحاد موسّع) لا الاسم وحده.
+    assert names == ["سات", "المقدمة سات"]
+    assert [b["text"] for b in boxes] == ["المقدمة", "سات", ""]
 
 
 def _avatar_image(path: Path, diameter: int = 48) -> tuple:
@@ -166,7 +169,8 @@ def _manifest(job_dir: Path, sensitive):
     (job_dir / "keyframes.json").write_text(json.dumps({"keyframes": [{
         "filename": "0001.jpg", "privacy_scanned": True,
         "redacted": False, "sensitive": sensitive,
-        "redaction_algorithm": "13.0.0", "checksum": "0" * 16,
+        "redaction_algorithm": REDACTION_ALGORITHM_VERSION,
+        "checksum": "0" * 16,
     }]}), encoding="utf-8")
 
 
@@ -211,7 +215,8 @@ def test_d305_withheld_safe_text_attached_in_main_path():
     frame = SimpleNamespace(
         timestamp=65.0, sensitive=["faces"], privacy_scanned=True,
         redacted=True, redaction_failed=False, ocr_inconclusive=False,
-        redaction_algorithm="13.0.0", ocr_text="صندوق الطوارئ")
+        redaction_algorithm=REDACTION_ALGORITHM_VERSION,
+        ocr_text="صندوق الطوارئ")
     kept = host._withhold_sensitive([frame])
     assert kept == []
     plan = _plan_with_figure("")

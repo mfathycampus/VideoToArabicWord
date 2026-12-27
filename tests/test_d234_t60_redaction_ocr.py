@@ -24,8 +24,9 @@ def _words(tokens):
 def test_role_label_hides_name_even_if_first_name_misread():
     # OCR شوّه الاسم الأول خارج القائمة — وسم الدور وحده يكفي.
     hide, names = find_name_boxes(_words(["المقدم", "احمدو", "التجريبي"]))
-    assert [h["text"] for h in hide] == ["احمدو", "التجريبي"]
-    assert names == ["احمدو التجريبي"]
+    # D-389/B1: الشريط كله بالوسم وصندوق الاتحاد الموسّع.
+    assert [h["text"] for h in hide] == ["المقدم", "احمدو", "التجريبي", ""]
+    assert names == ["احمدو التجريبي", "المقدم احمدو التجريبي"]
 
 
 def _bar_image(with_ink=True):

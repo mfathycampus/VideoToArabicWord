@@ -1310,6 +1310,54 @@ def find_name_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
                 names.append(" ".join(tokens[index:index + run]))
                 index += run
                 continue
+            if token in _AR_ROLE_LABELS and len(tokens) <= 6:
+                # شريط اسم قصير (B1 v1.30.32): الاسم قد يقع قبل الوسم
+                # بصريًا («ت | سات | المقدمة») وحرف الأفاتار ملاصق.
+                # إخفاء الاسم وحده (D-302) ترك حافة القرص الصغير على
+                # اللوحة الفاتحة وحرفه والوسم ظاهرين — الشريط كله
+                # يُخفى بصندوق اتحاد موسّع يغطي القرص الملاصق حتمًا
+                # ولو لم يكشفه كاشف البكسل (قرص <40 على محيط فاتح
+                # مستبعَد عمدًا كأيقونة اختصار، D-372).
+                bar = [items[index]]
+                bar_names: list[str] = []
+                for step in (-1, 1):
+                    pos = index + step
+                    taken = 0
+                    while 0 <= pos < len(tokens) and taken < 4:
+                        near = tokens[pos].strip(":：")
+                        if len(near) == 1 and re.match(
+                                r"[A-Za-z\u0600-\u06FF]", near):
+                            bar.append(items[pos])   # حرف الأفاتار
+                            break
+                        if not _AR_WORD.match(near) or _ar_is_ui(near) \
+                                or near.startswith("وال") \
+                                or near in _AR_ROLE_LABELS:
+                            break
+                        bar.append(items[pos])
+                        bar_names.append(near)
+                        taken += 1
+                        if near.startswith("ال") and len(near) > 3:
+                            break
+                        pos += step
+                if bar_names:
+                    height = max(float(b["height"]) for b in bar)
+                    centre = (min(float(b["top"]) for b in bar)
+                              + max(float(b["top"]) + float(b["height"])
+                                    for b in bar)) / 2
+                    left = min(float(b["left"]) for b in bar) - 1.6 * height
+                    right = max(float(b["left"]) + float(b["width"])
+                                for b in bar) + 1.6 * height
+                    bar.append({
+                        "text": "", "line": items[index]["line"],
+                        "left": max(0.0, left),
+                        "top": max(0.0, centre - 1.3 * height),
+                        "width": right - max(0.0, left),
+                        "height": 2.6 * height})
+                    hide.extend(bar)
+                    names.append(" ".join(bar_names))
+                    names.append(f"{token} {' '.join(bar_names)}")
+                    index += 1
+                    continue
             if _ar_norm(token) in {_ar_norm(w) for w in _AR_LABELS}:
                 # «الاسم المعروض محمد فتحي»: الصفة بعد الوسم ليست الاسم،
                 # و«بيانات العميل والفاتورة»: ما بعد الوسم معطوفٌ لا اسم.
@@ -2574,6 +2622,44 @@ def scrub_names_from_text(text: str, names: Iterable[str]) -> str:
     return text
 
 
+def _scrub_role_bar_line(line: str) -> str:
+    """يحذف شريط «وسم دور + اسم» من سطر OCR بأي ترتيب (B1 v1.30.32).
+
+    الترتيب البصري («سات المقدمة») بقي كاملًا في ``keyframes.json``
+    وحذف الاسم وحده ترك الوسم. سطر قصير (≤5 كلمات) فيه وسم دور
+    وكلمة عربية مجاورة ليست واجهة: يُحذفان مع حرف أفاتار مفرد
+    ملاصق. جملة شرح طويلة عن «المقدمة» لا تُمسّ.
+    """
+    tokens = line.split()
+    if len(tokens) > 5:
+        return line
+    cleaned = [_token(t).strip(":：") for t in tokens]
+    drop: set[int] = set()
+    for index, token in enumerate(cleaned):
+        if token not in _AR_ROLE_LABELS:
+            continue
+        for step in (-1, 1):
+            pos = index + step
+            taken = 0
+            while 0 <= pos < len(tokens) and taken < 3:
+                near = cleaned[pos]
+                if len(near) == 1 and re.match(
+                        r"[A-Za-z\u0600-\u06FF]", near):
+                    drop.add(pos)
+                    break
+                if not _AR_WORD.match(near) or _ar_is_ui(near) \
+                        or near.startswith("وال"):
+                    break
+                drop.add(pos)
+                taken += 1
+                if near.startswith("ال") and len(near) > 3:
+                    break
+                pos += step
+        if drop:
+            drop.add(index)
+    return " ".join(t for i, t in enumerate(tokens) if i not in drop)
+
+
 def scrub_text(text: str, names: Iterable[str]) -> str:
     """يحذف الأسماء المكتشفة وعناوين البريد من نصّ الشاشة.
 
@@ -2586,6 +2672,8 @@ def scrub_text(text: str, names: Iterable[str]) -> str:
 
     # الكشف سطرًا سطرًا: مدى اسم يعبر الأسطر يبتلع ما بعد الاسم في
     # سطر تالٍ («ZIP» بعد اسم مشارك) وهو ليس جزءًا منه.
+    text = "\n".join(_scrub_role_bar_line(line)
+                     for line in (text or "").splitlines())
     detected = [name for line in (text or "").splitlines()
                 for name in detect_person_names(line)]
     text = scrub_names_from_text(text, list(names) + detected)

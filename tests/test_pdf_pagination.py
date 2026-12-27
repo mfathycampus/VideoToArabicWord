@@ -298,3 +298,138 @@ def test_valid_converter_output_replaces_previous_pdf(tmp_path):
     assert produced == previous
     assert previous.read_bytes() == b"%PDF-1.7\nnew body\n%%EOF"
     assert not list(tmp_path.glob("*.part"))
+
+
+# ---------------------------------------------------------------------
+# B4/C1 ‏v1.30.32: غلاف نصف فارغ، صفحة ملخّص شبه بيضاء، تعليق
+# «لقطة عند»، صفر تفريغ/خطوات بلا إعلان، ونص إنجليزي مقلوب الترقيم
+# ---------------------------------------------------------------------
+def _short_plan(tmp_path: Path, blocks, *, title="دليل قصير"):
+    Image.new("RGB", (1280, 720), (235, 242, 240)).save(tmp_path / "1.png")
+    Image.new("RGB", (1280, 720), (220, 230, 240)).save(tmp_path / "2.png")
+    figures = sum(1 for b in blocks if b.kind == "figure")
+    plan = DocumentPlan(
+        title=title, subtitle="دليل إجرائي مصوّر",
+        abstract=("أُعدّ هذا المستند محليًا من التفريغ واللقطات دون إعادة "
+                  "صياغة بالذكاء الاصطناعي؛ الخطوات كما قيلت في التسجيل."),
+        generated_by="timeline",
+        sections=[DocumentSection(
+            title="القسم الأول — من 00:00:14", start_timestamp=14.0,
+            blocks=blocks)],
+        total_figures_in=figures, total_figures_out=figures)
+    metadata = VideoMetadata(
+        filename="demo.mp4", path=tmp_path / "v.mp4",
+        duration_seconds=45.0, width=1280, height=720, fps=30.0,
+        codec="h264", has_audio=True)
+    out = tmp_path / "short.docx"
+    DocumentGenerator().generate(plan, metadata, tmp_path, out)
+    return Document(str(out))
+
+
+def _all_text(document: Document) -> str:
+    return "\n".join(p.text for p in document.paragraphs)
+
+
+def test_zero_transcript_declares_absence_and_drops_generic_captions(
+        tmp_path):
+    """C1: لقطات فقط — إعلان صريح، لا «لقطة عند» ولا ادعاء خطوات."""
+    document = _short_plan(tmp_path, [
+        DocumentBlock(kind="figure", image_id=1, image_filename="1.png",
+                      timestamp=14.0, caption="لقطة عند 00:00:14"),
+        DocumentBlock(kind="figure", image_id=2, image_filename="2.png",
+                      timestamp=29.0, caption="لقطة عند 00:00:29"),
+    ])
+    text = _all_text(document)
+    assert "لم يُستخرج تفريغ صوتي" in text
+    assert "لا خطوات مرقّمة" in text
+    assert "الخطوات كما قيلت" not in text
+    assert "لقطة عند" not in text
+    # الغلاف يعدّ المحتوى الحقيقي ويعلن غياب التفريغ
+    assert "لقطتان بلا تفريغ صوتي" in text
+    # القسم الأول لا يكسر صفحة بعد الغلاف/الملخّص
+    heading = _find(document, "القسم الأول")
+    assert not heading.paragraph_format.page_break_before
+
+
+def test_english_transcript_is_ltr_and_generic_caption_dropped(
+        tmp_path):
+    """B4: فقرة إنجليزية LTR، ولا تعليق «لقطة عند» مكرر مع التوقيت."""
+    document = _short_plan(tmp_path, [
+        DocumentBlock(
+            kind="paragraph",
+            text="In this demonstration the ligand binds on screen.",
+            timestamp=11.0),
+        DocumentBlock(kind="figure", image_id=1, image_filename="1.png",
+                      timestamp=11.0, caption="لقطة عند 00:00:11"),
+    ])
+    paragraph = _find(document, "ligand")
+    p_pr = paragraph._p.find(
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}pPr")
+    bidi = p_pr.find(
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}bidi")
+    assert bidi is not None and bidi.get(
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val"
+    ) == "0"
+    text = _all_text(document)
+    assert "لقطة عند" not in text
+    # الشرح الإنجليزي لا يُشتق تعليقًا مكررًا معكوس الترتيب
+    assert text.count("ligand binds") == 1
+    assert "00:00:11" in text
+    # نص بلا خطوات لا يُقدَّم خطواتٍ
+    assert "ولا خطوات إجرائية مرقّمة فيه" in text
+    # والتعليق العام يُحذف دون تكرار نص الخطوة تعليقًا (كل جملة مرة)
+    document = _short_plan(tmp_path, [
+        DocumentBlock(kind="step", text="افتح قائمة الإعدادات من الشريط العلوي.",
+                      timestamp=11.0),
+        DocumentBlock(kind="figure", image_id=1, image_filename="1.png",
+                      timestamp=11.0, caption="لقطة عند 00:00:11"),
+    ])
+    text = _all_text(document)
+    assert "لقطة عند" not in text
+    assert text.count("افتح قائمة الإعدادات") == 1
+    assert "1.  افتح" in text          # الخطوة مرقّمة فعلًا
+
+
+def test_second_section_still_starts_new_page(tmp_path):
+    """كسر الصفحة للفصول اللاحقة باقٍ؛ الأول وحده بلا كسر مزدوج."""
+    document = _build(tmp_path)
+    assert not _find(document, "القسم الأول").paragraph_format \
+        .page_break_before
+    Image.new("RGB", (640, 360), (235, 242, 240)).save(tmp_path / "1.png")
+    plan = DocumentPlan(
+        title="دليل قسمين", subtitle="دليل إجرائي مصوّر",
+        abstract="ملخّص.", generated_by="ai:test",
+        sections=[
+            DocumentSection(title="القسم الأول", blocks=[
+                # قسم أول يملأ الصفحة تقديريًا: كسر الثاني مشروط
+                # بالامتلاء (D-306) لا لمجرد بدء قسم.
+                DocumentBlock(kind="step", text="خطوة أولى. " * 150)]),
+            DocumentSection(title="القسم الثاني", blocks=[
+                DocumentBlock(kind="step", text="خطوة ثانية.")]),
+        ])
+    metadata = VideoMetadata(
+        filename="v.mp4", path=tmp_path / "v.mp4", duration_seconds=60.0,
+        width=1280, height=720, fps=30.0, codec="h264", has_audio=True)
+    out = tmp_path / "two.docx"
+    DocumentGenerator().generate(plan, metadata, tmp_path, out)
+    document = Document(str(out))
+    heading = next(p for p in document.paragraphs
+                   if p.style.name == "Heading 1"
+                   and "القسم الثاني" in p.text)
+    assert heading.paragraph_format.page_break_before is True
+    # غلاف بقسمين حقيقيين يعرضهما «في هذا الدليل»
+    assert "في هذا الدليل" in _all_text(document)
+
+
+def test_textless_docx_is_not_converted_to_pdf(tmp_path):
+    """PDF بلا نص لا يُسلَّم ولا يطمس سابقًا صالحًا."""
+    from document.exporters import pdf_export
+
+    source = tmp_path / "empty.docx"
+    document = Document()
+    document.add_paragraph()
+    document.save(str(source))
+    previous = tmp_path / "empty.pdf"
+    previous.write_bytes(b"%PDF-previous-good\n%%EOF")
+    assert pdf_export.convert(source, tmp_path) is None
+    assert previous.read_bytes() == b"%PDF-previous-good\n%%EOF"

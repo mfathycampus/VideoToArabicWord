@@ -251,6 +251,26 @@ def _is_valid_docx(path: Path) -> bool:
         return False
 
 
+def _docx_has_text(path: Path) -> bool:
+    """في المستند نصٌّ يُقرأ فعلًا، لا صورٌ وفراغ فقط.
+
+    PDF ‏v1.30.32 خرج غلافًا ولقطتين بتعليق «لقطة عند» وصفر تفريغ
+    وصفر خطوات، ومرّ لأنه PDF سليم البنية. البنية لا تكفي: مستند
+    بلا نصّ (‏w:t) لا يُحوَّل ولا يحلّ محلّ PDF سابق — مولّد Word
+    يكتب إعلان غياب التفريغ نصًّا، فغياب النصّ كله عطلٌ لا محتوى.
+    """
+    import re
+
+    try:
+        with zipfile.ZipFile(path) as archive:
+            xml = archive.read("word/document.xml").decode(
+                "utf-8", "ignore")
+    except Exception:                                   # noqa: BLE001
+        return False
+    text = "".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", xml))
+    return len("".join(text.split())) >= 10
+
+
 def _is_valid_pdf(path: Path) -> bool:
     """ترويسة ``%PDF-`` وخاتمة ``%%EOF`` — لا يكفي وجود ملف غير فارغ."""
     try:
@@ -303,6 +323,11 @@ def convert(docx_path: Path, output_dir: Path,
             f"تعذّر تحويل PDF: {docx_path.name} ليس مستند Word سليمًا "
             "(حزمة DOCX تالفة أو ملف آخر بامتداد .docx) — "
             "لم يُستبدل أي ملف سابق.")
+        return None
+    if not _docx_has_text(docx_path):
+        logger.warning(
+            f"تعذّر تحويل PDF: {docx_path.name} بلا نصّ يُقرأ "
+            "(صور وفراغ فقط) — لم يُستبدل أي ملف سابق.")
         return None
     output_dir.mkdir(parents=True, exist_ok=True)
     target = output_dir / f"{docx_path.stem}.pdf"

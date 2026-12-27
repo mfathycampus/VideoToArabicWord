@@ -60,6 +60,13 @@ SPOT = 36.0
 MAX_TARGET_SHARE = 0.25
 #: سقف الخطوات في رحلة واحدة.
 MAX_STEPS = 200
+#: قناع نوافذ غريبة يغطّي أكثر من هذا من صورة النتيجة قناعٌ مخطئ
+#: التحديد (النافذة الغريبة لا تكون الشاشة كلّها ونافذة النتيجة في
+#: المقدّمة): يُتجاهل ويُعلن بدل أن يفرّغ النتيجة. السرّي مستثنى.
+MAX_FOREIGN_MASK_SHARE = 0.85
+#: مفاتيح تحكّم المسجِّل نفسه: تراجع/إيقاف/إنهاء. لا تصير خطوات
+#: أبدًا، بصيغتها الكاملة أو مجرّدة (F10 وحدها لوّثت دليل B2).
+CONTROL_KEYS = frozenset({"f8", "f9", "f10"})
 
 
 class RecordingCancelled(Exception):
@@ -199,6 +206,8 @@ class ScreenGuideRecorder:
             if kind == "type" and self._typing_into_clicked_field(event, pending):
                 _notify(on_step, recording, "type", recording.steps[-1])
                 continue
+            if kind == "shortcut" and _is_control_shortcut(event.keys):
+                continue        # مفتاح المسجِّل نفسه ليس خطوة إجراء
             if kind == "shortcut" and event.keys == "Ctrl+V" \
                     and self._typing_into_clicked_field(event, pending):
                 _notify(on_step, recording, "type", recording.steps[-1])
@@ -428,15 +437,26 @@ class ScreenGuideRecorder:
         language = recording.language
         raw_label = final.window.label or ("الشاشة" if language == "ar" else "Screen")
         try:
-            mask = list(final.mask_boxes)
+            size = _size(final.frame)
+            # قناع الشريط/النوافذ الغريبة: لا يحجب موضع آخر خطوة
+            # (نافذة النتيجة نفسها)، ولا يفرّغ الصورة إن غطّاها كلّها
+            # تقريبًا — عندها مخطئ التحديد فيُتجاهل ويُعلن (B2).
+            last = pending[-1].step
+            protected = None if last.secret else _expand(last.box, 10.0)
+            mask = _foreign_mask(final.mask_boxes, size=size,
+                                 protected=protected)
+            if final.mask_boxes and not mask:
+                recording.warnings.append(
+                    "تجاهل قناع نوافذ غريبة غطّى صورة النتيجة كلّها "
+                    "تقريبًا؛ راجع الصورة قبل النشر.")
             secret_mask: List[Box] = []
             secret_steps = [s for s in recording.steps if s.secret]
-            size = _size(final.frame)
             if secret_steps:
-                # صناديق الحقول السرّية من خطواتها، إن طابق مقاس الشاشة؛
-                # وإلا تُحذف صورة النتيجة بدل تسريب كلمة المرور.
+                # صناديق الحقول السرّية تُطلى دائمًا ولو وُجد قناع
+                # غريب؛ وإن تعذّر تحديد أيٍّ منها تُحذف صورة النتيجة
+                # بدل تسريب كلمة المرور (fail-closed).
                 boxes = [s.box for s in secret_steps if s.box]
-                if boxes and size and all(
+                if len(boxes) == len(secret_steps) and size and all(
                         b[0] + b[2] <= size[0] and b[1] + b[3] <= size[1]
                         for b in boxes):
                     secret_mask = boxes
@@ -592,14 +612,80 @@ def _clip(box: Box, size: Optional[Tuple[int, int]]) -> Box:
     return (left, top, right - left, bottom - top)
 
 
-def _mask_boxes(event: ScreenEvent) -> List[Box]:
-    """صناديق قناع الشريط تُطلى بلون المحيط قبل حفظ الصورة.
+def _is_control_shortcut(keys: str) -> bool:
+    """مفتاح تحكّم المسجِّل (F8/F9/F10) لا خطوة، كاملًا أو مجرّدًا.
 
-    الشريط يُقنّع هندسيًّا في كل إطار (D-304): الاعتماد على display
-    affinity وحده ترك بقاياه في صورة النتيجة على v1.30.30. حقل كلمة
-    المرور منفصل (``secret_mask``) ويُطلى داكنًا صريحًا.
+    غير ذلك (Shift+F10 مثلًا) اختصار البرنامج نفسه ويبقى خطوة.
     """
-    return list(event.mask_boxes or ())
+    parts = [p.strip().casefold() for p in (keys or "").split("+")
+             if p.strip()]
+    if not parts or parts[-1] not in CONTROL_KEYS:
+        return False
+    return set(parts[:-1]) in (set(), {"ctrl", "shift"})
+
+
+def _expand(box: Optional[Box], pad: float) -> Optional[Box]:
+    if not box or box[2] <= 0 or box[3] <= 0:
+        return None
+    return (box[0] - pad, box[1] - pad, box[2] + 2 * pad, box[3] + 2 * pad)
+
+
+def _subtract(box: Box, protected: Box) -> List[Box]:
+    """``box`` ناقص ``protected``: حتى أربعة مستطيلات حول المحمي."""
+    x, y, w, h = box
+    px, py, pw, ph = protected
+    left, top, right, bottom = x, y, x + w, y + h
+    p_left, p_top = max(left, px), max(top, py)
+    p_right, p_bottom = min(right, px + pw), min(bottom, py + ph)
+    if p_right <= p_left or p_bottom <= p_top:
+        return [box]
+    out = []
+    if p_top > top:
+        out.append((left, top, w, p_top - top))
+    if p_bottom < bottom:
+        out.append((left, p_bottom, w, bottom - p_bottom))
+    if p_left > left:
+        out.append((left, p_top, p_left - left, p_bottom - p_top))
+    if p_right < right:
+        out.append((p_right, p_top, right - p_right, p_bottom - p_top))
+    return [b for b in out if b[2] > 0 and b[3] > 0]
+
+
+def _foreign_mask(boxes, *, size: Optional[Tuple[int, int]],
+                  protected: Optional[Box],
+                  cap: bool = True) -> List[Box]:
+    """قناع الشريط/الغريب بعد حفره حول المحمي ورفض ما يفرّغ الصورة."""
+    carved: List[Box] = []
+    for box in boxes or ():
+        if not box or len(box) != 4 or box[2] <= 0 or box[3] <= 0:
+            continue
+        pieces = _subtract(tuple(float(v) for v in box), protected) \
+            if protected else [tuple(float(v) for v in box)]
+        carved.extend(pieces)
+    if cap and size and carved:
+        frame_area = float(size[0] * size[1])
+        masked = sum(min(b[2] * b[3], frame_area) for b in carved)
+        if frame_area > 0 and masked / frame_area > MAX_FOREIGN_MASK_SHARE:
+            return []
+    return carved
+
+
+def _mask_boxes(event: ScreenEvent) -> List[Box]:
+    """صناديق قناع الشريط/النوافذ الغريبة تُطلى قبل حفظ صورة الخطوة.
+
+    الشريط يُقنّع هندسيًّا في كل إطار (D-304). والقناع يُحفر حول
+    هدف النقر (صندوقه أو موضعه) فلا يحجبه كاذبًا كما حجب زر
+    Eight في B2. حقل كلمة المرور منفصل (``secret_mask``) داكن.
+    """
+    protected = None
+    if not event.target.secret:
+        protected = _expand(event.target.box, 10.0)
+        if protected is None and event.point is not None:
+            x, y = event.point
+            protected = (x - SPOT / 2 - 10.0, y - SPOT / 2 - 10.0,
+                         SPOT + 20.0, SPOT + 20.0)
+    return _foreign_mask(event.mask_boxes, size=_size(event.frame),
+                         protected=protected, cap=False)
 
 
 def _slug(text: str) -> str:
@@ -661,7 +747,8 @@ def _png(frame: Any, *, mask: Optional[List[Box]] = None,
         image = image.copy()
         drawing = ImageDraw.Draw(image)
         for x, y, w, h in list(mask or []) + list(secret_mask or []):
-            pad = max(4.0, min(w, h) * 0.25)
+            # توسعة محدودة: قناع محفور حول هدف النقر لا يزحف فوقه.
+            pad = min(8.0, max(4.0, min(w, h) * 0.25))
             left, top = max(0, int(x - pad)), max(0, int(y - pad))
             right = min(image.width, int(x + w + pad))
             bottom = min(image.height, int(y + h + pad))
