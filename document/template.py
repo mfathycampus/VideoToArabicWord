@@ -365,20 +365,27 @@ def _write_value(paragraph, text: str, theme: Theme, size_pt: float,
 
 def add_cover_page(document: Document, theme: Theme, *, title: str,
                    subtitle: str, facts: list[tuple[str, str]],
-                   kicker: str = "تفريغ ومحتوى مرئي") -> None:
-    """غلاف احترافي: شعار، شريط لوني، عنوان، بيانات المصدر."""
+                   kicker: str = "تفريغ ومحتوى مرئي",
+                   compact: bool = False) -> None:
+    """غلاف احترافي: شعار، شريط لوني، عنوان، بيانات المصدر.
+
+    ``compact`` لمستند قصير (D-372/D-373 على v1.30.31: عينة 36
+    ثانية ودليل 4 خطوات خرجا 3 صفحات أولها وأخيرها شبه فارغتين):
+    الغلاف ترويسة مضغوطة بلا كسر صفحة فيتدفق الجسم بعدها، بدل
+    صفحة غلاف شبه فارغة تسبق صفحة محتوى واحدة.
+    """
     logo = theme.resolved_logo()
     if logo:
         logo_paragraph = document.add_paragraph()
         set_paragraph_rtl(logo_paragraph, WD_ALIGN_PARAGRAPH.CENTER)
-        logo_paragraph.paragraph_format.space_before = Pt(30)
-        logo_paragraph.paragraph_format.space_after = Pt(22)
+        logo_paragraph.paragraph_format.space_before = Pt(6 if compact else 30)
+        logo_paragraph.paragraph_format.space_after = Pt(8 if compact else 22)
         logo_paragraph.paragraph_format.keep_with_next = True
         picture = _add_logo_picture(
             logo_paragraph.add_run(), logo, Inches(theme.logo_width_inches))
         if picture is not None:
             _set_logo_alt(picture)
-    else:
+    elif not compact:
         for _ in range(2):
             document.add_paragraph()
 
@@ -401,7 +408,8 @@ def add_cover_page(document: Document, theme: Theme, *, title: str,
     _position.set(qn("w:val"), "6")  # نصف نقاط: رفع 3pt
     kicker_run._r.get_or_add_rPr().append(_position)
 
-    document.add_paragraph().paragraph_format.space_after = Pt(6)
+    if not compact:
+        document.add_paragraph().paragraph_format.space_after = Pt(6)
 
     heading = document.add_paragraph()
     heading.paragraph_format.space_after = Pt(4)
@@ -409,12 +417,13 @@ def add_cover_page(document: Document, theme: Theme, *, title: str,
     heading.paragraph_format.keep_together = True
     if dominant_direction(title) == "rtl":
         set_paragraph_rtl(heading, WD_ALIGN_PARAGRAPH.CENTER)
-        add_mixed_text(heading, title, theme.heading_font, 26, bold=True,
+        add_mixed_text(heading, title, theme.heading_font,
+                       20 if compact else 26, bold=True,
                        color=theme.accent)
     else:
         set_paragraph_ltr(heading, WD_ALIGN_PARAGRAPH.CENTER)
-        style_ltr_run(heading.add_run(title), theme.heading_font, 26,
-                      bold=True, color=theme.accent)
+        style_ltr_run(heading.add_run(title), theme.heading_font,
+                      20 if compact else 26, bold=True, color=theme.accent)
 
     if subtitle:
         sub = document.add_paragraph()
@@ -424,7 +433,7 @@ def add_cover_page(document: Document, theme: Theme, *, title: str,
                      align=WD_ALIGN_PARAGRAPH.CENTER)
 
     rule = document.add_paragraph()
-    rule.paragraph_format.space_after = Pt(18)
+    rule.paragraph_format.space_after = Pt(8 if compact else 18)
     rule.paragraph_format.keep_with_next = True
     set_paragraph_rtl(rule, WD_ALIGN_PARAGRAPH.CENTER)
     _horizontal_rule(rule, theme.rule, 12)
@@ -449,14 +458,18 @@ def add_cover_page(document: Document, theme: Theme, *, title: str,
         _write_value(line, value, theme, 11, color=theme.accent,
                      align=WD_ALIGN_PARAGRAPH.CENTER)
 
-    document.add_paragraph()
+    if not compact:
+        document.add_paragraph()
     generated = document.add_paragraph()
     set_paragraph_rtl(generated, WD_ALIGN_PARAGRAPH.CENTER)
     # صيغة عربية طبيعية: لا مجموعات أرقام مفصولة بشرطات تنعكس بصريًا
     add_mixed_text(generated, f"أُنشئ آليًا في {arabic_datetime()}",
                    theme.font, 9, color=theme.muted)
 
-    document.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+    if compact:
+        generated.paragraph_format.space_after = Pt(10)
+    else:
+        document.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
 
 
 def add_bookmark(paragraph, name: str) -> None:

@@ -126,7 +126,7 @@ VK_BACK, VK_TAB, VK_RETURN, VK_ESCAPE = 0x08, 0x09, 0x0D, 0x1B
 VK_SHIFT, VK_CONTROL, VK_MENU = 0x10, 0x11, 0x12
 VK_LBUTTON, VK_RBUTTON, VK_MBUTTON = 0x01, 0x02, 0x04
 VK_LWIN, VK_RWIN = 0x5B, 0x5C
-VK_F1, VK_F9, VK_F10, VK_F12 = 0x70, 0x78, 0x79, 0x7B
+VK_F1, VK_F8, VK_F9, VK_F10, VK_F12 = 0x70, 0x77, 0x78, 0x79, 0x7B
 _MODIFIERS = frozenset({VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN,
                         0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x14, 0x90, 0x91})
 _KEY_NAMES = {
@@ -139,6 +139,8 @@ _KEY_NAMES = {
 }
 
 #: The recorder's own keys. Swallowed, so they do nothing in the program in front.
+HOTKEY_UNDO = VK_F8      # Ctrl+Shift+F8 (D-373: زر الشريط وحده
+                         # غير قابل للوصول بأدوات التحكم/لوحة المفاتيح)
 HOTKEY_PAUSE = VK_F9     # Ctrl+Shift+F9
 HOTKEY_FINISH = VK_F10   # Ctrl+Shift+F10
 
@@ -1031,11 +1033,15 @@ class WindowsScreenRecorder(ScreenEventSource):
                 shift = _down(VK_SHIFT)
                 alt = _down(VK_MENU) or bool(info.flags & 0x20)
                 win = _down(VK_LWIN) or _down(VK_RWIN)
-                if ctrl and shift and not alt and vk in (HOTKEY_PAUSE, HOTKEY_FINISH):
+                if ctrl and shift and not alt and vk in (HOTKEY_UNDO, HOTKEY_PAUSE, HOTKEY_FINISH):
                     now = int(info.time)
                     if 0 <= ((now - getattr(self, "_last_hotkey", -10000)) & 0xFFFFFFFF) < 600:
                         return 1
                     self._last_hotkey = now
+                if ctrl and shift and not alt and vk == HOTKEY_UNDO:
+                    if not self._paused:
+                        self._queue_raw(("undo",), control=True)
+                    return 1
                 if ctrl and shift and not alt and vk == HOTKEY_PAUSE:
                     self._set_paused(not self._paused)
                     return 1
@@ -1189,6 +1195,48 @@ class WindowsScreenRecorder(ScreenEventSource):
         return ((float(left - rect.left), float(top - rect.top),
                  float(right - left), float(bottom - top)),)
 
+    def _foreign_mask(self, target_root: Any,
+                      rect: wt.RECT) -> tuple[tuple[float, float, float, float], ...]:
+        """قناع نوافذ غريبة فوق الهدف (D-373 حوار خطأ/إشعار في اللقطة).
+
+        تعداد النوافذ العلوية بترتيب Z لحظة الالتقاط؛ الفلترة النقية
+        في ``model.foreign_window_masks``. فشل التعداد لا يسقط الخطوة:
+        القناع حماية إضافية وفحص الخصوصية بعدها قائم.
+        """
+        try:
+            from screenguide.model import foreign_window_masks
+
+            target_rect = wt.RECT()
+            if not target_root or not user32.GetWindowRect(
+                    target_root, ctypes.byref(target_rect)):
+                return ()
+            windows: list[dict[str, Any]] = []
+
+            @EnumWindowsProc
+            def visit(hwnd: Any, _: int) -> bool:
+                win_rect = wt.RECT()
+                if user32.GetWindowRect(hwnd, ctypes.byref(win_rect)):
+                    windows.append({
+                        "id": int(hwnd), "pid": window_pid(hwnd),
+                        "owner_id": int(user32.GetWindow(hwnd, GW_OWNER) or 0),
+                        "rect": (win_rect.left, win_rect.top,
+                                 win_rect.right, win_rect.bottom),
+                        "class": window_class(hwnd),
+                        "visible": bool(user32.IsWindowVisible(hwnd)),
+                        "iconic": bool(user32.IsIconic(hwnd))})
+                return True
+
+            user32.EnumWindows(visit, 0)
+            return foreign_window_masks(
+                windows, int(target_root),
+                (target_rect.left, target_rect.top,
+                 target_rect.right, target_rect.bottom),
+                (rect.left, rect.top, rect.right, rect.bottom))
+        except Exception:
+            logger.debug("screen guide: foreign window mask failed",
+                         exc_info=True)
+            return ()
+
     def _capture(self, item: tuple[Any, ...]) -> None:
         programs = self._programs
         assert programs is not None
@@ -1238,7 +1286,9 @@ class WindowsScreenRecorder(ScreenEventSource):
             self._down_sent[button] = True
             self._put_described({"kind": "click", "button": button, "x": x, "y": y,
                                  "tick": tick, "rect": rect, "frame": frame,
-                                 "hwnd": hwnd, "mask_boxes": self._bar_mask(rect)})
+                                 "hwnd": hwnd,
+                                 "mask_boxes": self._bar_mask(rect)
+                                 + self._foreign_mask(root, rect)})
             return
         if kind == "key":
             _, vk, ctrl, alt, shift, win, tick = item
@@ -1292,7 +1342,10 @@ class WindowsScreenRecorder(ScreenEventSource):
             self._put_described({"kind": record, "keys": keys, "tick": tick,
                                  "rect": rect, "frame": frame, "hwnd": foreground,
                                  "caret": caret,
-                                 "mask_boxes": self._bar_mask(rect)})
+                                 "mask_boxes": self._bar_mask(rect)
+                                 + self._foreign_mask(
+                                     user32.GetAncestor(foreground, GA_ROOT)
+                                     or foreground, rect)})
 
     def _final_frame(self, programs: Programs, *, source: str) -> dict[str, Any]:
         if self._paused:
@@ -1311,7 +1364,10 @@ class WindowsScreenRecorder(ScreenEventSource):
             logger.warning("screen guide: final frame grab failed", exc_info=True)
             frame = None
         return {"kind": "finish", "frame": frame, "rect": rect, "hwnd": window,
-                "source": source, "mask_boxes": self._bar_mask(rect)}
+                "source": source,
+                "mask_boxes": self._bar_mask(rect)
+                + self._foreign_mask(
+                    user32.GetAncestor(window, GA_ROOT) or window, rect)}
 
     # --------------------------------------------------------- describe thread
     def _describe_loop(self) -> None:

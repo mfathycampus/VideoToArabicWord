@@ -63,6 +63,58 @@ def capture_rect(monitor, work, point=None):
     return work
 
 
+#: نوافذ نظام لا تُقنَّع: قوائم وتلميحات وشريط مهام وسطح مكتب.
+_SHELL_CLASSES = frozenset({
+    "#32768", "tooltips_class32", "shell_traywnd", "progman",
+    "workerw", "shell_secondarytraywnd"})
+
+
+def foreign_window_masks(windows, target_id, target_rect, frame_rect):
+    """صناديق قناع لنوافذ غريبة تحجب نافذة الهدف في لقطة خطوة.
+
+    D-373 حيًّا على v1.30.31: حوار Application Error في لقطات
+    الخطوات 1 و3 و5 وإشعار Muse فوق الحاسبة في الخطوة 4 — الالتقاط
+    كامل الشاشة فيدخل كل ما فوق الهدف. ``windows`` بترتيب Z من
+    الأعلى: كل نافذة مرئية قبل الهدف (فوقه) تتقاطع معه وليست منه
+    ولا مملوكة له ولا من عملية الهدف نفسها ولا نافذة نظام تُقنَّع؛
+    ما تحت الهدف لا يحجبه فلا يُمسّ، وحوار البرنامج نفسه (حفظ باسم)
+    مملوك/من عمليته فيبقى لأنه جزء من الإجراء.
+    كل نافذة: dict بمفاتيح id/pid/owner_id/rect/class/visible/iconic.
+    المستطيلات (left, top, right, bottom) بإحداثيات سطح المكتب،
+    والعائد صناديق (x, y, w, h) بإحداثيات إطار الالتقاط.
+    """
+    target_pid = None
+    for win in windows:
+        if win.get("id") == target_id:
+            target_pid = win.get("pid")
+            break
+    masks = []
+    for win in windows:
+        if win.get("id") == target_id:
+            break                    # ما تحت الهدف لا يحجبه
+        if not win.get("visible") or win.get("iconic"):
+            continue
+        if str(win.get("class") or "").casefold() in _SHELL_CLASSES:
+            continue
+        if win.get("owner_id") == target_id:
+            continue                 # حوار الهدف نفسه
+        if target_pid is not None and win.get("pid") == target_pid:
+            continue                 # نافذة/حوار برنامج الهدف
+        rect = win.get("rect")
+        if not rect:
+            continue
+        left = max(rect[0], target_rect[0], frame_rect[0])
+        top = max(rect[1], target_rect[1], frame_rect[1])
+        right = min(rect[2], target_rect[2], frame_rect[2])
+        bottom = min(rect[3], target_rect[3], frame_rect[3])
+        if right - left < 8 or bottom - top < 8:
+            continue
+        masks.append((float(left - frame_rect[0]),
+                      float(top - frame_rect[1]),
+                      float(right - left), float(bottom - top)))
+    return tuple(masks)
+
+
 # --------------------------------------------------------------------- المصدر
 @dataclass(frozen=True)
 class ScreenTarget:

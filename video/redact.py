@@ -789,14 +789,17 @@ def _avatar_disc_boxes(image, calculator: bool,
     width, height = image.width, image.height
     if min(width, height) < 200:
         return []
-    step = 2 if min(width, height) >= 500 else 1
+    # خطوة 2 كانت تُسقط أقراصًا صغيرة بحسب زوجية موضعها (32 يفشل
+    # و36/28 ينجحان)؛ الدقة الكاملة حتى 900px، والتنصيف للكبير فقط.
+    step = 2 if min(width, height) >= 900 else 1
     arr = np.asarray(image)[::step, ::step].astype(np.int16)
     grid_h, grid_w = arr.shape[:2]
-    # D-302/D-304 حيًّا على v1.30.30: أفاتار صغير قطره ~48 (حافة
-    # برتقالية بحرف «ت» أسفل يسار، ووجه صغير في سجّلني) دون حدّ 60
-    # فنجا من الطبقة البكسلية. 40 حدٌّ يلتقطه وتبقى أيقونة الاختصار
-    # الأصغر خارجًا؛ مفاتيح الحاسبة بهذا الحجم يحميها دليل الرقم.
-    d_min, d_max = 40.0, min(360.0, 0.52 * min(width, height))
+    # D-302/D-304 حيًّا على v1.30.30 ثم D-372 على v1.30.31: حافة
+    # أفاتار برتقالية بحرف باقية أسفل يسار رغم حدّ 40 — القرص
+    # الفعلي أصغر من 40 أو مقصوص بحافة الإطار فلا يكتمل شكله.
+    # 28 حدٌّ يلتقطه؛ مفاتيح الحاسبة بهذا الحجم يحميها دليل الرقم
+    # داخلها، وطمس أيقونة صغيرة بحرف أهون من كشف هوية (fail-closed).
+    d_min, d_max = 28.0, min(360.0, 0.52 * min(width, height))
     area_lo = 0.42 * 3.14159 / 4 * d_min ** 2 / step ** 2
     area_hi = 1.25 * 3.14159 / 4 * d_max ** 2 / step ** 2
 
@@ -825,17 +828,26 @@ def _avatar_disc_boxes(image, calculator: bool,
                     code == cand):
                 d_s = (w + h) / 2
                 d = d_s * step
+                # قرص مقصوص بحافة الإطار (D-372 أسفل يسار): شكله
+                # ناقص بطبيعته فتُرخى هندسة الاكتمال وحدها، ويبقى
+                # دليل الحرف المتمركز والمحيط المتباين شرطًا.
+                clipped = (x <= 1 or y <= 1 or x + w >= grid_w - 1
+                           or y + h >= grid_h - 1)
                 if not d_min <= d <= d_max:
                     continue
-                if not 0.82 <= w / h <= 1.22:
+                if not (0.55 if clipped else 0.82) <= w / h <= \
+                        (1.8 if clipped else 1.22):
                     continue
-                if not 0.56 <= area / (w * h) <= 0.90:
+                if not (0.45 if clipped else 0.56) <= area / (w * h) \
+                        <= 0.92:
                     continue                    # قرص لا مستطيل/شريط
                 def row_frac(rel: float, rows=rows, h=h, w=w) -> float:
                     return rows[min(h - 1, int(rel * h))] / w
-                if row_frac(0.08) > 0.78 or row_frac(0.92) > 0.78:
+                if not clipped and (row_frac(0.08) > 0.78
+                                    or row_frac(0.92) > 0.78):
                     continue                    # لا تضيّق: زر مدوّر
-                if row_frac(0.22) < 0.70 or row_frac(0.78) < 0.70:
+                if not clipped and (row_frac(0.22) < 0.70
+                                    or row_frac(0.78) < 0.70):
                     continue                    # لا جسم قرص متماسك
                 disc_color = np.median(arr[y:y + h, x:x + w][crop],
                                        axis=0)
@@ -850,14 +862,23 @@ def _avatar_disc_boxes(image, calculator: bool,
                         cx + dx * (w / 2 + 0.26 * d_s),
                         cy + dy * (h / 2 + 0.26 * d_s)))
                 inner = [p for p in inner if p is not None]
-                if len(inner) < 5 or sum(
-                        dist(p, disc_color) > 42 for p in inner) < 6:
+                if len(inner) < (3 if clipped else 5) or sum(
+                        dist(p, disc_color) > 42 for p in inner) < \
+                        (3 if clipped else 6):
                     continue                    # لا محيط متباين
                 surround = np.median(np.array(inner), axis=0)
+                # قرص صغير (<40) على خلفية فاتحة بلا قصّ: أيقونة
+                # اختصار سطح مكتب بحرف، لا أفاتار لوحة اسم/بلاطة
+                # مشارك داكنة (D-372 أسفل يسار على لوحة). الكبير
+                # وال مقصوص والداكن المحيط تُطمس كما هي.
+                if d < 40 and not clipped and float(
+                        0.299 * surround[0] + 0.587 * surround[1]
+                        + 0.114 * surround[2]) > 110:
+                    continue
                 outer_in = [p for p in outer if p is not None]
                 # بلاطة المشارك تمتد حول القرص؛ حلقة الدونات تنتهي
                 # فيختلف ما وراءها عن محيط القرص المزعوم.
-                if outer_in and sum(
+                if not clipped and outer_in and sum(
                         dist(p, surround) <= 55
                         for p in outer_in) < min(5, len(outer_in)):
                     continue
@@ -869,20 +890,24 @@ def _avatar_disc_boxes(image, calculator: bool,
                           > 72) & (rr <= 0.46 * d_s))
                 circle = max(1, int((rr <= 0.46 * d_s).sum()))
                 frac = glyph.sum() / circle
-                if not 0.02 <= frac <= 0.32:
+                if not 0.02 <= frac <= (0.45 if clipped else 0.32):
                     continue
                 if glyph.sum() and (
                         glyph & (rr > 0.40 * d_s)).sum() / glyph.sum() \
-                        > 0.25:
+                        > (0.45 if clipped else 0.25):
                     continue                    # صورة تملأ القرص
                 gys, gxs = np.nonzero(glyph)
                 gw, gh = gxs.max() - gxs.min() + 1, \
                     gys.max() - gys.min() + 1
-                if not (0.16 * d_s <= gw <= 0.80 * d_s
-                        and 0.14 * d_s <= gh <= 0.60 * d_s):
+                # مقصوص: دائرة فحص الحرف تمتد داخل اللوحة المجاورة
+                # فيُحسب لونها حرفًا ويكبر صندوقه (D-372).
+                gw_max, gh_max = (0.95, 0.95) if clipped else (0.80, 0.60)
+                if not (0.16 * d_s <= gw <= gw_max * d_s
+                        and 0.14 * d_s <= gh <= gh_max * d_s):
                     continue
-                if (abs(gxs.mean() - w / 2) > 0.17 * d_s
-                        or abs(gys.mean() - h / 2) > 0.17 * d_s):
+                centre_tol = 0.30 if clipped else 0.17
+                if (abs(gxs.mean() - w / 2) > centre_tol * d_s
+                        or abs(gys.mean() - h / 2) > centre_tol * d_s):
                     continue
                 cols = glyph.sum(axis=0) >= 2
                 clusters, gap = 0, 99
@@ -892,18 +917,18 @@ def _avatar_disc_boxes(image, calculator: bool,
                     gap = 0 if on else gap + 1
                 if clusters > 4:
                     continue                    # نص/نقش لا أحرف أولى
-                # هامش 8٪ لا 3٪: مكوّن التكميم قد يقصّ حافة القرص
-                # المضادة للتعرّج فتبقى هلالية ملوّنة بحرفها (D-302).
+                # هامش 14٪ وبحدّ أدنى 6px: مكوّن التكميم يقصّ حافة
+                # القرص المضادة للتعرّج فتبقى هلالية ملوّنة بحرفها
+                # (D-302 ثم D-372 على v1.30.31 رغم هامش 8٪).
+                pad = max(6.0, 0.14 * d)
                 box = {
                     "text": "", "line": ("avatar-disc", round(cy * step)),
-                    "left": max(0.0, x * step - 0.08 * d),
-                    "top": max(0.0, y * step - 0.08 * d),
-                    "width": min(float(width),
-                                 (x + w) * step + 0.08 * d)
-                    - max(0.0, x * step - 0.08 * d),
-                    "height": min(float(height),
-                                  (y + h) * step + 0.08 * d)
-                    - max(0.0, y * step - 0.08 * d),
+                    "left": max(0.0, x * step - pad),
+                    "top": max(0.0, y * step - pad),
+                    "width": min(float(width), (x + w) * step + pad)
+                    - max(0.0, x * step - pad),
+                    "height": min(float(height), (y + h) * step + pad)
+                    - max(0.0, y * step - pad),
                     "fill": tuple(int(c) for c in surround),
                     "_d": d, "_cx": cx * step, "_cy": cy * step}
                 if any(abs(box["_cx"] - b["_cx"]) < 0.4 * d

@@ -227,7 +227,9 @@ def test_audit_writes_a_line_even_when_the_job_fails(tmp_path, monkeypatch):
     line = json.loads((tmp_path / "central" / audit.AUDIT_FILENAME)
                       .read_text(encoding="utf-8").strip().splitlines()[-1])
     assert line["status"] == "failed"
-    assert line["source_name"] == "درس.mp4"
+    # D-374: الاسم مبصوم في الخام نفسه، لا صريحًا.
+    assert line["source_name"].startswith("sha256:")
+    assert "درس" not in json.dumps(line, ensure_ascii=False)
     assert line["text_left_device"] is False
 
 

@@ -117,12 +117,18 @@ class AuditRecord:
             "user": _identity_hash(_current_user()),
             "host": _identity_hash(_hostname()),
             "os": f"{platform.system()} {platform.release()}",
-            "source_name": clean(self.source_name),
+            # D-374: السطر الخام نفسه في مجلد المهمة يُقرأ كعميل،
+            # فلا مسار ولا اسم ملف صريح فيه أصلًا — بصمة كما التصدير،
+            # لا تنقية عند التصدير وحدها وتاريخ خام باقٍ على القرص.
+            "source_name": (_identity_hash(self.source_name)
+                            if self.source_name else ""),
             "source_type": self.source_type,
             "source_bytes": self.source_bytes,
             "duration_seconds": round(self.duration_seconds, 2),
-            "job_dir": clean(self.job_dir),
-            "outputs": [clean(o) for o in self.outputs],
+            "job_dir": (_identity_hash(self.job_dir)
+                        if self.job_dir else ""),
+            "outputs": [_identity_hash(o) if o else ""
+                        for o in self.outputs],
             "engine": self.engine,
             "model": self.model,
             "text_left_device": self.text_left_device,
@@ -221,6 +227,58 @@ def _last_line_hash(path: Path) -> str:
     return ""
 
 
+def _sanitize_history(path: Path) -> None:
+    """ينقّي سطورًا قديمة خامًا في مكانها عند أول كتابة تالية.
+
+    D-374 على v1.30.31: audit المهمة احتفظ بسطور 1.30.30 بمسارات
+    وأسماء صريحة رغم تنقية التصدير. التاريخ على القرص هو التسريب،
+    فيُعاد كتابته منقّى ببصمات وسلسلة سلامة جديدة؛ سطر تالف يسقط.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return
+    rows = []
+    dirty = False
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except Exception:
+            dirty = True
+            continue
+        if not isinstance(row, dict):
+            dirty = True
+            continue
+        clean = _sanitize_export_row(row)
+        # التصدير يعمّم أسماء المزوّدين؛ السجل الداخلي يبقيها للامتثال.
+        for key in ("cloud_providers", "permitted_providers"):
+            if key in row:
+                clean[key] = row[key]
+        if any(clean.get(k) != row.get(k) for k in
+               ("user", "host", "source_name", "job_dir", "outputs",
+                "error")):
+            dirty = True
+        rows.append(clean)
+    if not dirty:
+        return
+    import hashlib
+
+    prev = ""
+    out = []
+    for row in rows:
+        row = {k: v for k, v in row.items()
+               if k not in ("prev_hash", "line_hash")}
+        row["prev_hash"] = prev
+        canonical = json.dumps(row, ensure_ascii=False, sort_keys=True)
+        row["line_hash"] = hashlib.sha256(
+            canonical.encode("utf-8")).hexdigest()
+        prev = row["line_hash"]
+        out.append(json.dumps(row, ensure_ascii=False))
+    tmp = path.with_suffix(".jsonl.tmp")
+    tmp.write_text("\n".join(out) + ("\n" if out else ""), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def _append_line(directory: Path, payload: dict) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     try:
@@ -230,6 +288,9 @@ def _append_line(directory: Path, payload: dict) -> Path:
     path = directory / AUDIT_FILENAME
     if path.is_file() and path.stat().st_size >= MAX_AUDIT_BYTES:
         os.replace(path, directory / "audit.1.jsonl")
+        _sanitize_history(directory / "audit.1.jsonl")
+    elif path.is_file():
+        _sanitize_history(path)
     import hashlib
     body = dict(payload)
     body["prev_hash"] = _last_line_hash(path)
