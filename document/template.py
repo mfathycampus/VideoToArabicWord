@@ -597,10 +597,7 @@ def add_figure_index(document: Document, theme: Theme,
             _normalize_entries(entries), 1):
         _index_entry(document, theme, text, bookmark, index)
 
-    if compact:
-        generated.paragraph_format.space_after = Pt(10)
-    else:
-        document.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+    document.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
 
 
 def add_sequence_number(paragraph, identifier: str, theme: Theme,
