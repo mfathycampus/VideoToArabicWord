@@ -789,7 +789,9 @@ def _avatar_disc_boxes(image, calculator: bool,
     width, height = image.width, image.height
     if min(width, height) < 200:
         return []
-    step = 2 if min(width, height) >= 500 else 1
+    # خطوة 2 كانت تُسقط أقراصًا صغيرة بحسب زوجية موضعها (32 يفشل
+    # و36/28 ينجحان)؛ الدقة الكاملة حتى 900px، والتنصيف للكبير فقط.
+    step = 2 if min(width, height) >= 900 else 1
     arr = np.asarray(image)[::step, ::step].astype(np.int16)
     grid_h, grid_w = arr.shape[:2]
     # D-302/D-304 حيًّا على v1.30.30 ثم D-372 على v1.30.31: حافة
