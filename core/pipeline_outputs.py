@@ -867,6 +867,18 @@ class OutputsMixin:
         except Exception:                               # noqa: BLE001
             pass
         keyframes = self._withhold_sensitive(keyframes)
+        # بوابة التمويه الصلبة عند باب المخرج نفسه (2026-12-28):
+        # لقطات مستأنفة لم تمر ببوابة _run_ocr في هذه الجولة
+        # (بلا ختم بصمة مطابق) تُعاد قراءتها الآن قبل أي تخطيط أو
+        # إرسال أو تصيير؛ تسريب مقروء يمنع المخرج كله.
+        if anonymize and images_dir:
+            from video.masking_gate import sanitize_ocr_text, verify_final_frames
+
+            for kf in keyframes:
+                if getattr(kf, "ocr_text", ""):
+                    kf.ocr_text = sanitize_ocr_text(kf.ocr_text)
+            verify_final_frames(keyframes, Path(images_dir),
+                                strict_missing=False)
         try:
             from ai.providers import set_response_dump_dir
 

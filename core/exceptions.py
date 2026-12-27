@@ -109,3 +109,9 @@ class AuditLogUnavailableError(EnvironmentError):
 class RecordingToolDownloadError(NetworkError):
     error_code = "E5001"
     """تعذّر تنزيل أداة التسجيل أو فشل التحقق من سلامتها."""
+
+
+class MaskingGateError(DocumentGenerationError):
+    error_code = "E8003"
+    """بوابة التمويه الصلبة: بيان حساس ما زال مقروءًا في لقطة نهائية
+    بعد التمويه، فمُنع خروج المخرج كله (أمر محمد 2026-12-28)."""

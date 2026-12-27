@@ -752,6 +752,30 @@ class MediaStagesMixin:
                     kf.privacy_scanned = False
                     kf.redacted = False
                     kf.redaction_algorithm = ""
+        # بوابة التمويه الصلبة (2026-12-28): تنقية ocr_text بالكاشف
+        # نفسه قبل حفظه بمجلد العميل (B1 «سات»)، ثم فحص OCR أخير
+        # على بايتات كل لقطة خارجة بعد تمويهها — تسريب واحد يمنع
+        # خروج المخرج كله مسميًا اللقطة والسبب (Q10). البوابة على
+        # وعد إخفاء الأسماء؛ إطفاؤه صراحةً اختيار المستخدم إظهارها.
+        from video.masking_gate import sanitize_ocr_text
+
+        for kf in keyframes:
+            if kf.ocr_text:
+                kf.ocr_text = sanitize_ocr_text(kf.ocr_text)
+        if getattr(self.config.document, "anonymize_names", False):
+            from video.masking_gate import verify_final_frames
+
+            exit_bound = [kf for kf in keyframes
+                          if kf.privacy_scanned and not kf.sensitive
+                          and not kf.redaction_failed
+                          and not kf.ocr_inconclusive]
+            checked = verify_final_frames(
+                exit_bound, images_dir,
+                cancel_check=cancel_token.raise_if_cancelled)
+            if checked:
+                logger.info(
+                    f"بوابة التمويه: أُعيدت قراءة {checked} لقطة نهائية "
+                    "بعد التمويه وخلت من اسم/رقم/بريد/هاتف حساس.")
         if not self.config.frames.enable_ocr:
             # D-234 (T-60 على v1.30.29): مفتاح OCR مطفأً كان بلا أثر
             # — القراءة تجري لفحص الخصوصية/الصياغة فيبقى نصّها
