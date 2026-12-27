@@ -49,6 +49,22 @@ def test_gate_scan_catches_q10_name_and_id_leaks():
     assert "identifier" in {h.kind for h in id_hits}
 
 
+def test_gate_scan_calculator_rows_are_not_grouped_id():
+    """صفوف حاسبة منفصلة (789/456/123) ليست هوية مجمّعة من 9 خانات
+    ولو حملت معرّف سطر OCR واحدًا؛ الهوية المجمّعة في سطر بصري
+    واحد تبقى محجوبة."""
+    from video.masking_gate import scan_final_text
+
+    rows = [_word("789", 90, 420), _word("456", 90, 480),
+            _word("123", 90, 540), _word("0", 90, 600)]
+    assert scan_final_text("789 456 123 0", rows) == []
+
+    same_row = [_word("1000", 10, 100), _word("0000", 120, 100),
+                _word("001", 230, 100)]
+    hits = scan_final_text("1000 0000 001", same_row)
+    assert "identifier" in {h.kind for h in hits}
+
+
 def test_gate_scan_catches_email_phone_arabic_label():
     from video.masking_gate import scan_final_text
 

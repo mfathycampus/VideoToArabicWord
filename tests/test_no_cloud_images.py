@@ -107,9 +107,16 @@ def _host(monkeypatch, fake):
 
     class Host(OutputsMixin):
         def __init__(self):
+            from document.planner import TimelinePlanner
+
             self.config = AppConfig()
             self.config.rewrite.enabled = True
             self.config.rewrite.send_images = True   # إعداد محفوظ قديم
+            self.planner = TimelinePlanner(
+                section_minutes=self.config.document.section_minutes,
+                paragraph_max_chars=self.config.document.paragraph_max_chars,
+                adaptive_sections=self.config.document.adaptive_sections,
+                screen_text_titles=self.config.document.screen_text_titles)
 
     class Meta:
         has_video = True
@@ -119,7 +126,13 @@ def _host(monkeypatch, fake):
 
 
 def test_silent_recording_cloud_plan_from_ocr_text_only(tmp_path, monkeypatch):
-    """بلا صوت + سحابة: الخطة من نص OCR وحده، وبلا أي صورة في الطلب."""
+    """بلا صوت + مزوّد مُدار: Q9 صفر خصم — لا يُستدعى المزوّد أصلًا،
+    والخطة محلية من اللقطات ونص الشاشة، وبلا أي صورة تخرج."""
+    # بوابة التمويه تعيد قراءة اللقطة النهائية بـOCR قبل التخطيط:
+    # تُحقن قراءة نظيفة بدل Tesseract حقيقي غائب في CI على Windows.
+    import video.ocr as ocr_module
+    monkeypatch.setattr(ocr_module, "extract_text_and_words",
+                        lambda _path, timeout_seconds=20.0: ("", []))
     frames = _frames(tmp_path, 2)
     for frame, text in zip(frames, ["Admin | Lesson Feedback",
                                     "اختر المدرسة ثم احفظ"]):
@@ -138,11 +151,14 @@ def test_silent_recording_cloud_plan_from_ocr_text_only(tmp_path, monkeypatch):
         _transcript([]), frames, tmp_path / "ملف.mp4", meta,
         lambda *a: None, images_dir=tmp_path)
     assert not plan.generated_by.endswith("+vision")
-    assert fake.calls, "لم يُستدعَ المزوّد النصي"
-    assert all(isinstance(call[1], str) for call in fake.calls)
-    sent = "\n".join(call[1] for call in fake.calls)
-    assert "Lesson Feedback" in sent          # نص الشاشة وصل
-    assert "base64" not in sent and "QUJD" not in sent
+    assert fake.calls == [], "صامت + مُدار = صفر استدعاء وصفر خصم (Q9)"
+    plan_text = "\n".join(
+        [plan.abstract or ""]
+        + [section.title for section in plan.sections]
+        + [block.text + " " + (block.caption or "")
+           for section in plan.sections for block in section.blocks])
+    assert "اختر المدرسة" in plan_text        # نص الشاشة في الخطة محليًا
+    assert "base64" not in plan_text and "QUJD" not in plan_text
 
 
 def test_screen_text_needed_when_rewrite_enabled():

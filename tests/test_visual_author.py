@@ -271,6 +271,11 @@ def test_pipeline_cloud_is_text_only_even_when_redacted(tmp_path, monkeypatch):
     from core.pipeline_outputs import OutputsMixin
 
     frames = _frames(tmp_path, 2)
+    # بوابة التمويه تعيد قراءة اللقطة النهائية بـOCR قبل التخطيط:
+    # تُحقن قراءة نظيفة بدل Tesseract حقيقي غائب في CI على Windows.
+    import video.ocr as ocr_module
+    monkeypatch.setattr(ocr_module, "extract_text_and_words",
+                        lambda _path, timeout_seconds=20.0: ("", []))
     text_reply = {"title": "قسم", "summary": "", "paragraphs": ["فقرة مكتوبة."]}
     fake = FakeVision([text_reply] * 5)
     fake.info = ProviderInfo(name="anthropic", label_ar="x", is_local=False,

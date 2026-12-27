@@ -142,6 +142,38 @@ def _clean(text: str) -> str:
     return _BIDI.sub("", text or "")
 
 
+def _rows_by_geometry(words: List[dict]) -> List[dict]:
+    """يعيد ترقيم أسطر الكلمات بمواضعها الرأسية قبل فحص المجموعات.
+
+    ``find_sensitive_boxes`` يجمّع الأرقام المتتالية داخل «سطر» واحد:
+    صفوف حاسبة منفصلة (789/456/123 في ثلاثة صفوف) بمعرّف سطر واحد
+    خاطئ صارت «هوية مجمّعة» من 9 خانات فحُجبت لقطة نظيفة. الهوية
+    المجمّعة تسكن سطرًا بصريًا واحدًا؛ فالتجميع بالهندسة (مركز رأسي
+    متقارب) هو المعيار، ومعرّف OCR وحده لا يُصدَّق إن خالف المواضع.
+    كلمات بلا مواضع رقمية تبقى كما هي.
+    """
+    try:
+        items = sorted(
+            words,
+            key=lambda w: (float(w["top"]) + float(w["height"]) / 2,
+                           float(w["left"])))
+    except (KeyError, TypeError, ValueError):
+        return words
+    row_of: dict = {}
+    centres: List[float] = []
+    for word in items:
+        centre = float(word["top"]) + float(word["height"]) / 2
+        tolerance = max(8.0, 0.6 * float(word["height"]))
+        if centres and abs(centre - centres[-1]) <= tolerance:
+            row_of[id(word)] = len(centres) - 1
+        else:
+            centres.append(centre)
+            row_of[id(word)] = len(centres) - 1
+    # ترتيب OCR الأصلي داخل الصف يبقى (عربي RTL)؛ يتغيّر معرّف
+    # السطر وحده ليوافق المواضع.
+    return [{**word, "line": (0, 0, row_of[id(word)])} for word in words]
+
+
 def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
                     ) -> List[GateHit]:
     """يفحص نص لقطة نهائية (وكل كلمات OCR) بحثًا عن بيان حساس ظاهر.
@@ -209,7 +241,8 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         try:
             from video.sensitive import find_sensitive_boxes
 
-            _boxes, counts, _tokens = find_sensitive_boxes(list(words))
+            _boxes, counts, _tokens = find_sensitive_boxes(
+                _rows_by_geometry(list(words)))
             for kind in counts:
                 if kind in ("id_row", "grouped_id", "labelled_value",
                             "otp"):
