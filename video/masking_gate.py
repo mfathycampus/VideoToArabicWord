@@ -259,15 +259,44 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         if any(is_identifier(token.strip(".,:;()[]"))
                for token in haystack.split()):
             add("identifier")
-    # اسم شخص بقواعد الكاشف القائم (عربي/لاتيني) على النص النهائي.
+    # اسم شخص سطرًا سطرًا بقواعد عالية الثقة: detect_person_names
+    # على النص كله عدّ «Water Cycle Evaporation» (عنوان + بداية
+    # سطر) اسمًا فحجب مخرجات نظيفة في CI — البوابة تمنع المخرج
+    # كله فلا تحتمل هذا الاتساع. looks_like_person_name يشترط
+    # اسمًا أول معروفًا أو سلسلة عربية أو سطر اسم حقيقيًا.
     try:
-        from video.sensitive import detect_person_names
+        from video.redact import looks_like_person_name
 
-        if detect_person_names(body) or (
-                word_text and detect_person_names(word_text)):
+        lines = body.splitlines()
+        if word_text:
+            lines.append(word_text)
+        if any(looks_like_person_name(line) for line in lines
+               if line.strip()):
             add("person_name")
     except Exception:                               # noqa: BLE001
         logger.warning("بوابة التمويه: تعذّر كشف أسماء الأشخاص.")
+    # شريط دور قصير: وسم دور عربي ملاصق لشطر اسم («المقدمة سات»/
+    # «سات المقدمة» B1) في سطر قصير. «المقدمة في الفيزياء» عنوان
+    # درس: ما بعد الوسم حرف جر فلا يُحجب.
+    role_labels = {"المقدم", "المقدمة", "المتحدث", "المتحدثة",
+                   "المحاضر", "المحاضرة", "المشارك", "المشاركة",
+                   "المضيف", "المضيفة", "الضيف", "الضيفة"}
+    ar_stop = {"في", "من", "إلى", "على", "عن", "أن", "إن", "ما",
+               "لا", "هو", "هي", "كان", "مع", "بعد", "قبل", "عند",
+               "بين", "غير", "كل", "أي", "الأول", "الأولى", "الثاني",
+               "الثانية", "الدرس", "الفصل", "المادة", "الوحدة"}
+    for line in body.splitlines():
+        tokens = [t.strip(".,:;()[]|") for t in line.split()]
+        if not 2 <= len(tokens) <= 3:
+            continue
+        for index, token in enumerate(tokens):
+            if token not in role_labels:
+                continue
+            neighbours = [tokens[j] for j in (index - 1, index + 1)
+                          if 0 <= j < len(tokens)]
+            if any(len(n) >= 3 and n not in ar_stop
+                   and n not in role_labels for n in neighbours):
+                add("labelled_name")
     return hits
 
 
