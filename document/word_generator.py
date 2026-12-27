@@ -176,11 +176,17 @@ class DocumentGenerator:
             # نوع المستند («دليل إجرائي مصوّر») في شريط الغلاف بدل عبارة
             # عامّة، ولا يتكرّر سطرًا تحت العنوان.
             cover_kwargs["kicker"] = plan.subtitle
+        # مستند قصير: غلاف صفحة كاملة + جسم صفحة = صفحتان شبه
+        # فارغتين من ثلاث (D-372 عينة 36ث، D-373 دليل 4 خطوات).
+        body_height = sum(self._estimated_height_inches(sec)
+                          for sec in plan.sections)
+        compact_cover = body_height <= 7.5 and len(plan.sections) <= 4
         add_cover_page(
             document, self.theme,
             title=plan.title,
             subtitle="" if cover_kwargs else plan.subtitle,
-            facts=self._cover_facts(plan, metadata), **cover_kwargs)
+            facts=self._cover_facts(plan, metadata),
+            compact=compact_cover, **cover_kwargs)
         # الغلاف بلا رأس ولا تذييل: شعارٌ صغير ورقم «صفحة 1 من 8» فوق
         # الشعار الكبير والعنوان يجعلان الغلاف صفحةً عادية.
         document.sections[0].different_first_page_header_footer = True
@@ -444,7 +450,8 @@ class DocumentGenerator:
             # القابلة للطباعة (~9.5 بوصة)؛ والقسم القصير يتدفق بعد
             # سابقه وعنوانه مربوط بمحتواه بـkeepNext كما كان.
             section_height = self._estimated_height_inches(section)
-            if section.level == 1 and toc_number > 0 and page_fill >= 7.0:
+            if (section.level == 1 and toc_number > 0
+                    and page_fill >= 8.2 and section_height >= 2.0):
                 heading.paragraph_format.page_break_before = True
                 page_fill = section_height
             else:
@@ -472,13 +479,15 @@ class DocumentGenerator:
 
             if section.summary:
                 lead = document.add_paragraph(style=LEAD)
-                set_paragraph_rtl(lead)
+                if dominant_direction(section.summary) == "rtl":
+                    set_paragraph_rtl(lead)
+                else:
+                    set_paragraph_ltr(lead)
                 # العنوان مربوط بالملخص، والملخص مربوط بأول كتلة:
                 # بلا هذا يبقى العنوان وملخصه أسفل صفحة والخطوات في التالية.
                 lead.paragraph_format.keep_with_next = bool(section.blocks)
-                style_arabic_run(lead.add_run(section.summary),
-                                 self.theme.font, self.theme.body_pt + 1,
-                                 color=self.theme.muted)
+                add_mixed_text(lead, section.summary, self.theme.font,
+                               self.theme.body_pt + 1, color=self.theme.muted)
 
             # قسم فيه شكلان فأكثر: سقف ارتفاع أصغر لكل شكل حتى لا
             # يُدفع الثاني وحده لصفحة تالية ويترك نصف صفحة أبيض
@@ -516,24 +525,35 @@ class DocumentGenerator:
                 elif block.kind == "bullets":
                     for item in block.bullets:
                         bullet = document.add_paragraph(style="List Bullet")
-                        set_paragraph_rtl(bullet)
+                        if dominant_direction(item) == "rtl":
+                            set_paragraph_rtl(bullet)
+                        else:
+                            set_paragraph_ltr(bullet)
                         bullet.paragraph_format.keep_together = True
                         bullet.paragraph_format.widow_control = True
-                        style_arabic_run(bullet.add_run(item), self.theme.font,
-                                         self.theme.body_pt)
+                        add_mixed_text(bullet, item, self.theme.font,
+                                       self.theme.body_pt)
                 elif block.kind == "quote":
                     quote = document.add_paragraph(style=LEAD)
-                    set_paragraph_rtl(quote)
+                    if dominant_direction(block.text) == "rtl":
+                        set_paragraph_rtl(quote)
+                    else:
+                        set_paragraph_ltr(quote)
                     quote.paragraph_format.left_indent = Inches(0.35)
                     quote.paragraph_format.keep_together = True
-                    style_arabic_run(quote.add_run(f"«{block.text}»"),
-                                     self.theme.font, self.theme.body_pt,
-                                     italic=True, color=self.theme.muted)
+                    add_mixed_text(quote, f"«{block.text}»",
+                                   self.theme.font, self.theme.body_pt,
+                                   italic=True, color=self.theme.muted)
                 elif block.text:
+                    # نص إنجليزي في فقرة RTL قسرًا انكسر ترقيمه وترتيبه
+                    # بصريًا (D-372)؛ الاتجاه من النص نفسه.
                     paragraph = document.add_paragraph(style=BODY)
-                    set_paragraph_rtl(paragraph)
-                    style_arabic_run(paragraph.add_run(block.text),
-                                     self.theme.font, self.theme.body_pt)
+                    if dominant_direction(block.text) == "rtl":
+                        set_paragraph_rtl(paragraph)
+                    else:
+                        set_paragraph_ltr(paragraph)
+                    add_mixed_text(paragraph, block.text, self.theme.font,
+                                   self.theme.body_pt)
         return missing
 
     def _review_mark(self, paragraph) -> None:
@@ -556,7 +576,12 @@ class DocumentGenerator:
         اسم الزرّ اللاتيني سليم الترتيب داخل الجملة العربية.
         """
         paragraph = document.add_paragraph(style=BODY)
-        set_paragraph_rtl(paragraph)
+        # خطوة إنجليزية: فقرة LTR فيظهر «1.» يسارًا سليمًا لا «.1»
+        # مقلوبًا في فقرة RTL (D-372 نص إنجليزي بترقيم مكسور).
+        if dominant_direction(text) == "rtl":
+            set_paragraph_rtl(paragraph)
+        else:
+            set_paragraph_ltr(paragraph)
         fmt = paragraph.paragraph_format
         fmt.space_before = Pt(3)
         fmt.space_after = Pt(5)

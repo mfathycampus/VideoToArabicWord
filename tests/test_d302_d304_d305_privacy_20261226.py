@@ -166,7 +166,7 @@ def _manifest(job_dir: Path, sensitive):
     (job_dir / "keyframes.json").write_text(json.dumps({"keyframes": [{
         "filename": "0001.jpg", "privacy_scanned": True,
         "redacted": False, "sensitive": sensitive,
-        "redaction_algorithm": "12.0.0", "checksum": "0" * 16,
+        "redaction_algorithm": "13.0.0", "checksum": "0" * 16,
     }]}), encoding="utf-8")
 
 
@@ -211,7 +211,7 @@ def test_d305_withheld_safe_text_attached_in_main_path():
     frame = SimpleNamespace(
         timestamp=65.0, sensitive=["faces"], privacy_scanned=True,
         redacted=True, redaction_failed=False, ocr_inconclusive=False,
-        redaction_algorithm="12.0.0", ocr_text="صندوق الطوارئ")
+        redaction_algorithm="13.0.0", ocr_text="صندوق الطوارئ")
     kept = host._withhold_sensitive([frame])
     assert kept == []
     plan = _plan_with_figure("")

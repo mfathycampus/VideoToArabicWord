@@ -203,6 +203,7 @@ def style_ltr_run(
     size_pt: Optional[float] = None,
     bold: bool = False,
     color: Optional[RGBColor] = None,
+    italic: bool = False,
 ) -> None:
     """يضبط run يحمل محتوى لاتينيًا/رقميًا داخل فقرة عربية.
 
@@ -227,6 +228,7 @@ def style_ltr_run(
             existing.set(qn("w:val"), half_points)
 
     run.bold = bold
+    run.italic = italic
     if bold:
         rPr.get_or_add_bCs()
     if color is not None:
@@ -291,6 +293,7 @@ def add_mixed_text(
     size_pt: Optional[float] = None,
     bold: bool = False,
     color: Optional[RGBColor] = None,
+    italic: bool = False,
 ) -> None:
     """يكتب نصًا مختلطًا في الفقرة كـ runs موجّهة، بلا محارف مضافة.
 
@@ -300,9 +303,11 @@ def add_mixed_text(
     for segment, is_arabic in split_by_direction(text):
         run = paragraph.add_run(segment)
         if is_arabic:
-            style_arabic_run(run, font_name, size_pt, bold=bold, color=color)
+            style_arabic_run(run, font_name, size_pt, bold=bold,
+                             italic=italic, color=color)
         else:
-            style_ltr_run(run, font_name, size_pt, bold=bold, color=color)
+            style_ltr_run(run, font_name, size_pt, bold=bold,
+                          italic=italic, color=color)
 
 
 def split_by_direction(text: str) -> list[tuple[str, bool]]:
