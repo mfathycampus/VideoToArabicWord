@@ -23,6 +23,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Callable, Iterable, Optional
@@ -310,15 +311,48 @@ def _derived_is_safe(images_dir: Path, filename: str, manifest: dict, *,
                            anonymize=anonymize, withhold=withhold))
 
 
+def _withheld_screen_text_note(block, entry, *, anonymize: bool):
+    """كتلة ملاحظة بنص شاشة لقطة محجوبة، أو ``None`` إن لم يثبت أمانه.
+
+    النص وحده لا الصورة: يشترط بيانًا يثبت فحص اللقطة، وحساسية ليست
+    شاشة دخول/أسماء طلاب (نصّهما هو التسريب نفسه)، ونصًّا باقيًا بعد
+    تنقية اليوم. وجه/شبكة اجتماع في الصورة لا يمنعان نصًّا منقّى.
+    """
+    if entry is None or not entry.get("privacy_scanned"):
+        return None
+    sensitive = {str(s) for s in (entry.get("sensitive") or [])}
+    if sensitive & {"login", "student_names"}:
+        return None
+    text = scrub_value(getattr(block, "ocr_text", "") or "",
+                       detect_names=anonymize).strip()
+    if not text:
+        return None
+    stamp = block.timestamp
+    when = (f" عند {int(stamp) // 60:02d}:{int(stamp) % 60:02d}"
+            if stamp is not None else "")
+    return block.model_copy(update={
+        "kind": "note",
+        "text": f"نص الشاشة{when} (حُجبت اللقطة): {text}",
+        "image_filename": None, "image_id": None,
+        "caption": "", "ocr_text": ""})
+
+
 def gate_plan_figures(plan, job_dir: Path, images_dir: Path, *,
                       anonymize: bool, withhold: bool,
-                      manifest_required: bool = True):
+                      manifest_required: bool = True,
+                      show_screen_text: bool = False):
     """نسخة خطة بلا لقطات غير آمنة. يعيد ``(plan, dropped)``.
 
     ``manifest_required`` (إعادة بناء/دمج/مهمة كاملة): غياب البيان أو
     تلفه يحجب كل اللقطات متى فُعّلت الحماية — إغلاق fail-open. بدونه
     (مصدّر مباشر بلا مهمة، كدليل «سجّلني») يُفرض البيان إن وُجد فقط،
     وتبقى حراسة المسار/الرابط/EXIF في المصدّرات نفسها.
+
+    ``show_screen_text`` (D-305): مفتاح إظهار نص الشاشة كان بلا أثر
+    متى حُجبت اللقطة، لأن النص يعيش داخل كتلة الشكل المحذوفة. لقطة
+    محجوبة نصّها مفحوص ومنقّى (بيان يثبت الفحص، وليست شاشة دخول/
+    أسماء طلاب) تتحول كتلة ملاحظة بنص الشاشة وحده — الصورة محجوبة
+    والمفتاح له أثر متسق في كل صيغة تمرّ بهذه البوابة.
     """
     if plan is None:
         return None, 0
@@ -351,6 +385,11 @@ def gate_plan_figures(plan, job_dir: Path, images_dir: Path, *,
                     dropped += 1
                     if block.image_id is not None:
                         dropped_ids.append(block.image_id)
+                    note = _withheld_screen_text_note(
+                        block, entry, anonymize=anonymize) \
+                        if show_screen_text else None
+                    if note is not None:
+                        kept.append(note)
                     continue
                 block.image_filename = Path(block.image_filename).name
             kept.append(block)
@@ -530,9 +569,10 @@ def sanitized_output_stem(stem: str, *, anonymize: bool = True) -> str:
     if not anonymize:
         return stem
     cleaned = scrub_value(stem)
-    for placeholder in ("[اسم محذوف]", "[بريد محذوف]", "[رقم محذوف]",
-                        "[سر محذوف]", "[مسار محذوف]", "[رمز محذوف]"):
-        cleaned = cleaned.replace(placeholder, "محذوف")
+    # D-328: علامة الحجب نفسها لا تخرج في اسم ملف العميل (انتهى اسم
+    # SCORM حيًا «-محذوف.scorm.zip»). تُحذف العلامة وفواصلها المعلّقة
+    # كليًا بدل استبدالها بكلمة «محذوف».
+    cleaned = re.sub(r"[\s\-_]*\[[^\]]*محذوف[^\]]*\][\s\-_]*", " ", cleaned)
     cleaned = " ".join(cleaned.split()).strip(" .-_")
     return cleaned or "دليل"
 

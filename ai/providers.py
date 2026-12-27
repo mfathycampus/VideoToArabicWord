@@ -19,7 +19,7 @@ import time
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional, Union
 
 from core.exceptions import AppBaseException
@@ -928,6 +928,23 @@ class OllamaProvider(LLMProvider):
         return message
 
 
+def _compat_privacy_note(base: str, *, vision: bool, is_local: bool) -> str:
+    """رسالة حدود D-336: تذكر اللقطات صراحة إن فُعّلت قراءة الصور.
+
+    التفعيل لا يلغي قرار النص-فقط للسحابة: لقطات الشاشة لا تُرسل إلى
+    خادم سحابي أبدًا (``reject_cloud_images``)؛ القراءة المرئية تعمل
+    لخادم الجهة المحلي على الجهاز نفسه وحده.
+    """
+    if vision and is_local:
+        return ("⚠ يُرسل نص التفريغ ولقطات الشاشة إلى خادم الجهة المحلي "
+                "على جهازك لأنك فعّلت «النموذج يقرأ الصور» صراحة.")
+    if vision:
+        return (base + " «النموذج يقرأ الصور» مفعّل بقرارك الصريح، لكن "
+                "لقطات الشاشة لا تُرسل إلى خادم سحابي؛ يُرسل النص فقط "
+                "وتُقرأ الصور محليًا.")
+    return base + " الصور لا تُرسل؛ النص فقط."
+
+
 class OpenAICompatibleProvider(LLMProvider):
     """أي خدمة تتبع واجهة OpenAI (OpenAI، Groq، Together، خادم محلي…).
 
@@ -946,19 +963,22 @@ class OpenAICompatibleProvider(LLMProvider):
     def __init__(self, model: str = "gpt-4o-mini",
                  base_url: str = "https://api.openai.com/v1",
                  api_key_env: str = "OPENAI_API_KEY",
-                 api_key: str = "", vision: bool = True) -> None:
+                 api_key: str = "", vision: bool = False) -> None:
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.api_key_env = api_key_env
-        if is_loopback_url(self.base_url):
-            # خادم متوافق على الجهاز نفسه لا يغادر الجهاز؛ تصنيفه
-            # سحابيًا يجعل السجل يكذب تشدّدًا.
-            from dataclasses import replace
-            self.info = replace(type(self).info, is_local=True)
         self._explicit_key = api_key.strip()
-        #: 1.21.0: من الواجهة («النموذج يقرأ الصور»). نموذجٌ نصّيّ كان يرفض
-        #: الطلب المرئي بخطأ؛ الآن يسقط إلى الصياغة النصّية مباشرةً.
+        #: 1.21.0: من الواجهة («النموذج يقرأ الصور»). D-336: افتراضيًا
+        #: معطّل، ولا يصل مفعّلًا إلا بتأكيد صريح (provider_from_settings).
         self.supports_vision = bool(vision)
+        is_local = is_loopback_url(self.base_url)
+        # خادم متوافق على الجهاز نفسه لا يغادر الجهاز؛ تصنيفه سحابيًا
+        # يجعل السجل يكذب تشدّدًا. ورسالة الحدود تذكر اللقطات إن فُعّلت.
+        self.info = replace(
+            type(self).info, is_local=is_local,
+            privacy_note=_compat_privacy_note(
+                type(self).info.privacy_note,
+                vision=self.supports_vision, is_local=is_local))
         #: بعض النماذج الأحدث ترفض ``max_tokens`` وتطلب ``max_completion_tokens``
         #: (ولا تقبل ``temperature``). يُكتشف من أوّل رفض ويُتذكَّر.
         self._new_token_param = False
@@ -1099,12 +1119,16 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
 
     def __init__(self, endpoint: str = "", deployment: str = "",
                  api_version: str = "", api_key: str = "",
-                 api_key_env: str = "AZURE_OPENAI_API_KEY", vision: bool = True) -> None:
+                 api_key_env: str = "AZURE_OPENAI_API_KEY", vision: bool = False) -> None:
         super().__init__(model=deployment, base_url=endpoint,
                          api_key_env=api_key_env, api_key=api_key, vision=vision)
         # Azure سحابي دائمًا: عنوان loopback نظري لا يجعله محليًّا،
         # والأب كان يستبدل info بنسخة محلية عند loopback.
-        self.info = type(self).info
+        self.info = replace(
+            type(self).info,
+            privacy_note=_compat_privacy_note(
+                type(self).info.privacy_note,
+                vision=self.supports_vision, is_local=False))
         self.api_version = api_version.strip() or self.DEFAULT_API_VERSION
 
     def _endpoint(self) -> str:
@@ -1221,7 +1245,7 @@ def provider_choices(managed_allowed: bool) -> tuple:
 def build_provider(name: str, model: str = "", base_url: str = "",
                    api_key_env: str = "", api_key: str = "",
                    workspace_id: str = "", *, api_version: str = "",
-                   vision: bool = True) -> LLMProvider:
+                   vision: bool = False) -> LLMProvider:
     if name == "anthropic":
         return AnthropicProvider(model=model, base_url=base_url,
                                  api_key_env=api_key_env or "ANTHROPIC_API_KEY",
@@ -1647,4 +1671,8 @@ def provider_from_settings(settings) -> "LLMProvider":
         base_url=settings.base_url, api_key_env=settings.api_key_env,
         api_key=settings.api_key, workspace_id=getattr(settings, "workspace_id", ""),
         api_version=getattr(settings, "api_version", ""),
-        vision=getattr(settings, "model_supports_images", True))
+        # D-336 fail-closed عند حدود البناء أيضًا: حالة مفعّلة في الذاكرة
+        # أو ملف قديم بلا تأكيد صريح لا تفتح قراءة الصور.
+        vision=bool(getattr(settings, "model_supports_images", False)
+                    and getattr(settings,
+                                "model_supports_images_confirmed", False)))

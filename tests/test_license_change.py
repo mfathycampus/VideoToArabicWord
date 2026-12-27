@@ -89,8 +89,9 @@ def _enter(monkeypatch, code, confirm=None):
         def question(*a, **k):
             asked.append(a[2])
             return confirm
-        monkeypatch.setattr(QMessageBox, "question", question)
-    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+        monkeypatch.setattr("ui.license_dialog.arabic_question", question)
+    monkeypatch.setattr("ui.license_dialog.arabic_information",
+                        lambda *a, **k: None)
 
     def run(dialog):
         dialog.code_input.setText(code)
@@ -126,11 +127,11 @@ def test_shorter_code_needs_confirmation(qapp, licensed, monkeypatch, tmp_path):
 
     app_gate.install_lease(app_gate.fetch_lease("VTAW-SOLO"))
     window = _window(tmp_path, monkeypatch)
-    asked = _enter(monkeypatch, "VTAW-SHORT", confirm=QMessageBox.StandardButton.No)
+    asked = _enter(monkeypatch, "VTAW-SHORT", confirm=False)
     window.change_license_code()
     assert asked and app_gate.current_code() == "VTAW-SOLO"   # رُفض ⇒ بقي الحالي
 
-    _enter(monkeypatch, "VTAW-SHORT", confirm=QMessageBox.StandardButton.Yes)
+    _enter(monkeypatch, "VTAW-SHORT", confirm=True)
     window.change_license_code()
     assert app_gate.current_code() == "VTAW-SHORT"
     window.close()

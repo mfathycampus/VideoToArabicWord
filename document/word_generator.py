@@ -101,15 +101,17 @@ def _set_alt_text(picture, alt: str) -> None:
     فارغ. وWord يعرض حينها «لا يوجد نص بديل» في مدقّق إمكانية الوصول
     المدمج فيه، وهو أوّل ما يشغّله مسؤول الامتثال في أي مؤسسة.
 
-    ``title`` يُكتب أيضًا: بعض قارئات الشاشة القديمة تقرؤه بدل
-    ``descr``، وكتابته لا تكلّف شيئًا.
+    ‏D-323: ``descr`` فقط بلا ``title`` — كتابتهما بالنص نفسه جعلت
+    شجرة وصول Word تقرأ اسم كل صورة مرتين (مثبت حيًا 5/5 على
+    v1.30.30). أي ``title`` قائم يُحذف حتى لا يبقى التكرار من قالب.
     """
     if not alt:
         return
     try:
         doc_pr = picture._inline.docPr
         doc_pr.set("descr", alt)
-        doc_pr.set("title", alt[:120])
+        if doc_pr.get("title") is not None:
+            del doc_pr.attrib["title"]
     except Exception:
         # النصّ البديل لا يستحقّ إسقاط مستند. بنية python-docx الداخلية
         # قد تتغيّر بين الإصدارات، والمستند بلا بديل أفضل من لا مستند.
@@ -218,6 +220,14 @@ class DocumentGenerator:
                      if b.image_id is not None), 1)])
 
         self._add_abstract(document, plan)
+        # D-306: صفر لقطات بعد حجب الوحيدة كان يخرج بلا تفسير داخل
+        # المستند؛ التفسير هنا حيث يراه القارئ لا في السجل وحده.
+        from document.figure_notice import no_figures_notice
+
+        notice = no_figures_notice(
+            plan, has_video=bool(getattr(metadata, "has_video", True)))
+        if notice:
+            self._add_note(document, notice)
         missing = self._add_body(document, plan, images_dir)
 
         if missing:
@@ -383,24 +393,65 @@ class DocumentGenerator:
                                  self.theme.body_pt)
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def _estimated_height_inches(section) -> float:
+        """تقدير ارتفاع قسم على الصفحة — لقرار كسر الصفحة وحده.
+
+        ‏python-docx لا يعرف التقطيع الفعلي، فالتقدير بالحروف والأشكال:
+        سطر جسم ~85 حرفًا و~0.30 بوصة، وشكل ~3.2 بوصة بتسميته.
+        يكفي لتمييز قسم قصير يترك نصف صفحة بيضاء من فصل ممتلئ.
+        """
+        chars = len(section.title or "") + len(section.summary or "")
+        figures = 0
+        for block in section.blocks:
+            if block.kind == "figure":
+                figures += 1
+                chars += len(block.caption or "")
+            elif block.bullets:
+                chars += sum(len(item) for item in block.bullets)
+            else:
+                chars += len(block.text or "")
+        lines = chars / 85.0
+        return 0.55 + lines * 0.30 + figures * 3.2
+
     def _add_body(self, document, plan: DocumentPlan, images_dir: Path) -> int:
         missing = 0
         figure_number = 0
         toc_number = 0
+        # امتلاء الصفحة الحالية تقديريًّا منذ آخر كسر: الملخص والفهرس
+        # قبل أول قسم. D-306/D-309: كسر صفحة قبل كل قسم رئيسي ترك
+        # صفحات نصف فارغة في Word وPDF (قسم قصير ثم كسر)، فالكسر
+        # الآن حين امتلأت الصفحة فعلًا لا لمجرد بدء قسم.
+        page_fill = 0.0
+        if plan.abstract or plan.key_points:
+            page_fill += 0.6 + (len(plan.abstract or "") / 85.0) * 0.30
+            page_fill += sum(
+                0.30 * max(1.0, len(point) / 85.0)
+                for point in plan.key_points)
+        if self.config.enable_toc and len(plan.sections) >= MIN_TOC_SECTIONS:
+            page_fill += 0.6 + 0.32 * sum(
+                1 for s in plan.sections if s.level == 1)
 
         for section in plan.sections:
             heading = document.add_paragraph(
                 style=f"Heading {min(3, max(1, section.level))}")
-            # قسم رئيسي يبدأ صفحة جديدة دائمًا: keepNext وحده لم يمنع
-            # LibreOffice من ترك العنوان وملخصه أسفل صفحة 2 و3
-            # والخطوات في التالية (مخرج حقيقي 2026-12-21، وأُعيد
-            # إنتاجه بعينات مضبوطة). بداية الصفحة ضمان لا يعتمد على
-            # احترام المحوّل لسلسلة الربط، وهي صورة الفصول المهنية.
-            # أول قسم رئيسي لا يفرض صفحة جديدة: الغلاف والملخص قبله،
-            # وفرضها ترك صفحة شبه فارغة بعد الغلاف في مقطع قصير
-            # (Q24). الأقسام التالية تبدأ صفحة كما كانت.
-            if section.level == 1 and toc_number > 0:
+            # قسم رئيسي بعد صفحة ممتلئة يبدأ صفحة جديدة: keepNext وحده
+            # لم يمنع LibreOffice من ترك العنوان وملخصه أسفل صفحة
+            # والخطوات في التالية (مخرج حقيقي 2026-12-21). أما الكسر
+            # قبل كل قسم فترك صفحات نصف فارغة لقسم قصير (D-306 Word
+            # وD-309 PDF على v1.30.30: صفحتان نصف فارغتين من سبع).
+            # الكسر إذن مشروط بامتلاء تقديري يقارب ثلاثة أرباع الصفحة
+            # القابلة للطباعة (~9.5 بوصة)؛ والقسم القصير يتدفق بعد
+            # سابقه وعنوانه مربوط بمحتواه بـkeepNext كما كان.
+            section_height = self._estimated_height_inches(section)
+            if section.level == 1 and toc_number > 0 and page_fill >= 7.0:
                 heading.paragraph_format.page_break_before = True
+                page_fill = section_height
+            else:
+                page_fill += section_height
+            # تجاوز صفحة كاملة: الباقي يملأ الصفحة التالية جزئيًّا.
+            while page_fill > 9.5:
+                page_fill -= 9.5
             heading.paragraph_format.keep_with_next = True
             heading.paragraph_format.keep_together = True
             if section.level == 1:

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class SceneDetectionConfig(BaseModel):
@@ -481,10 +481,31 @@ class RewriteSettings(BaseModel):
     preset: str = ""
     api_version: str = ""             # Azure وحده؛ فارغ = افتراضي المزوّد
     #: النموذج يقرأ الصور؟ ``False`` ⇒ صياغة نصّية بلا محاولة مرئية.
-    model_supports_images: bool = False  # T-56 fail-closed: تفعيل صريح فقط
+    model_supports_images: bool = False  # T-56/D-336 fail-closed
+    #: تأكيد صريح من العميل في الواجهة بعد تحذير اللقطات. حالة مفعّلة
+    #: محفوظة من إصدار أقدم بلا هذا التأكيد تُطفأ عند التحميل (D-336):
+    #: التفعيل وحده في ملف قديم ليس موافقة مستنيرة.
+    model_supports_images_confirmed: bool = False
     #: إعداد كل مزوّد محفوظًا حين يُبدَّل إلى غيره، فيعود كما كان. الحقول
     #: أعلاه هي النشطة وحدها. المفاتيح هنا تُشفَّر عند الحفظ كـ``api_key``.
     saved_profiles: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _vision_fail_closed(self):
+        """D-336: لا قراءة صور محفوظة بلا تأكيد صريح — نشطة أو في ملف مزوّد."""
+        if not self.model_supports_images_confirmed:
+            self.model_supports_images = False
+        elif not self.model_supports_images:
+            self.model_supports_images_confirmed = False
+        for profile in self.saved_profiles.values():
+            if not isinstance(profile, dict):
+                continue
+            if not profile.get("model_supports_images_confirmed"):
+                profile["model_supports_images"] = False
+                profile["model_supports_images_confirmed"] = False
+            elif not profile.get("model_supports_images"):
+                profile["model_supports_images_confirmed"] = False
+        return self
     api_key_env: str = ""             # فارغ = افتراضي المزوّد
     # بديل عن متغيّر البيئة: يُقرأ من ملف الإعداد مباشرةً فلا يحتاج
     # إعادة فتح البرنامج بعد setx. يُحفظ مشفَّرًا بمفتاح محلي — انظر
@@ -542,6 +563,7 @@ class StudySettings(BaseModel):
     max_objectives: int = 8
     max_glossary: int = 25
     max_flashcards: int = 30
+    flashcards_per_batch: int = 8
     augment_glossary: bool = True
     #: عند تعذّر المزوّد: أخرج قائمة مصطلحات إحصائية بدل لا شيء.
     #: ‏False يجعل غياب المزوّد يعني غياب الحزمة كلّها.
@@ -673,6 +695,53 @@ class SpeakersConfig(BaseModel):
     neutral_label: str = "متحدّث"
 
 
+class NightBatchConfig(BaseModel):
+    """الدفعات الليلية (D-251): مجلد وارد يعمل في وقت محدد ومعين مفتوح.
+
+    الافتراضي موقوف تمامًا، فإعداد قديم بلا هذا القسم يفتح كما كان.
+    لا خدمة خلفية ولا مجدول نظام: إن كان معين مغلقًا عند الوقت بدأ
+    التشغيل المستحق عند أول فتح بعده في اليوم نفسه.
+    """
+    enabled: bool = False
+    #: مجلد الوارد الذي تُسقط فيه الملفات الجديدة؛ فارغ = لم يُختَر.
+    inbox_dir: str = ""
+    #: وقت التشغيل اليومي بصيغة HH:MM (24 ساعة).
+    run_time: str = "02:00"
+    #: أول تاريخ يستحق فيه التشغيل التلقائي. التفعيل بعد مرور وقت
+    #: اليوم يجعله غدًا فلا يبدأ فورًا على غير توقع.
+    not_before_date: str = ""
+    #: تاريخ آخر تشغيل تلقائي مستحق اكتملت محاولته (YYYY-MM-DD).
+    #: «تشغيل الآن» قبل الموعد لا يكتبه، فلا يلغي تشغيل الليلة.
+    last_run_date: str = ""
+    #: وقت آخر تشغيل فعلي (تلقائي أو يدوي) للعرض.
+    last_run_at: str = ""
+    #: ملخص عربي لآخر تشغيل: ناجح/فاشل/متخطى بأعدادها.
+    last_summary: str = ""
+    #: بصمة نطاق موافقة خروج البيانات وقت التفعيل. تغيّر وجهة
+    #: المعالجة السحابية بعدها يوقف التشغيل التلقائي حتى موافقة جديدة.
+    egress_consent_fingerprint: str = ""
+
+    @field_validator("run_time", mode="before")
+    @classmethod
+    def _valid_run_time(cls, value):
+        # وقت تالف في ملف محفوظ لا يسقط تحميل الإعداد كله: يعود
+        # للافتراضي الآمن وتبقى الدفعات كما هي (موقوفة إن لم تفعّل).
+        text = str(value or "").strip()
+        parts = text.split(":")
+        if len(parts) == 2 and all(p.isdigit() for p in parts):
+            hour, minute = int(parts[0]), int(parts[1])
+            if 0 <= hour <= 23 and 0 <= minute <= 59:
+                return f"{hour:02d}:{minute:02d}"
+        return "02:00"
+
+    @field_validator("inbox_dir", "not_before_date", "last_run_date",
+                     "last_run_at", "last_summary",
+                     "egress_consent_fingerprint", mode="before")
+    @classmethod
+    def _text(cls, value):
+        return str(value or "").strip()[:500]
+
+
 class AppConfig(BaseModel):
     """الإعداد الجذر — يُحمَّل من YAML ويُحقن في الـ Pipeline."""
     application: ApplicationConfig = Field(default_factory=ApplicationConfig)
@@ -685,6 +754,7 @@ class AppConfig(BaseModel):
     recording: RecordingConfig = Field(default_factory=RecordingConfig)
     screen_guide: ScreenGuideConfig = Field(default_factory=ScreenGuideConfig)
     speakers: SpeakersConfig = Field(default_factory=SpeakersConfig)
+    night_batch: NightBatchConfig = Field(default_factory=NightBatchConfig)
 
     # آخر خطأ تحميل — تقرؤه الواجهة لتُعلم المستخدم بدل ابتلاعه
     load_error: str = ""

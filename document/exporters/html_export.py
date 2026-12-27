@@ -156,8 +156,10 @@ mark{background:var(--mark); color:inherit; border-radius:3px; padding:0 2px}
   body{background:#fff; color:#000; font-size:12pt}
   .wrap{display:block; max-width:none; padding:0}
   .card,figure{border-color:#ccc; break-inside:avoid}
-  section.chapter{break-before:page}
-  section.chapter:first-of-type{break-before:auto}
+  /* D-306: كسر صفحة قبل كل قسم عند الطباعة ترك صفحات نصف فارغة
+     لقسم قصير؛ الأقسام تتدفق وعنوانها لا ينفصل عن محتواه. */
+  section.chapter{break-before:auto}
+  section.chapter > h2{break-after:avoid}
   figure{break-inside:avoid}
   a{text-decoration:none; color:#000}
 }
@@ -338,16 +340,27 @@ def _total_image_bytes(plan: DocumentPlan, images_dir: Path) -> int:
     return total
 
 
-def _stamp_button(timestamp: Optional[float]) -> str:
-    """زرّ توقيت. خارج الطباعة يقفز بالمشغّل؛ داخلها يختفي كليًّا."""
+def _stamp_button(timestamp: Optional[float], context: str = "") -> str:
+    """زرّ توقيت. خارج الطباعة يقفز بالمشغّل؛ داخلها يختفي كليًّا.
+
+    ‏D-323: ``aria-label`` وصفي باللحظة وسياق الكتلة — بلا ذلك كانت
+    أزرار الطوابع أزواجًا مكررة الاسم بلا وصف (مثبت حيًا على
+    v1.30.30)، فلا يميّز قارئ الشاشة فقرةً من لقطة عند اللحظة نفسها.
+    """
     if timestamp is None:
         return ""
     import math
     if not math.isfinite(float(timestamp)) or float(timestamp) < 0:
         return ""
+    display = seconds_to_display(timestamp)
+    label = f"اقفز إلى لحظة {display} في التسجيل"
+    ctx = " ".join((context or "").split())[:80].strip()
+    if ctx:
+        label = f"{label}: {ctx}"
     return (f'<button class="ts" data-t="{float(timestamp):.3f}" '
+            f'aria-label="{_esc(label)}" '
             f'title="اقفز إلى هذه اللحظة في التسجيل">'
-            f'{_esc(seconds_to_display(timestamp))}</button>')
+            f'{_esc(display)}</button>')
 
 
 def _review_mark(block: DocumentBlock) -> str:
@@ -367,7 +380,7 @@ def _render_block(block: DocumentBlock, images_dir: Path,
         if not text:
             return ""
         return (f'<p class="para" data-searchable>{_esc(text)} '
-                f'{_stamp_button(block.timestamp)}</p>')
+                f'{_stamp_button(block.timestamp, text)}</p>')
 
     if block.kind == "bullets":
         items = [b for b in (block.bullets or []) if (b or "").strip()]
@@ -392,7 +405,7 @@ def _render_block(block: DocumentBlock, images_dir: Path,
             return ""
         return (f'<div class="step"><span class="n">{step_number}</span>'
                 f'<p data-searchable>{_esc(text)}{_review_mark(block)} '
-                f'{_stamp_button(block.timestamp)}</p></div>')
+                f'{_stamp_button(block.timestamp, text)}</p></div>')
 
     if block.kind == "note":
         text = (block.text or "").strip()
@@ -427,7 +440,7 @@ def _render_figure(block: DocumentBlock, images_dir: Path,
         if not caption and not ocr:
             return ""
         return ('<figure><figcaption><span data-searchable>'
-                f'{_esc(caption)}</span> {_stamp_button(block.timestamp)}'
+                f'{_esc(caption)}</span> {_stamp_button(block.timestamp, caption)}'
                 '</figcaption>'
                 + (f'<details class="ocr"><summary>نصّ الشاشة</summary>'
                    f'<pre data-searchable>{_esc(ocr)}</pre></details>' if ocr else '')
@@ -458,7 +471,7 @@ def _render_figure(block: DocumentBlock, images_dir: Path,
     parts = [f'<figure><img loading="lazy" src="{_esc(src)}" alt="{_esc(alt)}">']
     if caption or block.timestamp is not None:
         parts.append('<figcaption><span data-searchable>'
-                     f'{_esc(caption)}</span> {_stamp_button(block.timestamp)}'
+                     f'{_esc(caption)}</span> {_stamp_button(block.timestamp, caption)}'
                      '</figcaption>')
     ocr = (scrub_value(block.ocr_text or "").strip()
            if show_screen_text else "")
@@ -572,6 +585,15 @@ def render_html(ctx: ExportContext) -> str:
             + "</section>")
 
     intro: List[str] = []
+    # D-306: صفر لقطات بعد حجب الوحيدة بلا تفسير داخل الصفحة.
+    from document.figure_notice import no_figures_notice
+
+    notice = no_figures_notice(
+        plan, has_video=bool(getattr(ctx.metadata, "has_video", True)))
+    if notice:
+        intro.append(
+            f'<div class="note" data-searchable><strong>ملاحظة: </strong>'
+            f'{_esc(notice)}</div>')
     abstract = (plan.abstract or "").strip()
     points = [p for p in (plan.key_points or []) if (p or "").strip()]
     if abstract or points:

@@ -70,14 +70,16 @@ def test_infographic_allowed_on_all_plans_including_free():
     assert "infographic" in resolve("free")["exports"]
 
 
-def test_card_without_screenshot_borrows_neighbour(tmp_path):
-    """بطاقة 14 بلا صورة (2026-12-24): قسم بلا لقطة يستعير مجاورة."""
+def test_card_without_screenshot_never_repeats_neighbour(tmp_path):
+    """D-311: الاستعارة كرّرت اللقطة نفسها على كل البطاقات؛ قسم بلا
+    لقطة يأخذ فائضة فريدة إن وُجدت، وإلا بطاقة نصية بلا تكرار."""
     plan = _plan(tmp_path)
     plan.sections[1].blocks = [DocumentBlock(kind="paragraph",
                                              text="شرح بلا لقطة")]
     poster = build_poster(plan, tmp_path)
     assert poster is not None
-    assert all(step.picture for step in poster.steps)
+    pictures = [step.picture for step in poster.steps if step.picture]
+    assert len(pictures) == len(set(pictures)) == 1
 
 
 def test_corrupt_first_figure_does_not_block_second(tmp_path):

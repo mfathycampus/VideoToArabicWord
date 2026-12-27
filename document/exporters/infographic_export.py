@@ -36,7 +36,9 @@ def _section_text(section) -> str:
     return ""
 
 
-def _section_picture(section, images_dir: Path) -> Optional[bytes]:
+def _section_pictures(section, images_dir: Path) -> List[bytes]:
+    """كل لقطات القسم السليمة بترتيبها، مجرّدة EXIF."""
+    pictures: List[bytes] = []
     for block in section.blocks:
         if block.kind == "figure" and block.image_filename:
             # اسم ملف فقط، لا مسار: لقطة خارج مجلد الصور لا تُضمَّن.
@@ -47,9 +49,14 @@ def _section_picture(section, images_dir: Path) -> Optional[bytes]:
 
                 picture = stripped_image_bytes(path)
                 if picture:
-                    return picture
+                    pictures.append(picture)
                 # لقطة تالفة لا تحجب سليمة بعدها في القسم نفسه.
-    return None
+    return pictures
+
+
+def _section_picture(section, images_dir: Path) -> Optional[bytes]:
+    pictures = _section_pictures(section, images_dir)
+    return pictures[0] if pictures else None
 
 
 def build_poster(plan: DocumentPlan, images_dir: Path):
@@ -64,25 +71,33 @@ def build_poster(plan: DocumentPlan, images_dir: Path):
             f"الإنفوجرافيك: {len(sections)} قسمًا، يُعرض أول {MAX_CARDS} "
             "في الملصق والمستند يحتفظ بالكل.")
         sections = sections[:MAX_CARDS]
-    # قسم بلا لقطة (زمني، أو حُجبت لقطته للخصوصية) كان يخرج بطاقة
-    # نصية فارغة الشكل (بطاقة 14 في مخرج 2026-12-24). يستعير أقرب
-    # لقطة قسم مجاور من التسجيل نفسه — السابق أولًا وغير المستعملة
-    # أولًا — بدل فراغ؛ وخطة بلا لقطات أصلًا تبقى نصية كما هي.
-    pictures = [_section_picture(section, images_dir)
-                for section in sections]
-    used = {id(picture) for picture in pictures if picture}
-    for index, picture in enumerate(pictures):
-        if picture:
-            continue
-        for distance in range(1, len(sections)):
-            neighbours = [pictures[j] for j in
-                          (index - distance, index + distance)
-                          if 0 <= j < len(sections) and pictures[j]]
-            fresh = [n for n in neighbours if id(n) not in used]
-            if fresh or neighbours:
-                pictures[index] = (fresh or neighbours)[0]
-                used.add(id(pictures[index]))
-                break
+    # D-311: الاستعارة من الجار كرّرت اللقطة نفسها على كل البطاقات
+    # (5 خطوات بلقطة واحدة على v1.30.30) فبدت الخطوات متطابقة.
+    # التوزيع الآن من مخزون كل لقطات الخطة: كل قسم لقطته الأولى
+    # غير المستعملة، والقسم بلا لقطة يأخذ لقطة فائضة غير مستعملة
+    # من قسم آخر؛ وإن نفد المخزون تبقى بطاقته نصية — بطاقة نصية
+    # صادقة خير من لقطة مكررة توهم أنها خطوتها.
+    import hashlib
+
+    pools = [_section_pictures(section, images_dir)
+             for section in sections]
+    used: set = set()
+    pictures: List[Optional[bytes]] = [None] * len(sections)
+
+    def _take(pool: List[bytes]) -> Optional[bytes]:
+        for picture in pool:
+            key = hashlib.sha256(picture).hexdigest()
+            if key not in used:
+                used.add(key)
+                return picture
+        return None
+
+    for index, pool in enumerate(pools):
+        pictures[index] = _take(pool)
+    surplus = [picture for pool in pools for picture in pool]
+    for index in range(len(sections)):
+        if pictures[index] is None:
+            pictures[index] = _take(surplus)
     steps: List[PosterStep] = []
     for index, section in enumerate(sections, start=1):
         title = _clip(section.title, 90)
@@ -103,11 +118,18 @@ def export(ctx: ExportContext) -> Optional[Path]:
     check_cancel(ctx.cancel_token)
     ctx = sanitized_context(ctx)
     poster = build_poster(ctx.plan, Path(ctx.images_dir))
-    if poster is not None and ctx.document_config is not None:
-        # D-262: نفس شعار بقية المخرجات، مضمَّنًا بلا EXIF.
+    if poster is not None:
+        # D-262/D-311: نفس شعار بقية المخرجات مضمَّنًا بلا EXIF،
+        # وغياب إعداد المستند لا يعني غياب الشعار — الافتراضي علامة
+        # معين كما في Word، واختيار «بلا شعار» وحده يخفيه.
         from document.branding import logo_data_uri
 
-        poster.logo_data_uri = logo_data_uri(ctx.document_config, dark=True)
+        config = ctx.document_config
+        if config is None:
+            from config.settings import DocumentConfig
+
+            config = DocumentConfig()
+        poster.logo_data_uri = logo_data_uri(config, dark=True)
     if poster is None:
         logger.info("لا أقسام في الخطة — يُتخطّى الإنفوجرافيك.")
         return None

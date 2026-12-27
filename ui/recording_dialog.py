@@ -21,7 +21,6 @@ from PyQt6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
@@ -31,6 +30,7 @@ from config.settings import AppConfig
 from core.exceptions import PipelineCancelledError
 from recording.session import MeetingRecorder, RecorderState
 from ui import theme
+from ui.dialogs import arabic_information, arabic_question, arabic_warning
 from utils.cancellation import CancellationToken
 from utils.error_reporting import format_error_for_user
 from utils.logger import logger
@@ -221,22 +221,20 @@ class RecordingDialog(QDialog):
 
     def _on_failed(self, message: str) -> None:
         self.status.setText("")
-        QMessageBox.warning(self, "تسجيل الشاشة", message)
+        arabic_warning(self, "تسجيل الشاشة", message)
 
     # -- الإجراءات -----------------------------------------------------
     def _on_install(self) -> None:
         release = self.recorder.release
-        answer = QMessageBox.question(
+        answer = arabic_question(
             self, "تنزيل أداة التسجيل",
             f"سيُنزَّل OBS Studio {release.version} (~{release.size_mb} ميغابايت) "
             "من الموقع الرسمي للمشروع (github.com/obsproject/obs-studio).\n\n"
             "• يُفحص الملف بالبصمة SHA-256 قبل فكّه، ولا يُشغَّل إن لم يطابق.\n"
             "• يُثبَّت داخل مجلد البرنامج دون صلاحيات مدير.\n"
             "• هذا اتصالٌ بالإنترنت لهذا الغرض فقط، وبعده يعمل التسجيل بلا اتصال.\n\n"
-            "هل تسمح بالتنزيل الآن؟",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes)
-        if answer != QMessageBox.StandardButton.Yes:
+            "هل تسمح بالتنزيل الآن؟", default_yes=True)
+        if not answer:
             self.status.setText("أُلغي التنزيل.")
             return
         self.cancel_token = CancellationToken()
@@ -273,7 +271,7 @@ class RecordingDialog(QDialog):
         self.result_path = result.path
         note = ("\n\nملاحظة: لم يُنهِ OBS التسجيل بنفسه فاسُترجع الملف؛ "
                 "قد يكون ناقصًا في آخره." if result.recovered else "")
-        QMessageBox.information(
+        arabic_information(
             self, "تم حفظ التسجيل",
             f"المدة: {_clock_text(result.duration_seconds)}\n"
             f"الملف: {result.path}\n\n"
@@ -284,7 +282,7 @@ class RecordingDialog(QDialog):
     # -- الإغلاق -------------------------------------------------------
     def reject(self) -> None:
         if self._recording() or (self._busy and not self._can_cancel_busy()):
-            QMessageBox.information(
+            arabic_information(
                 self, "تسجيل جارٍ",
                 "أوقف التسجيل أولًا (زر «إيقاف وحفظ») ثم أغلق النافذة.")
             return

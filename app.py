@@ -152,6 +152,27 @@ def _download_gpu() -> int:
     return 0
 
 
+ALREADY_RUNNING_TITLE = "معين مفتوح أصلًا"
+ALREADY_RUNNING_TEXT = (
+    "معين مفتوح أصلًا، فلم تُفتح نسخة ثانية. أُعلمت النافذة القائمة "
+    "لتظهر في المقدمة؛ إن لم ترها فابحث عن أيقونة معين في شريط المهام."
+)
+
+
+def _show_already_running_dialog(dialog=None) -> None:
+    """D-326/T-45: الفتح الثاني لا يختفي صامتًا أمام العميل.
+
+    النسخة الثانية نفسها تعرض الرسالة العربية قبل خروجها، فلا
+    تُقاطع الأولى (وربما معالجة جارية فيها) بحوار مشروط، ولا يبقى
+    المنع سطرًا في سجل لا يراه العميل. ``dialog`` قابل للحقن للفحص.
+    """
+    if dialog is None:
+        from ui.dialogs import arabic_information
+
+        dialog = arabic_information
+    dialog(None, ALREADY_RUNNING_TITLE, ALREADY_RUNNING_TEXT)
+
+
 def main() -> int:
     enable_utf8_console()
 
@@ -201,18 +222,10 @@ def main() -> int:
     logger.info("المفسّر: %s (Python %s)", sys.executable, sys.version.split()[0])
 
     app = QApplication(sys.argv)
-    # حارس نسخة واحدة (Q22): الثانية تُعلم الأولى وتخرج بدل نسخة
-    # كاملة ثانية بنفس الترخيص والدقائق. بعد QApplication لأن
-    # المقبس المحلي يحتاج حلقة أحداث، وقبل الترخيص والنافذة.
-    from utils.single_instance import SingleInstanceGuard
-
-    guard = SingleInstanceGuard(parent=app)
-    if not guard.acquire():
-        logger.info("معين يعمل بالفعل — رُفعت نافذته وأُغلقت هذه النسخة.")
-        return 0
-    app._single_instance_guard = guard
     # الثيم على التطبيق لا على النافذة: الحوارات نوافذ مستقلّة،
     # وتطبيقه على النافذة وحدها يترك حوارًا بلون النظام وسطها.
+    # قبل حارس النسخة الواحدة كي يخرج حوار «مفتوح أصلًا» (D-326)
+    # بالثيم نفسه وباسم منطوق، لا بلون نظام غريب.
     from ui.theme import stylesheet
     app.setStyleSheet(stylesheet())
     # اسم منطوق لكل عنصر تفاعلي في كل نافذة وحوار (خطة التصميم).
@@ -221,6 +234,17 @@ def main() -> int:
     app._a11y_filter = _install_a11y(app)
     app.setApplicationName(APP_TITLE)
     app.setApplicationVersion(APP_VERSION)
+    # حارس نسخة واحدة (Q22): الثانية تُعلم الأولى وتخرج بدل نسخة
+    # كاملة ثانية بنفس الترخيص والدقائق. بعد QApplication لأن
+    # المقبس المحلي يحتاج حلقة أحداث، وقبل الترخيص والنافذة.
+    from utils.single_instance import SingleInstanceGuard
+
+    guard = SingleInstanceGuard(parent=app)
+    if not guard.acquire():
+        logger.info("معين يعمل بالفعل — أُعلمت نافذته وأُغلقت هذه النسخة.")
+        _show_already_running_dialog()
+        return 0
+    app._single_instance_guard = guard
     # الترخيص قبل النافذة: شاشةٌ واحدة تكفي المعلّم، ونسخة التطوير
     # (بلا مفتاح عامّ مضمَّن) تمرّ كما هي — انظر licensing/app_gate.
     from ui.license_dialog import ensure_licensed

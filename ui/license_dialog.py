@@ -15,7 +15,6 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
@@ -25,6 +24,7 @@ from licensing import app_gate
 from licensing.client import ActivationError
 from licensing.gate import Verdict
 from licensing.lease import LeaseError
+from ui.dialogs import arabic_information, arabic_question
 
 
 def _date(timestamp) -> str:
@@ -131,7 +131,7 @@ class LicenseDialog(QDialog):
     def _finish(self, verdict: Verdict) -> None:
         self.verdict = verdict
         if verdict.can_process:
-            QMessageBox.information(self, "تم التفعيل", verdict.message)
+            arabic_information(self, "تم التفعيل", verdict.message)
             self.accept()
         else:
             self.status.setText(verdict.message)
@@ -190,13 +190,11 @@ class LicenseDialog(QDialog):
             return
         if (old is not None and old.expires_at and new.expires_at
                 and new.expires_at < old.expires_at):
-            answer = QMessageBox.question(
+            answer = arabic_question(
                 self, "الكود الجديد أقصر",
                 f"الكود الجديد ينتهي في {_date(new.expires_at)}، والحالي في "
-                f"{_date(old.expires_at)}.\nاستبدال الحالي به على أي حال؟",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes)
-            if answer != QMessageBox.StandardButton.Yes:
+                f"{_date(old.expires_at)}.\nاستبدال الحالي به على أي حال؟", default_yes=True)
+            if not answer:
                 self.status.setText("أُبقي الكود الحالي.")
                 return
         self._finish(app_gate.install_lease(lease_text, self.app_version))

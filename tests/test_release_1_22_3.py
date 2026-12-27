@@ -137,7 +137,7 @@ def test_pipeline_tells_the_user_which_export_failed(tmp_path, monkeypatch):
     host = Host()
     host._write_exports(_plan(), _metadata(tmp_path), tmp_path, tmp_path / "a.docx", None)
     assert host.last_notes[0] == "privacy: ملاحظة سابقة"
-    assert any("PPTX" in n and "المستند كُتب كاملًا" in n for n in host.last_notes)
+    assert any("شرائح العرض" in n and "المستند كُتب كاملًا" in n for n in host.last_notes)
 
 
 def test_translation_failure_reaches_the_user(tmp_path, monkeypatch):
@@ -165,7 +165,7 @@ def test_translation_failure_reaches_the_user(tmp_path, monkeypatch):
     host = Host()
     transcript = SimpleNamespace(segments=[object()])
     host._write_translations(transcript, tmp_path / "a.docx", None)
-    assert any("en" in n and "fr" in n for n in host.last_notes)
+    assert any("الإنجليزية" in n and "الفرنسية" in n for n in host.last_notes)
 
 
 # ---------------------------------------------------------------------

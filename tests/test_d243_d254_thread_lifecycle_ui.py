@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
 pytest.importorskip("PyQt6.QtWidgets")
-from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from config.settings import AppConfig  # noqa: E402
 
@@ -84,9 +84,9 @@ def test_pipeline_refs_are_cleared_only_when_the_thread_finished(app):
 
 def test_close_is_refused_while_a_background_thread_is_still_alive(
         app, monkeypatch):
-    monkeypatch.setattr(
-        QMessageBox, "question",
-        lambda *args, **kw: QMessageBox.StandardButton.Yes)
+    # D-313: تأكيد الإغلاق بزرّين عربيّين لا Yes/No.
+    monkeypatch.setattr("ui.main_window.arabic_question",
+                        lambda *args, **kw: True)
     window = _window(app)
     try:
         # حالة الإغلاق معرّفة قبل أي start() — لا AttributeError.

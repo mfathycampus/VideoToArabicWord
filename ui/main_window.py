@@ -11,7 +11,6 @@ from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QFileDialog,
     QFrame,
     QGridLayout,
     QGroupBox,
@@ -42,11 +41,14 @@ from config.settings import GREEDY_SPEEDUP, AppConfig
 from core.pipeline import VideoToDocPipeline
 from identity import APP_SLOGAN, APP_SLOGAN_SUB
 from ui import theme
+from ui import file_dialogs
+from ui.dialogs import arabic_information, arabic_question, arabic_warning
 from ui.jobs_panel import JobsPanelMixin
 from ui.rewrite_panel import RewritePanelMixin
 from ui.window_geometry import fit_window_size
 from ui.worker import (
     AutoUpdateWorker,
+    NightBatchWorker,
     PipelineWorker,
     ProviderTestWorker,
     ScreenTermsWorker,
@@ -147,6 +149,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._shutdown_complete = False
         self._shutdown_threads: list = []
         self._shutdown_ticks = 0
+        # مثبِّت تحديث نزل أثناء معالجة: يُثبَّت بعد انتهائها (D-300).
+        self._pending_update_install = None
+        self._night_thread: Optional[QThread] = None
+        self._night_worker: Optional[NightBatchWorker] = None
+        self._night_deferred_key: str = ""
+        self._night_blocked_at: Optional[datetime] = None
         self._build_ui()
         self._refresh_entitlement_locks()
         self._apply_accessibility()
@@ -169,6 +177,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # مطالبة استرداد ظاهرة عند إعادة الفتح (Q22/T-44): مهمة
         # توقفت قبل اكتمالها لا تختفي بصمت.
         QTimer.singleShot(800, self._offer_recovery)
+        # الدفعات الليلية (D-251): فحص استحقاق عند الفتح (تعويض
+        # اليوم نفسه إن فات الوقت ومعين مغلق) ثم كل 30 ثانية.
+        self._night_timer = QTimer(self)
+        self._night_timer.timeout.connect(self._check_night_batch_due)
+        self._night_timer.start(30 * 1000)
+        QTimer.singleShot(1200, self._check_night_batch_due)
 
     # ------------------------------------------------------------------
     #: 1.22.5 — الاسم الذي ينطقه قارئ الشاشة لكل حقل بلا نصّ عليه. تسميةٌ
@@ -436,6 +450,19 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                                  self.record_button)):
             alt.addWidget(btn, 0, i)
         box.addLayout(alt)
+        # الدفعات الليلية (D-251): مدخل ظاهر بجانب مصادر البدء،
+        # مفرّق عن «مجلد كامل» الفوري بأنه يعمل وحده في وقته.
+        self.night_batch_button = QPushButton(
+            "الدفعات الليلية\nمجلد وارد يُعالج تلقائيًا في وقته كل يوم")
+        self.night_batch_button.setProperty("sourceCard", "true")
+        self.night_batch_button.setCursor(
+            Qt.CursorShape.PointingHandCursor)
+        self.night_batch_button.setToolTip(
+            "اختر مجلد وارد ووقتًا: كل ملف جديد فيه يُعالج مرة واحدة "
+            "في الوقت المحدد ومعين مفتوح، وإن كان مغلقًا عند الوقت "
+            "بدأ عند أول فتح بعده في اليوم نفسه.")
+        self.night_batch_button.clicked.connect(self.open_night_batch)
+        box.addWidget(self.night_batch_button)
         box.addWidget(self.screen_guide_button)
 
         output_row = QHBoxLayout()
@@ -1330,6 +1357,19 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                              "ملفات الوسائط تباعًا")
                     if not allowed:
                         batch.setToolTip(app_gate.upgrade_message("batch"))
+                night = getattr(self, "night_batch_button", None)
+                if night is not None:
+                    # الدفعات الليلية ترث بوابة «مجلد كامل» نفسها
+                    # (feature batch) — لا خاصية باقة جديدة مخترعة.
+                    allowed = app_gate.feature_allowed("batch")
+                    night.setText(
+                        "الدفعات الليلية\n"
+                        "مجلد وارد يُعالج تلقائيًا في وقته كل يوم"
+                        if allowed else
+                        f"الدفعات الليلية — {theme.PLAN_BADGE}\n"
+                        "مجلد وارد يُعالج تلقائيًا في وقته كل يوم")
+                    if not allowed:
+                        night.setToolTip(app_gate.upgrade_message("batch"))
                 guide = getattr(self, "screen_guide_button", None)
                 if guide is not None:
                     allowed, trial = app_gate.screen_guide_status()
@@ -1575,10 +1615,10 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         **يُدمج ولا يستبدل.** ما كتبه المستخدم بيده أثمن مما يقرؤه
         الـOCR، فالمقترَح يُضاف بعده ولا يمحوه.
         """
-        if self._terms_thread is not None and self._terms_thread.isRunning():
+        if self._thread_running(getattr(self, "_terms_thread", None)):
             return
         if self.video_path is None:
-            QMessageBox.information(
+            arabic_information(
                 self, "لا ملف", "اختر ملف الفيديو أولًا.")
             return
 
@@ -1586,7 +1626,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # أربعة عشر إطارًا سوداء ثم يقول «لم يُعثر على مصطلحات» —
         # جوابٌ صحيح لسؤال خاطئ.
         if self.audio_only:
-            QMessageBox.information(
+            arabic_information(
                 self, "ملف صوتي",
                 "المصطلحات تُقرأ من صورة الفيديو، ولا صورة في ملف صوتي.")
             return
@@ -1594,7 +1634,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         from video.ocr import install_hint_html, refresh
         if refresh() is None:
             # ‏QMessageBox يفتح رابط <a href> تلقائيًّا حين يكون نصّها غنيًّا.
-            QMessageBox.information(
+            arabic_information(
                 self, "‏Tesseract غير مثبَّت",
                 "قراءة نصّ الشاشة تحتاج Tesseract.<br><br>" + install_hint_html())
             return
@@ -1602,7 +1642,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         try:
             duration = self._source_duration_seconds()
         except Exception as exc:                            # noqa: BLE001
-            QMessageBox.warning(self, "تعذّر قراءة الملف",
+            arabic_warning(self, "تعذّر قراءة الملف",
                                 format_error_for_user(exc))
             return
 
@@ -1793,10 +1833,22 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         return box
 
     def _build_license_box(self) -> QGroupBox:
-        """تغيير كود التفعيل من الإعدادات — مثل الضغط على شريط الترخيص."""
+        """الترخيص في الإعدادات: الباقة والأجهزة والكود مقنّعًا وتغييره.
+
+        D-325/D-345: كان زر التغيير وحده، فالعميل لا يعرف باقته ولا حد
+        أجهزته. الكود الصريح لا يُعرض؛ النسخ بزر صريح وحده (للدعم).
+        """
         box = QGroupBox("الترخيص")
         column = QVBoxLayout(box)
         column.setSpacing(12)
+        self.license_details_label = QLabel("")
+        self.license_details_label.setWordWrap(True)
+        self.license_details_label.setAccessibleName("تفاصيل الباقة والترخيص")
+        column.addWidget(self.license_details_label)
+        self._refresh_license_details()
+        self.license_copy_button = QPushButton("نسخ كود التفعيل")
+        self.license_copy_button.clicked.connect(self._copy_license_code)
+        column.addWidget(self.license_copy_button)
         self.license_change_button = QPushButton("تغيير كود التفعيل…")
         self.license_change_button.clicked.connect(self.change_license_code)
         column.addWidget(self.license_change_button)
@@ -1806,6 +1858,35 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         hint.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         column.addWidget(hint)
         return box
+
+    def _refresh_license_details(self) -> None:
+        """يُعيد رسم تفاصيل الباقة من العقد الحالي — بلا كود صريح."""
+        label = getattr(self, "license_details_label", None)
+        if label is None:
+            return
+        from licensing import app_gate
+
+        try:
+            lease = app_gate.current_lease()
+        except Exception:                              # noqa: BLE001
+            lease = None
+        label.setText(app_gate.license_details_text(lease))
+        button = getattr(self, "license_copy_button", None)
+        if button is not None:
+            button.setText("نسخ كود التفعيل")
+            button.setEnabled(bool(lease and getattr(lease, "code", "")))
+
+    def _copy_license_code(self) -> None:
+        """نسخ صريح بضغطة العميل وحده؛ العرض يبقى مقنّعًا."""
+        from PyQt6.QtWidgets import QApplication
+
+        from licensing import app_gate
+
+        code = app_gate.current_code()
+        if not code:
+            return
+        QApplication.clipboard().setText(code)
+        self.license_copy_button.setText("نُسخ كود التفعيل ✓")
 
     def change_license_code(self) -> None:
         """يفتح حوار التفعيل في وضع الاستبدال، ثم يُلزم الواجهة بالكود الجديد."""
@@ -1844,16 +1925,14 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         """يسأل مرّةً واحدة قبل أول إرسال، ثم يرسل إن وافق المستخدم."""
         from utils import stats_report
         if stats_report.should_ask(self.config):
-            answer = QMessageBox.question(
+            answer = arabic_question(
                 self, "إحصاءات الاستخدام",
                 "هل تسمح بإرسال أعداد استخدام مجمّعة إلى مسؤول الترخيص؟\n\n"
                 "يُرسل مع كود التفعيل: عدد المهام والمكتمل منها، ودقائق الفيديو، "
                 "ومتوسط الجودة، والصيغ والميزات المستعملة. لا أسماء ملفات ولا "
                 "نصوص ولا صور ولا تسجيلات.\n\n"
-                "يمكنك تغيير ذلك في أي وقت من «الإعدادات ← الخصوصية والإحصاءات».",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No)
-            agreed = answer == QMessageBox.StandardButton.Yes
+                "يمكنك تغيير ذلك في أي وقت من «الإعدادات ← الخصوصية والإحصاءات».")
+            agreed = answer
             self.config.application.share_usage_stats = agreed
             self.config.application.usage_stats_asked = True
             self._save_config()
@@ -1904,6 +1983,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         متى تنتهي مدّته إلا بإغلاقه وإعادة فتحه. هذا الشريط يبقى ظاهرًا
         طوال الجلسة، ويُعاد رسمه تلقائيًّا كلما تغيّر ``license_verdict``.
         """
+        # تفاصيل الإعدادات تتبع كل تغيّر حكم (تبديل كود/انتهاء) أيضًا.
+        self._refresh_license_details()
         badge = getattr(self, "license_badge", None)
         if badge is None:
             return
@@ -1965,6 +2046,23 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         badge.setVisible(True)
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def _thread_running(thread) -> bool:
+        """``isRunning`` آمنة على خيط حُذف غلافه (D-316)."""
+        if thread is None:
+            return False
+        try:
+            return bool(thread.isRunning())
+        except RuntimeError:
+            return False
+
+    def _processing_active(self) -> bool:
+        """معالجة أو إعادة بناء جارية الآن — حارس تثبيت التحديث (D-300)."""
+        return bool(
+            getattr(self, "_processing", False)
+            or self._thread_running(getattr(self, "thread", None))
+            or self._thread_running(getattr(self, "_rebuild_thread", None)))
+
     def _auto_update_check(self, manual: bool = False,
                            download_check=None) -> None:
         """فحص تحديث: تلقائي عند الفتح، أو يدوي بزر «فحص التحديث».
@@ -1977,7 +2075,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         from utils.bundle import is_frozen
 
-        if self._update_thread is not None and self._update_thread.isRunning():
+        if self._thread_running(self._update_thread):
             if download_check is not None:
                 # خيط الفحص اليدوي يلفظ أنفاسه الأخيرة: أعد المحاولة
                 # بعد قليل بدل ابتلاع اختيار «تثبيت الآن» صامتًا.
@@ -1986,6 +2084,16 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                         download_check=download_check))
             elif manual:
                 self.update_status.setText("فحص التحديث جارٍ بالفعل…")
+            return
+        if download_check is not None and self._processing_active():
+            # D-300 حيًّا: «تثبيت الآن» أثناء معالجة أغلق البرنامج
+            # وانهار وفقدت المهمة. لا تنزيل/تثبيت فوق معالجة جارية.
+            self.update_status.setText(
+                "التحديث مؤجل — معالجة جارية الآن؛ ثبّته بعد اكتمالها.")
+            self.append_log(
+                "أُجّل تثبيت التحديث: معالجة جارية الآن، والتثبيت "
+                "يغلق البرنامج فيفقدها. بعد اكتمالها اضغط «فحص "
+                "التحديث» مرة أخرى.")
             return
         if not (sys.platform.startswith("win") and is_frozen()):
             if manual:
@@ -2032,25 +2140,35 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             self.update_status.setText(
                 f"صدر الإصدار {result.latest} بلا مثبِّت متاح بعد.")
             return
+        busy = self._processing_active()
         box = QMessageBox(self)
         box.setWindowTitle("تحديث متاح")
         box.setText(f"صدر الإصدار {result.latest} وأنت على {result.current}.")
         box.setInformativeText(
+            "⚠ هناك معالجة جارية الآن، والتثبيت يغلق البرنامج "
+            "فيفقدها — لذلك «تثبيت الآن» معطّل حتى تكتمل المعالجة. "
+            "اختر «لاحقًا» وثبّت التحديث بعد اكتمالها؛ عملك الجاري "
+            "لن يُمسّ."
+            if busy else
             "التثبيت ينزّل المثبِّت ثم يغلق البرنامج ويعيد فتحه "
             "بالإصدار الجديد؛ إعداداتك والنماذج تبقى كما هي.")
         install = box.addButton("تثبيت الآن",
                                 QMessageBox.ButtonRole.AcceptRole)
-        box.addButton("لاحقًا", QMessageBox.ButtonRole.RejectRole)
+        install.setEnabled(not busy)
+        later = box.addButton("لاحقًا", QMessageBox.ButtonRole.RejectRole)
         never = box.addButton("لا تذكّرني بهذا الإصدار",
                               QMessageBox.ButtonRole.DestructiveRole)
-        box.setDefaultButton(install)
+        box.setDefaultButton(later if busy else install)
         self._update_dialog_open = True
         try:
             box.exec()
         finally:
             self._update_dialog_open = False
         clicked = box.clickedButton()
-        if clicked is install:
+        if clicked is install and self._processing_active():
+            self.update_status.setText(
+                "التحديث مؤجل — معالجة جارية الآن؛ ثبّته بعد اكتمالها.")
+        elif clicked is install:
             self._auto_update_check(download_check=result)
         elif clicked is never:
             dismiss_version(state_path, result.latest)
@@ -2073,6 +2191,32 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.update_status.setText(f"تنزيل التحديث… {percent}%")
 
     def _on_auto_update_ready(self, result, installer) -> None:
+        if self._processing_active():
+            # D-300: التنزيل اكتمل أثناء معالجة (فحص دوري أو يدوي
+            # بدأ قبلها) — لا يُشغَّل المثبِّت فوقها أبدًا؛ يُحفظ
+            # ويُثبَّت فور انتهائها بلا فقد ولا انهيار.
+            self._pending_update_install = (result, installer)
+            self.update_status.setText(
+                f"نزل التحديث {result.latest} — سيُثبَّت بعد اكتمال "
+                "المعالجة الجارية.")
+            self.append_log(
+                f"اكتمل تنزيل الإصدار {result.latest} أثناء معالجة "
+                "جارية، فأُجّل التثبيت حتى تكتمل؛ لن تُفقد المعالجة.")
+            QTimer.singleShot(5000, self._maybe_launch_pending_update)
+            return
+        self._launch_update_installer(result, installer)
+
+    def _maybe_launch_pending_update(self) -> None:
+        pending = getattr(self, "_pending_update_install", None)
+        if pending is None or getattr(self, "_shutting_down", False):
+            return
+        if self._processing_active():
+            QTimer.singleShot(5000, self._maybe_launch_pending_update)
+            return
+        self._pending_update_install = None
+        self._launch_update_installer(*pending)
+
+    def _launch_update_installer(self, result, installer) -> None:
         from utils.updater import launch_installer, record_attempt
 
         self.update_status.setText(f"تثبيت التحديث {result.latest}…")
@@ -2213,7 +2357,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         """يختار صورة الشعار، وينسخها إلى مجلّد الإعداد، ويعتمدها."""
         from document.branding import import_custom_logo
 
-        path, _ = QFileDialog.getOpenFileName(
+        path = file_dialogs.open_file(
             self, "اختر شعار المدرسة أو الجهة", "",
             "الصور (*.png *.jpg *.jpeg *.bmp *.webp)")
         if not path:
@@ -2221,7 +2365,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         try:
             copy = import_custom_logo(Path(path))
         except ValueError as exc:
-            QMessageBox.warning(self, "الشعار", str(exc))
+            arabic_warning(self, "الشعار", str(exc))
             return False
         self.config.document.logo_path = copy
         self.config.document.logo_choice = "custom"
@@ -2277,7 +2421,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         try:
             dialog = GlossaryDialog(self.config, self, on_change=self._save_config)
         except GlossaryError as exc:
-            QMessageBox.warning(self, "قواميس المواد", str(exc))
+            arabic_warning(self, "قواميس المواد", str(exc))
             return
         dialog.exec()
         self._refresh_subject_glossary_label()
@@ -2375,7 +2519,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         return dialog.verdict.can_process
 
     def choose_output_dir(self) -> None:
-        path = QFileDialog.getExistingDirectory(
+        path = file_dialogs.existing_directory(
             self, "اختر مجلد الحفظ",
             str(self.config.application.output_dir))
         if path:
@@ -2395,7 +2539,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
     def _pick_source(self, title: str, file_filter: str,
                      audio_only: bool) -> None:
-        path, _ = QFileDialog.getOpenFileName(
+        path = file_dialogs.open_file(
             self, title, str(Path.home()), file_filter)
         if not path:
             return
@@ -2443,21 +2587,340 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         dialog.log_event.connect(self.append_log)
         dialog.exec()
 
+    # ------------------------------------------------------------------
+    # الدفعات الليلية (D-251)
+    def open_night_batch(self) -> None:
+        from licensing import app_gate
+        if not app_gate.feature_allowed("batch"):
+            self._show_upgrade("batch")
+            return
+        from ui.night_batch_dialog import NightBatchDialog
+
+        dialog = NightBatchDialog(
+            self.config, self, save_config=self._save_config,
+            confirm_egress=lambda: self._confirm_night_egress(),
+            run_now=lambda retry: self._start_night_batch(
+                manual=True, retry_failed=retry))
+        dialog.exec()
+
+    def _confirm_night_egress(self, force: bool = False) -> tuple:
+        """موافقة خروج بيانات الدفعات الليلية بنص الإشعار نفسه.
+
+        تعيد ``(وافق؟، بصمة النطاق)``. بلا مسار سحابي لا سؤال.
+        موافقة التفعيل تغطي النطاق نفسه؛ تغيّر الوجهة يعيد السؤال،
+        والرفض يبقي الدفعات موقوفة ولا يعطّل إعدادات الصياغة.
+        """
+        from utils.egress_notice import (
+            cloud_egress_labels,
+            describe_egress,
+            egress_fingerprint,
+        )
+
+        labels = cloud_egress_labels(self.config)
+        if not any(labels.values()):
+            return (True, "")
+        fingerprint = egress_fingerprint(self.config, labels)
+        stored = self.config.night_batch.egress_consent_fingerprint
+        managed_only = all(
+            v in (None, "معين المُدار") for v in labels.values())
+        if not force and stored == fingerprint:
+            return (True, fingerprint)
+        if managed_only:
+            from PyQt6.QtCore import QSettings
+            remembered = QSettings("VideoToArabicWord", "app").value(
+                "managed_consent_scope", "", type=str)
+            if remembered == fingerprint:
+                return (True, fingerprint)
+        if not arabic_question(
+                self, "تأكيد الإرسال إلى خدمة خارجية",
+                describe_egress(self.config, labels["rewrite"],
+                                labels["study"], labels["translation"])
+                + "\n\nهذا للدفعات الليلية: ستعمل تلقائيًا في وقتها "
+                  "بهذا النطاق نفسه، وإن تغيّرت وجهة المعالجة توقّفت "
+                  "حتى توافق من جديد."):
+            return (False, stored)
+        if managed_only:
+            from PyQt6.QtCore import QSettings
+            QSettings("VideoToArabicWord", "app").setValue(
+                "managed_consent_scope", fingerprint)
+        return (True, fingerprint)
+
+    def _night_running(self) -> bool:
+        thread = getattr(self, "_night_thread", None)
+        return thread is not None and thread.isRunning()
+
+    def _processing_busy(self) -> bool:
+        """مهمة/دفعة/إعادة بناء/دفعة ليلية جارية — لا تزامن معها."""
+        if self.thread is not None:
+            return True
+        if self._night_running():
+            return True
+        rebuild = getattr(self, "_rebuild_thread", None)
+        return rebuild is not None and rebuild.isRunning()
+
+    def _check_night_batch_due(self) -> None:
+        """مؤقّت الاستحقاق: يبدأ مرة واحدة عند الوقت، ويؤجّل معلنًا."""
+        if getattr(self, "_shutting_down", False):
+            return
+        from core.night_batch import is_due
+
+        night = self.config.night_batch
+        now = datetime.now()
+        if not is_due(night, now):
+            return
+        blocked_at = getattr(self, "_night_blocked_at", None)
+        if blocked_at is not None and (
+                now - blocked_at).total_seconds() < 600:
+            return   # منع بوابة حديث: إعادة بعد 10 دقائق لا كل 30 ثانية
+        if self._processing_busy():
+            key = f"{now.date()}|busy"
+            if self._night_deferred_key != key:
+                self._night_deferred_key = key
+                self.append_log(
+                    "الدفعات الليلية مستحقة الآن لكن مهمة أخرى جارية "
+                    "— تُؤجَّل وتبدأ بعد انتهائها في اليوم نفسه.")
+                self.status_label.setText(
+                    "الدفعات الليلية مؤجلة حتى تنتهي المهمة الجارية.")
+            return
+        self._start_night_batch(manual=False)
+
+    def _night_blocked(self, manual: bool, reason: str,
+                       title: str = "الدفعات الليلية") -> bool:
+        """منع بوابة: يدويًا بحوار، وتلقائيًا بسجل/حالة مرة في اليوم."""
+        if manual:
+            arabic_warning(self, title, reason)
+        else:
+            self._night_blocked_at = datetime.now()
+            key = f"{datetime.now().date()}|{reason}"
+            if self._night_deferred_key != key:
+                self._night_deferred_key = key
+                self.append_log(f"لم تبدأ الدفعة الليلية: {reason}")
+                self.status_label.setText(
+                    "الدفعات الليلية لم تبدأ — راجع السجل.")
+        return False
+
+    def _start_night_batch(self, manual: bool,
+                           retry_failed: bool = False) -> bool:
+        """بوابات الباقة/الترخيص/egress/الرصيد ثم خيط خلفي واحد."""
+        from core.night_batch import is_due, validate_inbox
+        from licensing import app_gate
+
+        night = self.config.night_batch
+        now = datetime.now()
+        if self._processing_busy():
+            return self._night_blocked(
+                manual,
+                "مهمة أخرى جارية الآن، فلا تبدأ الدفعة الليلية فوقها. "
+                "انتظر انتهاءها ثم أعد المحاولة.")
+        error = validate_inbox(
+            night.inbox_dir, self.config.application.output_dir)
+        if error:
+            return self._night_blocked(manual, error)
+        if not app_gate.feature_allowed("batch"):
+            if manual:
+                self._show_upgrade("batch")
+                return False
+            return self._night_blocked(
+                manual,
+                "باقتك الحالية لا تفتح الدفعات، فلم تعمل الدفعة "
+                "الليلية تلقائيًا. رقِّ الباقة أو أوقف التفعيل من "
+                "«الدفعات الليلية».")
+        if manual:
+            if not self._license_allows_processing():
+                return False
+        else:
+            # تلقائيًا لا حوار ترخيص في الثانية فجرًا: فحص صامت
+            # وحالة معلنة، واليدوي يفتح حوار التفعيل كالمعتاد.
+            verdict = app_gate.check(APP_VERSION)
+            self.license_verdict = verdict
+            if not verdict.can_process:
+                return self._night_blocked(
+                    manual,
+                    f"الترخيص لا يسمح بالمعالجة الآن ({verdict.message}) "
+                    "فعّل الكود ثم ستعمل الدفعة في موعدها التالي أو "
+                    "بـ«تشغيل الآن».")
+        ok, fingerprint = (self._confirm_night_egress()
+                           if manual else (None, None))
+        if manual:
+            if not ok:
+                return self._night_blocked(
+                    manual,
+                    "لم تبدأ الدفعة الليلية لأن موافقة إرسال النص "
+                    "إلى خدمة المعالجة الخارجية لم تُعطَ.")
+            if fingerprint != night.egress_consent_fingerprint:
+                night.egress_consent_fingerprint = fingerprint
+                self._save_config()
+        else:
+            from utils.egress_notice import (
+                cloud_egress_labels,
+                egress_fingerprint,
+            )
+
+            labels = cloud_egress_labels(self.config)
+            if any(labels.values()) and egress_fingerprint(
+                    self.config, labels) != (
+                    night.egress_consent_fingerprint):
+                return self._night_blocked(
+                    manual,
+                    "تغيّرت وجهة المعالجة بالذكاء الاصطناعي منذ "
+                    "موافقتك عند التفعيل، فلم تبدأ الدفعة تلقائيًا. "
+                    "افتح «الدفعات الليلية» ووافق على النطاق الجديد.")
+        # حارس الرصيد كالدفعة اليدوية (D-214 fail-closed): معروف
+        # صفر/غير كافٍ/غير معروف/قديم يمنع البدء بلا خصم. المحلي
+        # وبمفتاح العميل لا يحجبه حارس رصيد مُدار لا يخصه.
+        if self._managed_selected():
+            pending = []
+            try:
+                from core.watcher import WatchState, pending_files
+
+                inbox = Path(night.inbox_dir)
+                pending = pending_files(inbox, WatchState.load(inbox))
+            except Exception:                          # noqa: BLE001
+                pending = []   # سجل تالف: العامل يبلّغه بمنع صريح
+            if pending or retry_failed:
+                known = getattr(self, "_credit_minutes", None)
+                stale = bool(getattr(self, "_credit_stale", False))
+                needed, unknown, _excluded = \
+                    self._batch_media_minutes(pending)
+                if unknown or not pending:
+                    needed = None
+                # D-327: صفر قابل للخصم بلا إعادة فاشل لا يوقفه حارس
+                # رصيد؛ إعادة الفاشل مدتها غير معدودة هنا فتبقى محروسة.
+                if (needed != 0 or retry_failed) and (
+                        app_gate.managed_credit_exhausted(known, stale)
+                        or app_gate.managed_credit_insufficient(
+                            known, needed, stale)):
+                    if app_gate.managed_credit_unknown(known, stale):
+                        fetch = getattr(self, "_fetch_credit", None)
+                        if fetch is not None:
+                            fetch()
+                        return self._night_blocked(
+                            manual,
+                            "تعذّرت قراءة حديثة لرصيد دقائق المعالجة "
+                            "بالذكاء الاصطناعي، فلن تبدأ الدفعة "
+                            "الليلية المُدارة حتى تنجح القراءة — بلا "
+                            "أي خصم. تحقّق من الإنترنت، أو اختر "
+                            "المعالجة المحلية/بمفتاحك إن كانت باقتك "
+                            "تسمح.",
+                            title="تعذّرت قراءة رصيد الدقائق")
+                    detail = ""
+                    if known is not None and needed:
+                        from licensing.client import format_credit_minutes
+
+                        detail = (
+                            f" المتبقي {format_credit_minutes(known)} "
+                            f"دقيقة والمطلوب للملفات القابلة للمعالجة "
+                            f"نحو {format_credit_minutes(needed)} دقيقة.")
+                    return self._night_blocked(
+                        manual,
+                        "رصيد دقائق المعالجة بالذكاء الاصطناعي لا "
+                        f"يكفي هذه الدفعة، فلن تبدأ.{detail} اشحن أو "
+                        "قلّل الملفات أو اختر المعالجة "
+                        "المحلية/بمفتاحك إن كانت باقتك تسمح.",
+                        title="رصيد الدقائق لا يكفي")
+        self._shutdown_complete = False
+        self._shutting_down = False
+        self._night_due_at_start = bool(is_due(night, now))
+        self._night_start_date = now.date().isoformat()
+        self.cancel_token = CancellationToken()
+        self._night_thread = QThread(self)
+        self._night_worker = NightBatchWorker(
+            Path(night.inbox_dir),
+            self.config.application.output_dir, self.config,
+            self.cancel_token, retry_failed=retry_failed)
+        self._night_worker.moveToThread(self._night_thread)
+        self._night_thread.started.connect(self._night_worker.run)
+        self._night_worker.event.connect(self._on_night_event)
+        self._night_worker.completed.connect(self._on_night_completed)
+        self._night_worker.failed.connect(self._on_night_failed)
+        self._night_worker.finished.connect(self._night_thread.quit)
+        night_thread, night_worker = self._night_thread, self._night_worker
+        self._night_thread.finished.connect(
+            lambda t=night_thread, w=night_worker:
+            self._night_thread_finished(t, w))
+        self.mark_job_credit_start()
+        self._set_running(True)
+        self.progress.setRange(0, 0)
+        self.status_label.setText("الدفعات الليلية تعمل…")
+        self.append_log("بدأت الدفعة الليلية على مجلد الوارد…")
+        self._night_thread.start()
+        return True
+
+    def _on_night_event(self, message: str) -> None:
+        self.append_log(message)
+        self.status_label.setText(f"الدفعات الليلية: {message}")
+
+    def _record_night_result(self, summary_text: str,
+                             mark_scheduled: bool) -> None:
+        night = self.config.night_batch
+        night.last_run_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+        night.last_summary = summary_text
+        if mark_scheduled and getattr(self, "_night_due_at_start", False):
+            night.last_run_date = getattr(
+                self, "_night_start_date", datetime.now().date().isoformat())
+        self._save_config()
+
+    def _on_night_completed(self, summary) -> None:
+        self.progress.setRange(0, 100)
+        self.progress.setValue(100)
+        # منع قبل البدء (قفل/سجل تالف) لا يعلّم اليوم منجزًا:
+        # إصلاح سببه يعيد المحاولة في اليوم نفسه بالمؤقّت.
+        self._record_night_result(
+            summary.message(), mark_scheduled=not summary.blocked)
+        self.report_job_usage()
+        self.status_label.setText(f"الدفعات الليلية: {summary.message()}")
+        self.append_log(f"انتهت الدفعة الليلية: {summary.message()}")
+        if summary.succeeded:
+            self.result_path = self.config.application.output_dir
+            self.open_button.setEnabled(True)
+
+    def _on_night_failed(self, message: str) -> None:
+        self.progress.setRange(0, 100)
+        self._record_night_result(message, mark_scheduled=True)
+        self.report_job_usage()
+        self.status_label.setText(f"الدفعات الليلية: {message}")
+        self.append_log(f"فشلت الدفعة الليلية: {message}")
+
+    def _night_thread_finished(self, thread, worker) -> None:
+        if self._night_thread is thread:
+            self._night_thread = None
+        if self._night_worker is worker:
+            self._night_worker = None
+        worker.deleteLater()
+        thread.deleteLater()
+        self._reset_buttons()
+
     def _set_source(self, path: Path, audio_only: bool) -> bool:
         # D-271+D-261: الرفض عند الاختيار لا عند البدء — ‎.xyz‎ وTXT
         # كانا يُقبلان ويُوسمان «فيديو» (T-51/T-17)، وصفر بايت كان
         # ينتظر البدء (T-36). بوابة D-271 أشمل (كل امتداد خارج صيغ
         # الزر + صفر بايت) فتحل محل بوابة D-261 هنا، والرفض لا يمسّ
         # اختيارًا سابقًا صالحًا ولا يفعّل البدء لملف مرفوض.
-        from core.batch import source_selection_error
+        from core.batch import probe_source_content, source_selection_error
 
         error = source_selection_error(path, audio_only)
+        duration = None
+        if error is None:
+            # D-333/D-334: الامتداد السليم لا يعني محتوى سليمًا —
+            # نصي باسم .mp4 وصوت صفر ثانية قُبلا «جاهز» وفُعّل
+            # البدء لأن فحص المحتوى كان داخل تقدير المدة ويُبتلع
+            # خطؤه. الفحص هنا قبل أي تفعيل، ومدته تُخزَّن فلا
+            # يُعاد فحص الملف نفسه في التقدير.
+            error, duration = probe_source_content(path, audio_only)
         if error is not None:
-            QMessageBox.warning(self, "ملف غير مدعوم", error)
+            arabic_warning(self, "ملف غير مدعوم", error)
             self.append_log(error)
             return False
         self.video_path = path
         self.audio_only = audio_only
+        if duration is not None:
+            try:
+                stat = path.stat()
+                self._duration_cache = (
+                    (str(path), stat.st_size, stat.st_mtime_ns,
+                     bool(audio_only)), duration)
+            except OSError:
+                pass
         kind = "صوت" if audio_only else "فيديو"
         self.file_label.setText(f"{self.video_path.name}   ({kind})")
         self.start_button.setEnabled(True)
@@ -2633,12 +3096,36 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         from utils.audit import export_csv
         path = export_csv()
         if path is None:
-            QMessageBox.information(
+            arabic_information(
                 self, "سجل التدقيق", "لا يوجد سجل تدقيق بعد.")
             return
         self.append_log(f"صُدّر سجل التدقيق: {path}")
-        QMessageBox.information(
+        arabic_information(
             self, "سجل التدقيق", f"صُدّر إلى:\n{path}")
+
+    def _local_study_unavailable(self) -> bool:
+        """بطاقات مطلوبة بمزوّد محلي غير مشغّل ولا بديل صياغة متاح."""
+        study = getattr(self.config, "study", None)
+        if study is None or not getattr(study, "enabled", False):
+            return False
+        formats = getattr(self.config.document, "export_formats", []) or []
+        if not ({"flashcards", "study"} & {str(f).lower() for f in formats}):
+            return False
+        try:
+            from ai.providers import provider_from_settings
+
+            provider = provider_from_settings(study)
+            if not provider.info.is_local or provider.is_available():
+                return False
+            rewrite = self.config.rewrite
+            if (getattr(study, "use_rewrite_provider_as_fallback", True)
+                    and rewrite.enabled and rewrite.provider):
+                substitute = provider_from_settings(rewrite)
+                if substitute.is_available():
+                    return False
+            return True
+        except Exception:                              # noqa: BLE001
+            return False
 
     def _confirm_egress(self) -> bool:
         """موافقة واحدة تغطي كل مسار سحابي: صياغة ودراسة وترجمة.
@@ -2657,15 +3144,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         if translation_requested(self.config):
             service = resolve_translation_service(self.config)
             if not service.available:
-                answer = QMessageBox.question(
+                answer = arabic_question(
                     self, "ترجمة ملفات الترجمة غير مهيّأة",
                     service.unavailable_reason_ar
                     + "\n\nهل تتابع المعالجة الآن بلا ترجمة؟ "
-                    "اختر «لا» لإلغاء البدء وإصلاح الإعداد أولًا.",
-                    QMessageBox.StandardButton.Yes
-                    | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No)
-                if answer != QMessageBox.StandardButton.Yes:
+                    "اختر «لا» لإلغاء البدء وإصلاح الإعداد أولًا.")
+                if not answer:
                     self.append_log(
                         "لم تبدأ المعالجة: ترجمة ملفات الترجمة مطلوبة "
                         "وخدمتها غير مهيّأة.")
@@ -2677,6 +3161,26 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 self.append_log(
                     "ستتم المعالجة بلا ترجمة ملفات الترجمة — خدمتها "
                     "غير مهيّأة على هذا الجهاز.")
+        # D-308: محلي غير مشغّل وبطاقات مطلوبة يُحذَّر قبل البدء لا
+        # يُكتشف صفر بطاقات بعد الاكتمال. المتابعة تولّد بطاقات
+        # استخراجية من التفريغ نفسه؛ «لا» تلغي البدء لإصلاح الإعداد.
+        if self._local_study_unavailable():
+            answer = arabic_question(
+                self, "النموذج المحلي غير متاح",
+                "بطاقات المراجعة والحزمة التعليمية مضبوطة على نموذج "
+                "محلي غير مشغّل أو غير مثبّت على هذا الجهاز.\n\n"
+                "إن تابعت الآن ستُولَّد بطاقات استخراجية من نصّ "
+                "التفريغ نفسه بلا نموذج، بجودة أقل من بطاقات النموذج. "
+                "اختر «لا» لإلغاء البدء وتشغيل النموذج المحلي أو "
+                "اختيار مزوّد آخر أولًا.\n\nهل تتابع الآن؟")
+            if not answer:
+                self.append_log(
+                    "لم تبدأ المعالجة: النموذج المحلي لبطاقات المراجعة "
+                    "غير متاح.")
+                return False
+            self.append_log(
+                "ستُولَّد بطاقات المراجعة استخراجيًا من التفريغ — "
+                "النموذج المحلي غير متاح على هذا الجهاز.")
         from utils.egress_notice import (
             cloud_egress_labels,
             describe_egress,
@@ -2694,13 +3198,11 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 "managed_consent_scope", "", type=str)
             if remembered == fingerprint:
                 return True
-        answer = QMessageBox.question(
+        answer = arabic_question(
             self, "تأكيد الإرسال إلى خدمة خارجية",
             describe_egress(self.config, labels["rewrite"],
-                            labels["study"], labels["translation"]),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        if answer == QMessageBox.StandardButton.Yes:
+                            labels["study"], labels["translation"]))
+        if answer:
             if managed_only:
                 from PyQt6.QtCore import QSettings
                 QSettings("VideoToArabicWord", "app").setValue(
@@ -2769,6 +3271,15 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 "لم تبدأ مهمة جديدة: خيط المهمة السابقة لم ينتهِ بعد. "
                 "اختيار الملف محفوظ.")
             return
+        if self._night_running():
+            # D-251: لا مهمة يدوية فوق دفعة ليلية جارية.
+            self.status_label.setText(
+                "الدفعات الليلية تعمل الآن — انتظر انتهاءها أو "
+                "ألغها ثم ابدأ مهمتك.")
+            self.append_log(
+                "لم تبدأ المهمة: الدفعة الليلية جارية. اختيار "
+                "الملف محفوظ.")
+            return
         self._shutdown_complete = False
         self._shutting_down = False
         if self.video_path is None:
@@ -2776,11 +3287,25 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # D-271 دفاع ثانٍ: الملف قد يتغيّر بعد اختياره (يُفرَّغ أو
         # يُستبدل) — إعادة التحقق قبل أي خيط/فك ترميز، والاختيار
         # يبقى كما هو عند الرفض فلا يضيع ولا ينهار البرنامج.
-        from core.batch import source_selection_error
+        from core.batch import probe_source_content, source_selection_error
 
         error = source_selection_error(self.video_path, self.audio_only)
+        if error is None:
+            # D-333/D-334: استُبدل الملف بعد اختياره بمضلل/صفر
+            # ثانية؟ كاش المدة بهوية الملف (حجم+وقت تعديل) يثبت
+            # أنه المفحوص نفسه فلا إعادة فحص، وغيره يُفحص الآن.
+            try:
+                stat = self.video_path.stat()
+                key = (str(self.video_path), stat.st_size,
+                       stat.st_mtime_ns, bool(self.audio_only))
+            except OSError:
+                key = None
+            cached = getattr(self, "_duration_cache", None)
+            if key is None or cached is None or cached[0] != key:
+                error, _duration = probe_source_content(
+                    self.video_path, self.audio_only)
         if error is not None:
-            QMessageBox.warning(self, "ملف غير مدعوم", error)
+            arabic_warning(self, "ملف غير مدعوم", error)
             self.append_log(error)
             self.status_label.setText("جاهز")
             return
@@ -2799,7 +3324,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 fetch = getattr(self, "_fetch_credit", None)
                 if fetch is not None:
                     fetch()
-                QMessageBox.warning(
+                arabic_warning(
                     self, "تعذّرت قراءة رصيد الدقائق",
                     "تعذّرت قراءة حديثة لرصيد دقائق المعالجة بالذكاء "
                     "الاصطناعي، فلن تبدأ المهمة المُدارة حتى تنجح "
@@ -2811,7 +3336,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             if known is not None and needed:
                 detail = (f" المتبقي {float(known):.0f} دقيقة والمهمة "
                           f"نحو {needed:.0f} دقيقة.")
-            QMessageBox.warning(
+            arabic_warning(
                 self, "رصيد الدقائق لا يكفي",
                 "رصيد دقائق المعالجة بالذكاء الاصطناعي في باقتك لا "
                 f"يكفي هذه المهمة، فلن تبدأ ثم تنقطع في المنتصف.{detail} "
@@ -2830,7 +3355,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         if not self.model_manager.is_available(model_name):
             spec = self.model_manager.spec(model_name)
-            answer = QMessageBox.question(
+            answer = arabic_question(
                 self, "تنزيل النموذج",
                 f"النموذج «{spec.label_ar}» غير مثبّت.\n\n"
                 f"الحجم: ~{spec.approx_size_gb:.1f} جيجابايت\n"
@@ -2838,10 +3363,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 "يُنزَّل من HuggingFace مرة واحدة ويعمل التفريغ بعدها "
                 "على جهازك. اتصالات أخرى (ترخيص وتحديث ومعالجة "
                 "سحابية اختيارية) مذكورة في سياسة الخصوصية."
-                "\n\nهل تسمح بالتنزيل الآن؟",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes)
-            if answer != QMessageBox.StandardButton.Yes:
+                "\n\nهل تسمح بالتنزيل الآن؟", default_yes=True)
+            if not answer:
                 self.append_log("أُلغي التنزيل — لا يمكن المتابعة بلا نموذج.")
                 return
             # نافذة التنزيل نفسها (تقدّم وإلغاء يستأنف) بدل التنزيل داخل
@@ -2860,17 +3383,15 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         if self.config.speakers.enabled and not allow_download:
             from audio import diarization
             if diarization.engine_installed() and not diarization.models_present():
-                answer = QMessageBox.question(
+                answer = arabic_question(
                     self, "تنزيل نموذج تمييز المتحدّثين",
                     "تمييز المتحدّثين يحتاج نموذجًا صغيرًا غير مثبّت.\n\n"
                     f"الحجم: ~{diarization.download_megabytes():.0f} ميغابايت\n"
                     f"المسار: {diarization.models_dir()}\n\n"
                     "يُنزَّل مرّة واحدة من GitHub (مشروع sherpa-onnx)، "
                     "ثم يعمل على جهازك ولا يُرسل الصوت إلى أي جهة."
-                    "\n\nهل تسمح بالتنزيل الآن؟",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.Yes)
-                if answer == QMessageBox.StandardButton.Yes:
+                    "\n\nهل تسمح بالتنزيل الآن؟", default_yes=True)
+                if answer:
                     allow_download = True
                 else:
                     self.append_log("تمييز المتحدّثين: لم يُسمح بالتنزيل — "
@@ -2885,7 +3406,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             from ai.providers import provider_from_settings
             provider = provider_from_settings(self.config.rewrite)
             if not provider.is_available():
-                QMessageBox.warning(
+                arabic_warning(
                     self, "مزوّد غير مهيّأ",
                     f"«{provider.info.label_ar}» غير جاهز.\n\n"
                     "ألصق مفتاح الوصول في حقل «مفتاح الوصول» أعلاه، "
@@ -2894,7 +3415,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         try:
             clip = self._current_clip()
         except ValueError as exc:
-            QMessageBox.warning(self, "نطاق غير صالح", str(exc))
+            arabic_warning(self, "نطاق غير صالح", str(exc))
             return
 
         if not self._confirm_egress():
@@ -3065,6 +3586,26 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             box = QMessageBox(
                 QMessageBox.Icon.Information, "اكتملت المعالجة",
                 f"تم إنشاء المستند:\n{path}", parent=self)
+        # زر عربي صريح: بلا addButton يعرض Qt زر OK بلغة النظام (D-313).
+        box.addButton("حسنًا", QMessageBox.ButtonRole.AcceptRole)
+        # D-289: بطاقات بجانب المستند؟ زر واحد يفتحها في Anki،
+        # وإن غاب Anki يعرض تثبيته الرسمي بموافقة صريحة — العميل
+        # لا يُقال له «ثبّت بنفسك».
+        cards = Path(path).with_suffix("").with_suffix(".flashcards.csv")
+        if not cards.is_file():
+            sibs = list(Path(path).parent.glob("*.flashcards.csv"))
+            cards = sibs[0] if sibs else cards
+        if cards.is_file():
+            anki_btn = box.addButton(
+                "افتح البطاقات في Anki",
+                QMessageBox.ButtonRole.ActionRole)
+            def _open_anki(_checked=False, _cards=cards):
+                from ui.anki_dialog import offer_anki
+                offer_anki(
+                    self, _cards,
+                    Path.home() / ".maeen" / "anki-setup",
+                    self.status_label.setText)
+            anki_btn.clicked.connect(_open_anki)
         box.setModal(False)
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self._completion_box = box
@@ -3087,6 +3628,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             # وحبس الواجهة خلف إقرار لا يضيف شيئًا (T-36).
             box = QMessageBox(QMessageBox.Icon.Critical, "خطأ", error,
                               parent=self)
+            box.addButton("حسنًا", QMessageBox.ButtonRole.AcceptRole)
             box.setModal(False)
             box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             self._completion_box = box
@@ -3165,6 +3707,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "نُسخ طلب الشحن (الكود وبصمة الجهاز). أرسله إلى مزوّد البرنامج، "
             "وبعد الشحن اضغط «ابدأ المعالجة» على الملف نفسه.",
             parent=self)
+        # زر عربي صريح: بلا addButton يعرض Qt زر OK بلغة النظام (D-313).
+        box.addButton("حسنًا", QMessageBox.ButtonRole.AcceptRole)
         box.setModal(False)
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self._completion_box = box
@@ -3191,7 +3735,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         message = getattr(self.config, "load_error", "")
         if not message:
             return
-        QMessageBox.warning(self, "تعذّرت قراءة الإعدادات", message)
+        arabic_warning(self, "تعذّرت قراءة الإعدادات", message)
 
     def _confirm_close_while_running(self) -> bool:
         """هل يؤكّد المستخدم إغلاق النافذة ومهمّة جارية؟
@@ -3200,23 +3744,23 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         ونقرةٌ على «×» كانت تُلغيها بلا سؤال. والمراحل المكتملة محفوظة
         فعلًا، فالسؤال يقول ذلك بدل أن يخوّف.
         """
-        answer = QMessageBox.question(
+        answer = arabic_question(
             self, "المعالجة ما تزال جارية",
             "هناك معالجة جارية. الإغلاق الآن يوقفها.\n\n"
             "المراحل المكتملة محفوظة، وإعادة التشغيل على الملف نفسه "
-            "تُكمل من حيث توقّفت.\n\nهل تريد الإغلاق؟",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        return answer == QMessageBox.StandardButton.Yes
+            "تُكمل من حيث توقّفت.\n\nهل تريد الإغلاق؟")
+        return answer
 
     def _known_threads(self):
         """كل خيوط QThread ابن النافذة ومهلة إيقاف كلٍّ منها.
 
-        كانت خيوط المصطلحات/الاستعمال/الفحص/الدفعات/إعادة البناء خارج
-        حساب الإغلاق، ومهلات الباقي تُتجاهل نتيجتها: تُقبل النافذة
-        وتُدمَّر فوق خيط حي فينهار البرنامج أصليًّا (D-254).
+        القائمة اليدوية وحدها فاتها خيط لم يُسجَّل فيها (حوار تسجيل/
+        دليل ابن النافذة مثلًا) فتُدمَّر النافذة فوقه حيًّا وينهار
+        البرنامج أصليًّا عند إغلاق عادي (D-254/D-316). الآن تُجمع
+        كل خيوط الأبناء فعليًّا بـ``findChildren`` وتُدمج مع المعروفة
+        بلا تكرار؛ خيط محذوف غلافه يُعامل واقفًا لا استثناءً.
         """
-        return [
+        pairs = [
             (self.thread, 10000),
             (getattr(self, "_test_thread", None), 3000),
             (getattr(self, "_terms_thread", None), 3000),
@@ -3226,7 +3770,18 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             (getattr(self, "_check_thread", None), 3000),
             (getattr(self, "_probe_thread", None), 3000),
             (getattr(self, "_rebuild_thread", None), 10000),
+            (getattr(self, "_night_thread", None), 10000),
         ]
+        seen = {id(thread) for thread, _ in pairs if thread is not None}
+        try:
+            children = self.findChildren(QThread)
+        except Exception:                              # noqa: BLE001
+            children = []
+        for child in children:
+            if id(child) not in seen:
+                seen.add(id(child))
+                pairs.append((child, 3000))
+        return pairs
 
     def closeEvent(self, event) -> None:
         """إغلاق نظيف بلا تجميد ولا تدمير فوق خيط حي (Q22/D-254).
@@ -3240,17 +3795,25 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         if getattr(self, "_shutdown_complete", False):
             event.accept()
             return
-        running = self.thread is not None and self.thread.isRunning()
+        if getattr(self, "_shutting_down", False):
+            # إغلاق ثانٍ أثناء انتظار الخيوط: المؤقّت الجاري يكمله؛
+            # إعادة البدء كانت تصفّر العدّ وتكرّر الإخفاء (D-316).
+            event.ignore()
+            return
+        running = (self._thread_running(getattr(self, "thread", None))
+                   or self._night_running())
         if running and not self._confirm_close_while_running():
             event.ignore()
             return
         self._save_config()
-        timer = getattr(self, "_update_timer", None)
-        if timer is not None:
-            timer.stop()
+        for timer_name in ("_update_timer", "_night_timer"):
+            timer = getattr(self, timer_name, None)
+            if timer is not None:
+                timer.stop()
         threads = [t for t, _timeout in self._known_threads()
-                   if t is not None and t.isRunning()]
+                   if self._thread_running(t)]
         if not threads:
+            self._pending_update_install = None
             self._release_shared_model()
             event.accept()
             return
@@ -3259,7 +3822,10 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         if running and self.cancel_token is not None:
             self.cancel_token.cancel()
         for thread in threads:
-            thread.quit()
+            try:
+                thread.quit()
+            except RuntimeError:
+                pass          # حُذف غلافه بين الجمع والطلب: واقف
         self._shutdown_threads = threads
         self._shutdown_ticks = 0
         self.status_label.setText(
@@ -3281,7 +3847,11 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             # مؤقّت متأخر بعد إجهاض الإغلاق: لا يُعيد إظهار نافذة أُغلقت.
             return
         self._shutdown_ticks += 1
-        alive = [t for t in self._shutdown_threads if t.isRunning()]
+        # خيط أنهى وحُذف بـdeleteLater أثناء الانتظار: isRunning على
+        # غلاف محذوف ترمي RuntimeError داخل مؤقّت فينهار الإغلاق
+        # العادي نفسه (D-316) — المحذوف واقف بالتعريف.
+        alive = [t for t in self._shutdown_threads
+                 if self._thread_running(t)]
         if alive and self._shutdown_ticks < 100:  # 20 ثانية بسقف
             QTimer.singleShot(200, self._poll_shutdown)
             return
@@ -3318,7 +3888,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             # نافذة لم تُعرض بعد (أو اختبار يبنيها مخفية): مطالبة
             # حوارية هنا تحجب بلا مستخدم يراها.
             return
-        if self.thread is not None and self.thread.isRunning():
+        if self._thread_running(getattr(self, "thread", None)):
             return
         try:
             from core.job_registry import list_jobs

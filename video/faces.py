@@ -345,6 +345,12 @@ def _views(image):
     if width <= 2000:
         yield cv2.resize(image, (width * 2, height * 2),
                          interpolation=cv2.INTER_CUBIC), 0, 0, 0.5
+    # D-304 حيًّا على v1.30.30: أفاتار وجه صغير في لقطة سجّلني نجا
+    # من 2× أيضًا. عرض 3× للإطارات الأصغر يجعل وجه ~16px بحجم
+    # بطاقة، وعتبة أخفض لهذا العرض وحده (انظر detect_faces).
+    if width <= 1400:
+        yield cv2.resize(image, (width * 3, height * 3),
+                         interpolation=cv2.INTER_CUBIC), 0, 0, 1.0 / 3.0
     for target in (1280, 800):
         if width > target:
             scale = target / width
@@ -381,7 +387,18 @@ def detect_faces(image_path: Path) -> Optional[List[dict]]:
         height, width = image.shape[:2]
         boxes: List[dict] = []
         for view, offset_x, offset_y, back in _views(image):
-            for face in _detect_in_view(detector, view):
+            # العرض المكبّر وحده بعتبة 0.5: وجه أفاتار صغير مشوّش
+            # بالتكبير درجته دون 0.6 (D-304)، وإيجابية كاذبة فيه
+            # تُطمس كوجه — أرخص من وجه مكشوف. العروض الأصلية/المصغّرة
+            # تبقى 0.6 فلا تتسع الإيجابيات على المحتوى الكبير.
+            if back < 1.0 and hasattr(detector, "setScoreThreshold"):
+                detector.setScoreThreshold(0.5)
+            try:
+                found = _detect_in_view(detector, view)
+            finally:
+                if back < 1.0 and hasattr(detector, "setScoreThreshold"):
+                    detector.setScoreThreshold(0.6)
+            for face in found:
                 box = {
                     "left": max(0, int(offset_x + face[0] * back)),
                     "top": max(0, int(offset_y + face[1] * back)),

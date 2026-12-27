@@ -76,6 +76,45 @@ class BatchWorker(QObject):
             self.finished.emit()
 
 
+class NightBatchWorker(QObject):
+    """تشغيل دفعة ليلية واحد على خيط خلفي (D-251).
+
+    الإلغاء تعاوني عبر ``CancellationToken`` نفسه: غير المنجز لا
+    يُعلَّم منجزًا في سجل الوارد فيُعاد لاحقًا، والمكتمل يبقى.
+    """
+
+    event = pyqtSignal(str)
+    completed = pyqtSignal(object)     # core.night_batch.NightRunSummary
+    failed = pyqtSignal(str)
+    finished = pyqtSignal()
+
+    def __init__(self, inbox, output_dir, config, cancel_token,
+                 retry_failed: bool = False) -> None:
+        super().__init__()
+        self.inbox = inbox
+        self.output_dir = output_dir
+        self.config = config
+        self.cancel_token = cancel_token
+        self.retry_failed = retry_failed
+
+    @pyqtSlot()
+    def run(self) -> None:
+        try:
+            from core.night_batch import run_night_batch
+
+            summary = run_night_batch(
+                self.inbox, self.output_dir, self.config,
+                cancel_token=self.cancel_token,
+                on_event=self.event.emit,
+                retry_failed=self.retry_failed)
+            self.completed.emit(summary)
+        except Exception as exc:
+            logger.exception("فشلت الدفعة الليلية")
+            self.failed.emit(format_error_for_user(exc))
+        finally:
+            self.finished.emit()
+
+
 class ProviderTestWorker(QObject):
     """اختبار مفتاح المزوّد خارج خيط الواجهة.
 

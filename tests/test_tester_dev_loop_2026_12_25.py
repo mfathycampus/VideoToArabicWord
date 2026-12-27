@@ -60,11 +60,17 @@ def test_flashcards_csv_has_anki_directives_and_no_header_card(tmp_path):
     assert raw.startswith(b"\xef\xbb\xbf")  # BOM لExcel
     text = raw.decode("utf-8-sig")
     lines = text.splitlines()
-    assert lines[:3] == ["#separator:comma", "#html:false",
-                         "#columns:Front,Back,SourceTime"]
+    # D-308/D-313: مجموعة ووسم باسم الدرس ووقت مصدر داخل الظهر —
+    # عمود SourceTime وحده كان يسقط عند استيراد Basic.
+    assert lines[:7] == ["#separator:comma", "#html:false",
+                         "#notetype:Basic", "#deck:معين::الشبكات",
+                         "#columns:Front,Back,Tags,Deck",
+                         "#tags column:3", "#deck column:4"]
     assert "الوجه,الظهر,التوقيت" not in text
-    rows = list(csv.reader(io.StringIO("\n".join(lines[3:]))))
-    assert rows and all(len(row) == 3 for row in rows)
+    rows = list(csv.reader(io.StringIO("\n".join(lines[7:]))))
+    assert rows and all(len(row) == 4 for row in rows)
+    assert all(row[3] == "معين::الشبكات" for row in rows)
+    assert all("وقت المصدر في التسجيل:" in row[1] for row in rows)
     assert all(row[0] and row[1] for row in rows)
 
 

@@ -25,7 +25,6 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -34,6 +33,7 @@ from PyQt6.QtWidgets import (
 
 from core import glossary_store as gs
 from ui import theme
+from ui.dialogs import arabic_question, arabic_warning
 
 NONE_LABEL = "— بلا قاموس مادة —"
 
@@ -210,7 +210,7 @@ class GlossaryDialog(QDialog):
         try:
             self.store.create(name)
         except gs.GlossaryError as exc:
-            QMessageBox.warning(self, "تعذّر الإنشاء", str(exc))
+            arabic_warning(self, "تعذّر الإنشاء", str(exc))
             return
         self._fill_names(gs.normalize(name))
 
@@ -218,10 +218,10 @@ class GlossaryDialog(QDialog):
         name = self.current()
         if not name:
             return
-        answer = QMessageBox.question(
+        answer = arabic_question(
             self, "حذف القاموس",
             f"يُحذف قاموس «{name}» بكل مصطلحاته نهائيًّا. متابعة؟")
-        if answer != QMessageBox.StandardButton.Yes:
+        if not answer:
             return
         self.store.delete(name)
         self._fill_names("")

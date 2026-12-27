@@ -111,7 +111,7 @@ def test_pipeline_tells_the_user_why_a_format_is_missing(monkeypatch, tmp_path):
     host = Host()
     host._write_exports(_plan(), _metadata(tmp_path), tmp_path,
                         tmp_path / "a.docx", None)
-    notes = [n for n in host.last_notes if "PPTX" in n]
+    notes = [n for n in host.last_notes if "شرائح العرض" in n]
     assert notes and "python-pptx" in notes[0]
     assert "تعذّر" not in notes[0]             # ليس عطلًا ولا يوصف كذلك
 

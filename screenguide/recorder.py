@@ -347,7 +347,9 @@ class ScreenGuideRecorder:
         raw_window_label = window.label or ("الشاشة" if language == "ar" else "Screen")
         size = _size(event.frame)
         mask = _mask_boxes(event)
-        if event.target.secret and not mask:
+        secret_mask = ([event.target.box]
+                       if event.target.secret and event.target.box else [])
+        if event.target.secret and not secret_mask:
             # سرّي بلا صندوق معروف: لا صورة أصلًا (fail-closed).
             shot = None
             recording.warnings.append(
@@ -355,7 +357,8 @@ class ScreenGuideRecorder:
             shot_redacted = False
         else:
             shot, shot_redacted = self._guard_shot(
-                _png(event.frame, mask=mask), recording)
+                _png(event.frame, mask=mask, secret_mask=secret_mask),
+                recording)
         if shot:
             (folder / shot_name).write_bytes(shot)
 
@@ -426,21 +429,23 @@ class ScreenGuideRecorder:
         raw_label = final.window.label or ("الشاشة" if language == "ar" else "Screen")
         try:
             mask = list(final.mask_boxes)
+            secret_mask: List[Box] = []
             secret_steps = [s for s in recording.steps if s.secret]
             size = _size(final.frame)
-            if secret_steps and not mask:
+            if secret_steps:
                 # صناديق الحقول السرّية من خطواتها، إن طابق مقاس الشاشة؛
                 # وإلا تُحذف صورة النتيجة بدل تسريب كلمة المرور.
                 boxes = [s.box for s in secret_steps if s.box]
                 if boxes and size and all(
                         b[0] + b[2] <= size[0] and b[1] + b[3] <= size[1]
                         for b in boxes):
-                    mask = boxes
+                    secret_mask = boxes
                 else:
                     recording.warnings.append(
                         "حُذفت صورة النتيجة لأن فيها حقلًا سرّيًا تعذّر طليه.")
                     final = ScreenEvent(kind="finish", window=final.window)
-            shot = _png(final.frame, mask=mask) if final.frame is not None else None
+            shot = (_png(final.frame, mask=mask, secret_mask=secret_mask)
+                    if final.frame is not None else None)
             shot, shot_redacted = self._guard_shot(shot, recording, final=True)
             if shot:
                 (folder / "shots" / "final.png").write_bytes(shot)
@@ -588,10 +593,13 @@ def _clip(box: Box, size: Optional[Tuple[int, int]]) -> Box:
 
 
 def _mask_boxes(event: ScreenEvent) -> List[Box]:
-    """ما يُطلى قبل حفظ الصورة: حقل كلمة المرور."""
-    if event.target.secret and event.target.box:
-        return [event.target.box]
-    return []
+    """صناديق قناع الشريط تُطلى بلون المحيط قبل حفظ الصورة.
+
+    الشريط يُقنّع هندسيًّا في كل إطار (D-304): الاعتماد على display
+    affinity وحده ترك بقاياه في صورة النتيجة على v1.30.30. حقل كلمة
+    المرور منفصل (``secret_mask``) ويُطلى داكنًا صريحًا.
+    """
+    return list(event.mask_boxes or ())
 
 
 def _slug(text: str) -> str:
@@ -640,7 +648,8 @@ def _size(frame: Any) -> Optional[Tuple[int, int]]:
     return None
 
 
-def _png(frame: Any, *, mask: Optional[List[Box]] = None) -> Optional[bytes]:
+def _png(frame: Any, *, mask: Optional[List[Box]] = None,
+         secret_mask: Optional[List[Box]] = None) -> Optional[bytes]:
     if frame is None:
         return None
     from PIL import Image, ImageDraw
@@ -648,15 +657,33 @@ def _png(frame: Any, *, mask: Optional[List[Box]] = None) -> Optional[bytes]:
     # إعادة ترميز دائمًا: لا EXIF/تعليقات من الإطار الخام، ولا JPEG باسم PNG.
     image = (Image.open(io.BytesIO(bytes(frame))).convert("RGB")
              if isinstance(frame, (bytes, bytearray)) else frame.convert("RGB"))
-    if mask:
+    if mask or secret_mask:
         image = image.copy()
         drawing = ImageDraw.Draw(image)
-        for x, y, w, h in mask:
+        for x, y, w, h in list(mask or []) + list(secret_mask or []):
             pad = max(4.0, min(w, h) * 0.25)
-            drawing.rectangle(
-                [max(0, x - pad), max(0, y - pad),
-                 min(image.width, x + w + pad), min(image.height, y + h + pad)],
-                fill=(32, 32, 32))
+            left, top = max(0, int(x - pad)), max(0, int(y - pad))
+            right = min(image.width, int(x + w + pad))
+            bottom = min(image.height, int(y + h + pad))
+            # تعبئة صلبة بلون وسيط ما حول الصندوق (شريط عنوان/خلفية)
+            # لا كتلة سوداء: القناع يخفي المحتوى كاملًا ويندمج بصريًا.
+            ring = []
+            for px in range(max(0, left - 2), min(image.width, right + 2), 4):
+                if top >= 2:
+                    ring.append(image.getpixel((px, top - 2)))
+                if bottom + 1 < image.height:
+                    ring.append(image.getpixel((px, bottom + 1)))
+            for py in range(max(0, top - 2), min(image.height, bottom + 2), 4):
+                if left >= 2:
+                    ring.append(image.getpixel((left - 2, py)))
+                if right + 1 < image.width:
+                    ring.append(image.getpixel((right + 1, py)))
+            fill = (tuple(sorted(px[ch] for px in ring)[len(ring) // 2]
+                          for ch in range(3)) if ring else (32, 32, 32))
+            if (x, y, w, h) in [tuple(b) for b in (secret_mask or [])]:
+                # حقل سرّي يُطلى داكنًا صريحًا لا بلون خلفيته.
+                fill = (32, 32, 32)
+            drawing.rectangle([left, top, right - 1, bottom - 1], fill=fill)
     out = io.BytesIO()
     image.save(out, format="PNG", optimize=False, compress_level=6)
     return out.getvalue()

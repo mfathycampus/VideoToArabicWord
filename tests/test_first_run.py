@@ -256,8 +256,8 @@ def test_start_downloads_in_the_cancellable_window(tmp_path, monkeypatch, app):
     window = _window(tmp_path, AppConfig(), set())
     window.video_path = Path("lecture.mp4")
     monkeypatch.setattr(window, "_license_allows_processing", lambda: True)
-    monkeypatch.setattr(main_window.QMessageBox, "question",
-                        lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(main_window, "arabic_question",
+                        lambda *a, **k: True)
     opened = []
 
     class _Cancelled:

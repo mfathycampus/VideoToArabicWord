@@ -115,6 +115,59 @@ def current_tier() -> str:
     return tier_of(lease)
 
 
+_PLAN_LABELS = {"free": "المجانية", "solo": "الأساسية",
+                "managed": "الذكاء الاصطناعي",
+                "education": "التعليمية والفرق", "trial": "التجريبية",
+                "team": "الفرق"}
+
+
+def mask_code(code: str) -> str:
+    """الكود للعرض: آخر أربعة فقط — الصريح لا يظهر على الشاشة أبدًا."""
+    code = (code or "").strip()
+    if not code:
+        return "غير مفعّل"
+    if len(code) <= 4:
+        return "•" * len(code)
+    return f"••••{code[-4:]}"
+
+
+def license_details_text(lease) -> str:
+    """تفاصيل الباقة كما يراها العميل في الإعدادات (D-325/D-345).
+
+    من العقد الموقَّع وصلاحياته وحدها: اسم الباقة وحد الأجهزة والدقائق
+    الشهرية والانتهاء والكود مقنّعًا. عقد قديم بلا طبقة/حد يُقال صراحة
+    «غير مسمّاة/غير محدد» — لا ادعاء «غير محدود» بلا دليل في العقد.
+    """
+    if lease is None:
+        return "لا كود مفعّل على هذا الجهاز بعد."
+    from licensing.entitlements import resolve
+
+    tier = tier_of(lease)
+    plan = _PLAN_LABELS.get(tier) or (getattr(lease, "plan", "") or "").strip() \
+        or "غير مسمّاة في العقد"
+    ent = resolve(tier, getattr(lease, "extra", None) or {})
+    devices = ent.get("devices") or 0
+    lines = [f"الباقة: {plan}",
+             f"حد الأجهزة: {devices if devices else 'غير محدد في العقد'}"]
+    minutes = ent.get("managed_minutes") or 0
+    if minutes:
+        lines.append("دقائق المعالجة بالذكاء الاصطناعي شهريًا: "
+                     f"{minutes}")
+    price = ent.get("extra_hour_price_sar") or 0
+    if price:
+        lines.append(f"الساعة الإضافية: {price} ريالات بطلب واتساب")
+    if ent.get("priority_support"):
+        lines.append("دعم الأولوية: متاح")
+    if getattr(lease, "expires_at", 0):
+        from datetime import datetime, timezone
+
+        expiry = (datetime.fromtimestamp(lease.expires_at, tz=timezone.utc)
+                  .astimezone().strftime("%Y-%m-%d"))
+        lines.append(f"ينتهي: {expiry}")
+    lines.append(f"كود التفعيل: {mask_code(getattr(lease, 'code', ''))}")
+    return "\n".join(lines)
+
+
 def managed_allowed() -> bool:
     """هل يُعرض «معين المُدار» في الواجهة؟ فقط لكودٍ أُصدر من باقة «مُدار».
 

@@ -22,12 +22,17 @@ def _box(parent, title: str, text: str,
 
 
 def arabic_question(parent, title: str, text: str,
-                    yes: str = "نعم", no: str = "لا") -> bool:
-    """سؤال تأكيد بزرّين عربيّين؛ الافتراضي «لا» فلا تنفيذ بنقرة عابرة."""
+                    yes: str = "نعم", no: str = "لا",
+                    default_yes: bool = False) -> bool:
+    """سؤال تأكيد بزرّين عربيّين؛ الافتراضي «لا» فلا تنفيذ بنقرة عابرة.
+
+    ``default_yes`` للمواضع التي كان افتراضيها «نعم» أصلًا (تنزيل
+    نموذج طلبه المستخدم بنفسه) — التعريب لا يغيّر السلوك (D-313).
+    """
     box = _box(parent, title, text, QMessageBox.Icon.Question)
     yes_button = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
     no_button = box.addButton(no, QMessageBox.ButtonRole.RejectRole)
-    box.setDefaultButton(no_button)
+    box.setDefaultButton(yes_button if default_yes else no_button)
     box.exec()
     return box.clickedButton() is yes_button
 
@@ -40,6 +45,12 @@ def arabic_information(parent, title: str, text: str) -> None:
 
 def arabic_warning(parent, title: str, text: str) -> None:
     box = _box(parent, title, text, QMessageBox.Icon.Warning)
+    box.addButton("حسنًا", QMessageBox.ButtonRole.AcceptRole)
+    box.exec()
+
+
+def arabic_critical(parent, title: str, text: str) -> None:
+    box = _box(parent, title, text, QMessageBox.Icon.Critical)
     box.addButton("حسنًا", QMessageBox.ButtonRole.AcceptRole)
     box.exec()
 

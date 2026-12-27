@@ -501,6 +501,56 @@ class _Deck:
         self.layout = presentation.slide_layouts[5]
 
     # -- أدوات أولية --------------------------------------------------
+    @staticmethod
+    def _set_alt(shape, alt: str):
+        """نص بديل في ``p:cNvPr/@descr`` — موضعه الذي يقرؤه المدقّق."""
+        try:
+            shape._element._nvXxPr.cNvPr.set("descr", alt)
+            shape._element._nvXxPr.cNvPr.set("title", alt[:120])
+        except Exception:
+            pass
+
+    @staticmethod
+    def _mark_decorative(shape, decorative: bool = True):
+        """وسم شكل زخرفي حتى لا يطالبه مدقّق الوصول بنص بديل (D-310).
+
+        شريط الحالة كان «Accessibility: Investigate» على عرض سليم
+        العناوين: الزخارف (دوائر/أشرطة/بطاقات خلفية) بلا وسم تُقرأ
+        عناصر محتوى مجهولة. الوسم امتداد Office الرسمي
+        ``adec:decorative``؛ وشكل يُملأ نصًّا بعدها يُلغى وسمه.
+        """
+        try:
+            c_nv_pr = shape._element._nvXxPr.cNvPr
+        except Exception:
+            return
+        uri = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}"
+        ext_lst = None
+        for child in c_nv_pr:
+            if child.tag.endswith("}extLst"):
+                ext_lst = child
+                break
+        if ext_lst is not None:
+            for ext in list(ext_lst):
+                if ext.get("uri") == uri:
+                    ext_lst.remove(ext)
+            if not len(ext_lst):
+                c_nv_pr.remove(ext_lst)
+                ext_lst = None
+        if not decorative:
+            return
+        if ext_lst is None:
+            ext_lst = c_nv_pr.makeelement(
+                "{http://schemas.openxmlformats.org/presentationml/"
+                "2006/main}extLst", {})
+            c_nv_pr.append(ext_lst)
+        ext = ext_lst.makeelement(
+            "{http://schemas.openxmlformats.org/presentationml/"
+            "2006/main}ext", {"uri": uri})
+        ext.append(ext.makeelement(
+            "{http://schemas.microsoft.com/office/drawing/2017/"
+            "decorative}decorative", {"val": "1"}))
+        ext_lst.append(ext)
+
     def _rgb(self, hex_color: str):
         from pptx.dml.color import RGBColor
         return RGBColor.from_string(hex_color)
@@ -535,6 +585,7 @@ class _Deck:
         else:
             shape.line.fill.background()
         shape.shadow.inherit = False
+        self._mark_decorative(shape)
         return shape
 
     def _style_run(self, run, size: float, color: str, bold: bool = False):
@@ -558,6 +609,9 @@ class _Deck:
                   bold: bool = False, align: str = "r", anchor: str = "t",
                   spacing: float = 1.15, margins=(0, 0, 0, 0)):
         """يكتب نصًّا في شكل أو مربّع نصّ: عربي، يمين، بلا تقليص تلقائي."""
+        if (text or "").strip():
+            # شكل صار محتوى لا زخرفة (بطاقة/شريحة مرقّمة).
+            self._mark_decorative(shape, decorative=False)
         from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE
         frame = shape.text_frame
         frame.word_wrap = True
@@ -660,13 +714,9 @@ class _Deck:
         if frame:
             picture.line.color.rgb = self._rgb(frame)
             picture.line.width = Pt(2.25)
-        if alt:
-            # PowerPoint يعرض «لا يوجد نص بديل» في مدقّق إمكانية الوصول
-            # المدمج، تمامًا كـWord. والموضع هنا ``p:cNvPr/@descr``.
-            try:
-                picture._element._nvXxPr.cNvPr.set("descr", alt)
-            except Exception:
-                pass
+        # D-310: صورة بلا نص بديل أبدًا — الوصف العام خير من فراغ
+        # يرفعه مدقّق الوصول «Investigate» على العرض كله.
+        self._set_alt(picture, alt or "لقطة شاشة من التسجيل")
         return picture, (left, top, draw_w, draw_h)
 
     def chip(self, slide, x, y, w, h, text: str, fill: str, color: str,
@@ -730,9 +780,10 @@ class _Deck:
                 self.box(slide, SLIDE_W - MARGIN - card_w, 0.38, card_w, card_h,
                          fill=D.WHITE, radius=0.12)
                 inch = self.inches
-                slide.shapes.add_picture(
+                logo_picture = slide.shapes.add_picture(
                     str(logo), inch(SLIDE_W - MARGIN - card_w + 0.15),
                     inch(0.5), inch(width), inch(height))
+                self._set_alt(logo_picture, "شعار معين")
             except Exception as exc:                  # noqa: BLE001
                 logger.warning(f"تعذّر شعار الغلاف: {exc}")
         return slide
@@ -798,7 +849,8 @@ class _Deck:
         return slide
 
     def section(self, number: int, total: int, title: str, summary: str,
-                bullets: List[str], notes: str):
+                bullets: List[str], notes: str,
+                image: Optional[Path] = None, image_alt: str = ""):
         slide = self.new_slide(D.PAPER)
         self.box(slide, SLIDE_W - MARGIN - 0.12, 0.62, 0.12, 0.98, fill=D.ACCENT)
         self.title(slide, title, 2.2, 0.5, SLIDE_W - 2.2 - MARGIN - 0.35, 1.2,
@@ -806,19 +858,36 @@ class _Deck:
         self.chip(slide, MARGIN, 0.82, 1.35, 0.42, f"{number}/{total}",
                   D.BRAND_LIGHT, D.BRAND, 13)
         y = 1.95
+        # D-310: شريحة القسم نفسها تحمل لقطته، لا شريحة لقطة منفصلة
+        # بعدها وحدها — شريحة قسم نصية فشلت صارمًا على v1.30.30.
+        # اللقطة يسارًا والنقاط يمينًا (بداية العربية)، وبقية لقطات
+        # القسم شرائح كاملة كما كانت.
+        text_x, text_w = MARGIN, SLIDE_W - 2 * MARGIN
+        if image is not None:
+            try:
+                self.picture(slide, image, MARGIN, y, 4.35,
+                             SLIDE_H - 0.75 - y,
+                             alt=image_alt or "لقطة شاشة من التسجيل",
+                             frame=D.LINE)
+                text_x = MARGIN + 4.65
+                text_w = SLIDE_W - MARGIN - text_x
+            except Exception as exc:
+                logger.warning(f"تعذّرت لقطة شريحة القسم {image.name}: {exc}")
         if summary:
-            self.text(slide, MARGIN, y, SLIDE_W - 2 * MARGIN - 0.35, 0.6,
+            self.text(slide, text_x, y, text_w - 0.35, 0.6,
                       _shorten(summary, 100), 18, D.MUTED, anchor="t", spacing=1.1)
             y += 0.75
-        self._bullet_cards(slide, bullets, y, SLIDE_H - 0.75)
+        self._bullet_cards(slide, bullets, y, SLIDE_H - 0.75,
+                           x=text_x, width=text_w)
         self.footer(slide)
         self.notes(slide, notes)
         return slide
 
-    def _bullet_cards(self, slide, bullets: List[str], top: float, bottom: float):
+    def _bullet_cards(self, slide, bullets: List[str], top: float, bottom: float,
+                      x: float = MARGIN, width: Optional[float] = None):
         if not bullets:
             return
-        full_w = SLIDE_W - 2 * MARGIN
+        full_w = width if width is not None else SLIDE_W - 2 * MARGIN
         parsed = [D.split_step(b) for b in bullets]
         numbered = all(num for num, _ in parsed)
         text_w = full_w - (1.35 if numbered else 0.9)
@@ -832,15 +901,15 @@ class _Deck:
         for (num, body), height in zip(parsed, heights):
             if y + height > bottom + 0.01:
                 break  # الباقي في ملاحظات المتحدّث لا على الشريحة
-            self.box(slide, MARGIN, y, full_w, height, fill=D.WHITE, line=D.LINE,
+            self.box(slide, x, y, full_w, height, fill=D.WHITE, line=D.LINE,
                      radius=0.12)
             if numbered:
-                self.chip(slide, SLIDE_W - MARGIN - 0.78, y + (height - 0.5) / 2,
+                self.chip(slide, x + full_w - 0.78, y + (height - 0.5) / 2,
                           0.5, 0.5, num, D.NAVY, D.WHITE, 16)
             else:
-                self.box(slide, SLIDE_W - MARGIN - 0.09, y + 0.14, 0.09,
+                self.box(slide, x + full_w - 0.09, y + 0.14, 0.09,
                          height - 0.28, fill=D.ACCENT)
-            self.text(slide, MARGIN + 0.25, y, text_w, height, body, size,
+            self.text(slide, x + 0.25, y, text_w, height, body, size,
                       D.INK, anchor="m", spacing=1.1)
             y += height + gap
 
@@ -871,10 +940,32 @@ class _Deck:
                           "9A9DC8")
         return slide
 
-    def closing(self, title: str, facts: List[str]):
+    def closing(self, title: str, facts: List[str],
+                logo: Optional[Path] = None):
         slide = self.new_slide(D.NAVY)
         self.box(slide, 4.6, 2.2, 8.4, 8.4, fill="23256B", oval=True)
         right = SLIDE_W - MARGIN
+        # D-310: شريحة النهاية بلا شعار فشلت صارمًا؛ الشعار نفسه على
+        # بطاقة بيضاء كالغلاف، بنص بديل.
+        if logo is not None:
+            try:
+                from PIL import Image
+
+                with Image.open(logo) as source:
+                    ratio = source.width / max(1, source.height)
+                height = 0.72
+                width = min(3.0, height * ratio)
+                height = width / ratio if ratio else height
+                card_w, card_h = width + 0.3, height + 0.24
+                self.box(slide, right - card_w, 0.55, card_w, card_h,
+                         fill=D.WHITE, radius=0.12)
+                inch = self.inches
+                logo_picture = slide.shapes.add_picture(
+                    str(logo), inch(right - card_w + 0.15), inch(0.67),
+                    inch(width), inch(height))
+                self._set_alt(logo_picture, "شعار معين")
+            except Exception as exc:                  # noqa: BLE001
+                logger.warning(f"تعذّر شعار شريحة النهاية: {exc}")
         self.box(slide, right - 0.9, 2.35, 0.9, 0.09, fill=D.ACCENT)
         self.title(slide, "نهاية العرض", MARGIN + 3.0, 2.6, right - MARGIN - 3.0, 1.2,
                    44, D.WHITE)
@@ -961,7 +1052,8 @@ def export(ctx: ExportContext) -> Optional[Path]:
                 if len(chosen) >= MAX_FIGURES_PER_SECTION:
                     break
             per_section.append(chosen)
-        first_image = next((f[0][1] for f in per_section if f), None)
+        cover_figure = next((f[0] for f in per_section if f), None)
+        first_image = cover_figure[1] if cover_figure else None
         if first_image is not None:
             for figures in per_section:
                 if figures and figures[0][1] is first_image:
@@ -992,8 +1084,26 @@ def export(ctx: ExportContext) -> Optional[Path]:
                     MAX_TITLE_CHARS))
             chosen = [item for i in indices for item in per_section[i]]
             group_figures.append(chosen[:allowance])
-        total_figures = sum(len(f) for f in group_figures) \
-            + (1 if first_image is not None else 0)
+        # D-310: مجموعة بلا لقطة (قسمها بلا لقطة أو سرق الغلاف
+        # وحيدتها) تستعير أقرب لقطة من الخطة نفسها لشريحة قسمها —
+        # شريحة قسم نصية وحدها فشلت صارمًا. الاستعارة لشريحة القسم
+        # فقط ولا تضيف شريحة لقطة مكررة بعدها.
+        pool = [item for figures in per_section for item in figures]
+        if cover_figure is not None:
+            pool.append(cover_figure)
+        for group_index, figures in enumerate(group_figures):
+            if figures or not pool:
+                continue
+            nearest = min(
+                range(len(group_figures)),
+                key=lambda j: (abs(j - group_index)
+                               if group_figures[j] else len(group_figures)))
+            borrowed = (group_figures[nearest][0]
+                        if group_figures[nearest] else pool[0])
+            group_figures[group_index] = [borrowed]
+        total_figures = len({
+            id(image) for figures in group_figures for _block, image in figures
+        } | ({id(first_image)} if first_image is not None else set()))
         _processed = float(getattr(plan, "processed_duration_seconds", 0.0)
                            or 0.0)
         _full = ctx.metadata.duration_seconds
@@ -1005,8 +1115,12 @@ def export(ctx: ExportContext) -> Optional[Path]:
             facts.append(D.ar_count(total_figures, "figure"))
         from document.branding import resolve_logo
 
-        logo = resolve_logo(ctx.document_config) \
-            if ctx.document_config is not None else None
+        _logo_config = ctx.document_config
+        if _logo_config is None:
+            from config.settings import DocumentConfig
+
+            _logo_config = DocumentConfig()
+        logo = resolve_logo(_logo_config)
         if logo is not None and Path(logo).is_file() \
                 and not Path(logo).is_symlink():
             logo = staged(Path(logo))
@@ -1036,9 +1150,18 @@ def export(ctx: ExportContext) -> Optional[Path]:
             notes = "\n\n".join(
                 f"{section_titles[i]}\n{_speaker_notes(plan.sections[i])}"
                 for i in indices)
-            deck.section(number, total, group_titles[number - 1],
-                         summary, bullets, notes)
-            for index, (block, image_path) in enumerate(figures, start=1):
+            # أول لقطة داخل شريحة القسم نفسها (D-310)، وبقيتها شرائح
+            # كاملة — لا تكرار اللقطة نفسها على شريحتين متتاليتين.
+            section_image = figures[0] if figures else None
+            deck.section(
+                number, total, group_titles[number - 1],
+                summary, bullets, notes,
+                image=section_image[1] if section_image else None,
+                image_alt=(describe(section_image[0],
+                                    section_image[0].image_id)
+                           if section_image else ""))
+            for index, (block, image_path) in enumerate(
+                    figures[1:], start=2):
                 check_cancel(ctx.cancel_token)
                 try:
                     deck.figure(image_path, group_titles[number - 1],
@@ -1055,7 +1178,7 @@ def export(ctx: ExportContext) -> Optional[Path]:
 
         deck.closing(title, [D.ar_count(len(plan.sections), "section")]
                      + ([D.ar_count(total_figures, "figure")]
-                        if total_figures else []))
+                        if total_figures else []), logo=logo)
 
         props = presentation.core_properties
         props.title = title

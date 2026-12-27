@@ -12,6 +12,7 @@ from config.schemas import (
     DocumentPlan,
 )
 from core.job_state import Stage, atomic_write_text
+from utils.format_labels import format_label
 from utils.logger import logger
 from utils.timestamps import humanize_title
 
@@ -80,7 +81,9 @@ class OutputsMixin:
             plan, _dropped = gate_plan_figures(
                 plan, Path(images_dir).parent, Path(images_dir),
                 anonymize=anonymize, withhold=withhold,
-                manifest_required=False)
+                manifest_required=False,
+                show_screen_text=bool(getattr(
+                    self.config.document, "show_screen_text", False)))
             strip_referenced_images_in_place(plan, Path(images_dir))
             # D-258: لا لقطة خام غير مثبتة تبقى في مجلد المخرجات.
             purge_unproven_keyframe_files(
@@ -227,7 +230,19 @@ class OutputsMixin:
             return None
 
         if pack is None or pack.is_empty():
+            formats = getattr(self.config.document, "export_formats", []) or []
+            if "flashcards" in formats:
+                self._note_output_failure(
+                    "output: بطاقات المراجعة لم تُولَّد في هذه المهمة — "
+                    "تحقق من إعداد الحزمة التعليمية ومزوّدها ثم أعد "
+                    "المعالجة.")
             return None
+        formats = getattr(self.config.document, "export_formats", []) or []
+        if "flashcards" in formats and not pack.flashcards:
+            self._note_output_failure(
+                "output: بطاقات المراجعة لم تُولَّد في هذه المهمة رغم "
+                "طلبها — بقية الحزمة التعليمية خرجت. تحقق من مزوّد "
+                "الحزمة ثم أعد المعالجة.")
         from document.privacy import scrub_study_pack
 
         pack = scrub_study_pack(
@@ -350,9 +365,25 @@ class OutputsMixin:
             # ما يُلصق في خانة «مصطلحات المادة» فيرفع دقّة المحاضرة التالية.
             logger.info(
                 f"مزوّد الحزمة التعليمية «{settings.provider}» غير متاح — "
-                "أُخرجت قائمة المصطلحات وحدها.")
-            return build_without_model(plan, transcript, keyframes,
-                                       limit=settings.max_glossary)
+                "أُخرجت مصطلحات وبطاقات استخراجية من التفريغ.")
+            pack = build_without_model(
+                plan, transcript, keyframes, limit=settings.max_glossary,
+                max_flashcards=settings.max_flashcards)
+            # D-308: المحلي غير المتاح لا يعني صفر بطاقات صامتًا —
+            # تُولَّد استخراجية ويُقال ذلك، أو يُحذَّر صراحة إن تعذّرت.
+            if pack.flashcards:
+                self._note_output_failure(
+                    "output: مزوّد الحزمة التعليمية غير متاح على هذا "
+                    "الجهاز، فوُلّدت بطاقات المراجعة استخراجيًا من نصّ "
+                    "التفريغ نفسه بلا نموذج. لجودة أعلى شغّل النموذج "
+                    "المحلي أو اختر مزوّدًا متاحًا ثم أعد المعالجة.")
+            else:
+                self._note_output_failure(
+                    "output: بطاقات المراجعة لم تُولَّد — مزوّد الحزمة "
+                    "التعليمية غير متاح ولا محتوى كافيًا لبطاقات "
+                    "استخراجية. شغّل النموذج المحلي أو اختر مزوّدًا "
+                    "متاحًا ثم أعد المعالجة.")
+            return pack
 
         def report(done: int, total: int) -> None:
             emit(Stage.DOCUMENT, 0.05 + 0.35 * (done / max(1, total)),
@@ -445,14 +476,14 @@ class OutputsMixin:
                 logger.info(
                     "خدمة الترجمة غير متاحة بأي مسار — تُخطّى الترجمة.")
                 self._note_output_failure(
-                    f"output: لم تُكتب الترجمة ({'، '.join(targets)}) — "
+                    f"output: لم تُكتب الترجمة ({'، '.join(LANGUAGES[t][0] for t in targets)}) — "
                     f"{service.unavailable_reason_ar} "
                     "المستند كُتب كاملًا")
                 return
         except Exception as exc:
             logger.warning(f"تعذّرت الترجمة: {exc}")
             self._note_output_failure(
-                f"output: تعذّرت الترجمة ({'، '.join(targets)}) — "
+                f"output: تعذّرت الترجمة ({'، '.join(LANGUAGES[t][0] for t in targets)}) — "
                 f"{str(exc)[:120]}. المستند كُتب كاملًا")
             return
 
@@ -521,7 +552,7 @@ class OutputsMixin:
             # 1.22.3: كان الفشل في السجلّ التقني وحده، فيظنّ المستخدم أن
             # المهمّة أخرجت كل ما اختاره.
             self._note_output_failure(
-                f"output: تعذّرت الترجمة إلى: {'، '.join(failed)} — المستند "
+                f"output: تعذّرت الترجمة إلى: {'، '.join(LANGUAGES[t][0] for t in failed)} — المستند "
                 "كُتب كاملًا؛ التفاصيل في السجلّ")
 
     def _note_output_failure(self, note: str) -> None:
@@ -588,7 +619,9 @@ class OutputsMixin:
                 raise
             logger.warning(f"تعذّرت الصيغ الإضافية: {exc}")
             self._note_output_failure(
-                f"output: تعذّرت الصيغ الإضافية ({'، '.join(formats)}) — المستند "
+                "output: تعذّرت الصيغ الإضافية ("
+                + "، ".join(format_label(f) for f in formats)
+                + ") — المستند "
                 "كُتب كاملًا؛ التفاصيل في السجلّ")
             if strict_report is not None:
                 strict_report["failures"] = list(formats)
@@ -597,17 +630,17 @@ class OutputsMixin:
             return []
         for name, reason in skipped.items():
             self._note_output_failure(
-                f"output: لم تُخرَج صيغة {name.upper()} — {reason}")
+                f"output: لم تُخرَج صيغة {format_label(name)} — {reason}")
         for name, reason in unavailable.items():
             # اعتمادٌ غائب لا عطل: السبب وأمر التثبيت يصلان كما هما
             self._note_output_failure(
-                f"output: لم تُخرَج صيغة {name.upper()} — {reason}")
+                f"output: لم تُخرَج صيغة {format_label(name)} — {reason}")
         if failures:
             reasons = "؛ ".join(
-                f"{name.upper()}: {failure_reasons[name]}"
+                f"{format_label(name)}: {failure_reasons[name]}"
                 for name in failures if failure_reasons.get(name))
             self._note_output_failure(
-                f"output: تعذّر إخراج: {'، '.join(f.upper() for f in failures)} — "
+                f"output: تعذّر إخراج: {'، '.join(format_label(f) for f in failures)} — "
                 f"المستند كُتب كاملًا{('؛ ' + reasons) if reasons else ''}")
 
         if strict_report is not None:
@@ -641,6 +674,53 @@ class OutputsMixin:
         return stored.startswith(expected)
 
     def _withhold_sensitive(self, keyframes):
+        kept = self._withhold_sensitive_inner(keyframes)
+        # D-305: نص شاشة لقطة محجوبة آمنٌ يبقى للمستند متى فعّل
+        # المستخدم إظهاره — الحجب للصورة لا للنص المفحوص المنقّى.
+        # شاشة دخول/أسماء طلاب/غير مفحوصة: نصّها لا يخرج أبدًا.
+        self._withheld_screen_texts = []
+        if getattr(self.config.document, "show_screen_text", False):
+            kept_ids = {id(k) for k in kept}
+            for kf in keyframes:
+                if id(kf) in kept_ids:
+                    continue
+                sensitive = {str(x) for x in
+                             (getattr(kf, "sensitive", None) or [])}
+                if not getattr(kf, "privacy_scanned", False):
+                    continue
+                if not sensitive <= {"faces", "meeting_grid"}:
+                    continue
+                if (getattr(kf, "ocr_text", "") or "").strip():
+                    self._withheld_screen_texts.append(
+                        (float(getattr(kf, "timestamp", 0.0) or 0.0),
+                         kf.ocr_text))
+        return kept
+
+    def _attach_withheld_screen_text(self, plan):
+        """يلحق نصوص الشاشة المحجوبة الآمنة ملاحظاتٍ في مواضعها."""
+        texts = getattr(self, "_withheld_screen_texts", [])
+        if not texts or plan is None or not plan.sections:
+            return plan
+        from config.schemas import DocumentBlock
+        from document.privacy import scrub_value
+
+        anonymize = getattr(self.config.document, "anonymize_names", False)
+        for timestamp, raw in texts:
+            text = scrub_value(raw, detect_names=anonymize).strip()
+            if not text:
+                continue
+            section = plan.sections[0]
+            for candidate in plan.sections:
+                start = candidate.start_timestamp
+                if start is not None and start <= timestamp:
+                    section = candidate
+            section.blocks.append(DocumentBlock(
+                kind="note", timestamp=timestamp,
+                text=(f"نص الشاشة عند {int(timestamp) // 60:02d}:"
+                      f"{int(timestamp) % 60:02d} (حُجبت اللقطة): {text}")))
+        return plan
+
+    def _withhold_sensitive_inner(self, keyframes):
         """يُسقط شاشات الدخول قبل أي إرسال أو تخطيط — ويقول ذلك للمستخدم.
 
         موضعٌ واحد يمرّ به كل مسار: المؤلّف المرئي والصياغة النصّية والمخطّط
@@ -849,7 +929,7 @@ class OutputsMixin:
                         logger.info(f"كُتب المستند مرئيًّا محليًّا عبر "
                                     f"{plan.generated_by} "
                                     f"({author.images_sent} لقطة قُرئت على الجهاز)")
-                        return plan
+                        return self._attach_withheld_screen_text(plan)
                     except FatalProviderError:
                         raise               # لا نُكمل بنصّ خام بعد نفاد الرصيد
                     except Exception as exc:
@@ -937,7 +1017,7 @@ class OutputsMixin:
                             f"ai_raw_batches: {raw} من {total} قسمًا بقي نصًّا خامًا "
                             f"لأن ردّ النموذج لم يُستعمل ({rewriter.last_failure[:120]}) "
                             "— الردود محفوظة في ai_debug")
-                    return plan
+                    return self._attach_withheld_screen_text(plan)
                 except FatalProviderError:
                     raise
                 except Exception as exc:
@@ -963,7 +1043,8 @@ class OutputsMixin:
                 + ("التفريغ واللقطات، والخطوات الأمرية مرقّمة كما قيلت"
                    if keyframes else
                    "تفريغ التسجيل الصوتي وحده، والنص كما قيل"))
-        return self.planner.build(transcript, keyframes, title, subtitle)
+        return self._attach_withheld_screen_text(
+            self.planner.build(transcript, keyframes, title, subtitle))
 
 
 def _study_reuse_blocker(stored, fingerprint: str):

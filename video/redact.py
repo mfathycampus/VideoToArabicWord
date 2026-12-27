@@ -184,6 +184,11 @@ _AR_LABELS = {"الاسم", "اسم", "المعلم", "المعلمة", "الط�
               "المقدم", "المقدمة", "المتحدث", "المتحدثة", "المشارك",
               "المشاركة", "المحاضر", "المضيف", "المضيفة", "الضيف",
               "الضيفة", "الحاضر", "الحاضرة"}
+#: وسوم دور شريط الاسم وحدها تبرّر مسح ما قبلها بصريًا (D-302)؛ وسم
+#: عام («الطالب») يسبقه فعل جملة عادةً فلا يُمسح ما قبله.
+_AR_ROLE_LABELS = {"المقدم", "المقدمة", "المتحدث", "المتحدثة", "المشارك",
+                   "المشاركة", "المحاضر", "المحاضرة", "المضيف", "المضيفة",
+                   "الضيف", "الضيفة", "الحاضر", "الحاضرة"}
 
 #: علامات اتجاه ثنائي يزرعها Tesseract حول النص المختلط («‏Noura Alharbi‏»).
 #: بقاؤها ملتصقة بالكلمة كان يُسقط الاسم من كل قاعدة: لا يطابق
@@ -787,7 +792,11 @@ def _avatar_disc_boxes(image, calculator: bool,
     step = 2 if min(width, height) >= 500 else 1
     arr = np.asarray(image)[::step, ::step].astype(np.int16)
     grid_h, grid_w = arr.shape[:2]
-    d_min, d_max = 60.0, min(360.0, 0.52 * min(width, height))
+    # D-302/D-304 حيًّا على v1.30.30: أفاتار صغير قطره ~48 (حافة
+    # برتقالية بحرف «ت» أسفل يسار، ووجه صغير في سجّلني) دون حدّ 60
+    # فنجا من الطبقة البكسلية. 40 حدٌّ يلتقطه وتبقى أيقونة الاختصار
+    # الأصغر خارجًا؛ مفاتيح الحاسبة بهذا الحجم يحميها دليل الرقم.
+    d_min, d_max = 40.0, min(360.0, 0.52 * min(width, height))
     area_lo = 0.42 * 3.14159 / 4 * d_min ** 2 / step ** 2
     area_hi = 1.25 * 3.14159 / 4 * d_max ** 2 / step ** 2
 
@@ -883,16 +892,18 @@ def _avatar_disc_boxes(image, calculator: bool,
                     gap = 0 if on else gap + 1
                 if clusters > 4:
                     continue                    # نص/نقش لا أحرف أولى
+                # هامش 8٪ لا 3٪: مكوّن التكميم قد يقصّ حافة القرص
+                # المضادة للتعرّج فتبقى هلالية ملوّنة بحرفها (D-302).
                 box = {
                     "text": "", "line": ("avatar-disc", round(cy * step)),
-                    "left": max(0.0, x * step - 0.03 * d),
-                    "top": max(0.0, y * step - 0.03 * d),
+                    "left": max(0.0, x * step - 0.08 * d),
+                    "top": max(0.0, y * step - 0.08 * d),
                     "width": min(float(width),
-                                 (x + w) * step + 0.03 * d)
-                    - max(0.0, x * step - 0.03 * d),
+                                 (x + w) * step + 0.08 * d)
+                    - max(0.0, x * step - 0.08 * d),
                     "height": min(float(height),
-                                  (y + h) * step + 0.03 * d)
-                    - max(0.0, y * step - 0.03 * d),
+                                  (y + h) * step + 0.08 * d)
+                    - max(0.0, y * step - 0.08 * d),
                     "fill": tuple(int(c) for c in surround),
                     "_d": d, "_cx": cx * step, "_cy": cy * step}
                 if any(abs(box["_cx"] - b["_cx"]) < 0.4 * d
@@ -1037,13 +1048,17 @@ def _avatar_initials_boxes(image, words: Iterable[dict]) -> list[dict]:
                 edge_radii.append(edge_at)
         disc_edge = False
         disc_radius = 0.0
+        if len(edge_radii) >= 4:
+            # تقدير نصف القطر ولو جزئيًا (قرص ملاصق لوحة اسم داكنة
+            # تنكسر حوافه في جهة): حجم الصندوق به لا بارتفاع الحرف،
+            # وإلا بقيت حافة القرص بحرفها خارج الصندوق (D-302).
+            disc_radius = float(
+                sorted(edge_radii)[len(edge_radii) // 2])
         if len(edge_radii) >= 12:
             middle = sorted(edge_radii)[len(edge_radii) // 2]
             near = sum(1 for r in edge_radii
                        if abs(r - middle) <= 0.40 * middle)
             disc_edge = near >= 12
-            if disc_edge:
-                disc_radius = float(middle)
         if fill is None or distance(fill, median) <= 8:
             # الزوايا داخل قرص كبير بالنسبة لحروف صغيرة: تعبئة
             # بلون القرص نفسه طمسٌ شكلي يترك القرص ظاهرًا (حالة
@@ -1067,8 +1082,9 @@ def _avatar_initials_boxes(image, words: Iterable[dict]) -> list[dict]:
             continue
         # أحرف أفاتار كما يقرأها OCR فعلًا: حرف واحد صغير في قرص
         # بلاطة، أو مختلطة الحالة («Zq») — الهندسة/الموضع هما الدليل
-        # لا حالة الأحرف (T-03 v1.30.27).
-        if not re.fullmatch(r"[A-Za-z]{1,3}", token):
+        # لا حالة الأحرف (T-03 v1.30.27). والحرف العربي أيضًا
+        # (D-302: «ت» في قرص برتقالي بقيت لأن المسار لاتيني فقط).
+        if not re.fullmatch(r"[A-Za-z]{1,3}|[\u0600-\u06FF]{1,2}", token):
             continue
         # «M-»/«M+» زرّا ذاكرة حاسبة: _token يجرّدهما إلى «M»
         # فينتحلان أفاتارًا من مركز مزاح (تكامل 05:13). رمز فيه
@@ -1107,7 +1123,10 @@ def _avatar_initials_boxes(image, words: Iterable[dict]) -> list[dict]:
             continue
         # الصندوق يغطي القرص كله بنصف قطره المرصود لا الأحرف وحدها:
         # مركز كلمة OCR قد ينزاح عن مركز القرص فتبقى حافة/حرف.
-        half = max(2.0 * h, w * 0.95, disc_radius * 1.10)
+        # حرف منفرد صغير في قرص أكبر منه بكثير (D-302): بلا نصف قطر
+        # مرصود يُقدَّر القرص بـ2.6× ارتفاع الحرف لا 2×.
+        half = max(2.0 * h, w * 0.95, disc_radius * 1.12,
+                   2.6 * h if len(token) == 1 else 0.0)
         box = {
             "text": "", "line": ("avatar-initials", round(cy)),
             "left": max(0.0, box_cx - half), "top": max(0.0, cy - half),
@@ -1290,6 +1309,27 @@ def find_name_boxes(words: Iterable[dict]) -> tuple[list[dict], list[str]]:
                     names.append(" ".join(tokens[begin:stop]))
                     index = stop
                     continue
+                # ترتيب OCR بصري لا قرائي: في شريط اسم عربي يقع الاسم
+                # يسار الوسم («سات | المقدمة» D-302) فلا شيء «بعد»
+                # الوسم في قائمة الكلمات وبقي الاسم ظاهرًا. عند غياب
+                # اسم أمامي في سطر قصير (شريط/بطاقة لا جملة شرح)
+                # يُمسح ما قبل الوسم بالشروط نفسها.
+                if token in _AR_ROLE_LABELS \
+                        and len(tokens) <= 6 and index > 0:
+                    begin = index
+                    while begin > 0 and index - begin < 4 \
+                            and _AR_WORD.match(tokens[begin - 1]) \
+                            and not _ar_is_ui(tokens[begin - 1]) \
+                            and not tokens[begin - 1].startswith("وال"):
+                        begin -= 1
+                        if tokens[begin].startswith("ال") \
+                                and len(tokens[begin]) > 3:
+                            break
+                    if begin < index:
+                        hide.extend(items[begin:index])
+                        names.append(" ".join(tokens[begin:index]))
+                        index += 1
+                        continue
             index += 1
     # عمود الأسماء يُستنتج من الأسماء الكاملة وحدها (السلوك المُعايَر)،
     # ثم تُضاف الأدلّة الأضعف: اسمٌ مقصوص، ووسمٌ يليه اسم، واسمٌ منفرد.
@@ -2510,8 +2550,20 @@ def scrub_names_from_text(text: str, names: Iterable[str]) -> str:
 
 
 def scrub_text(text: str, names: Iterable[str]) -> str:
-    """يحذف الأسماء المكتشفة وعناوين البريد من نصّ الشاشة."""
-    text = scrub_names_from_text(text, names)
+    """يحذف الأسماء المكتشفة وعناوين البريد من نصّ الشاشة.
+
+    الأسماء المكتشفة من هندسة الكلمات وحدها لا تكفي: وسم الدور واسم
+    صاحبه قد يقعان في سطرَي OCR مختلفين أو بترتيب بصري معكوس، فيبقى
+    «المقدمة سات» في ``keyframes.json`` رغم طمس الصورة (D-302 حيًّا
+    على v1.30.30). كشف النص الحرّ (وسم دور + ما بعده) يُحذف هنا أيضًا.
+    """
+    from video.sensitive import detect_person_names
+
+    # الكشف سطرًا سطرًا: مدى اسم يعبر الأسطر يبتلع ما بعد الاسم في
+    # سطر تالٍ («ZIP» بعد اسم مشارك) وهو ليس جزءًا منه.
+    detected = [name for line in (text or "").splitlines()
+                for name in detect_person_names(line)]
+    text = scrub_names_from_text(text, list(names) + detected)
     text = _EMAIL.sub("", text)
     lines = [" ".join(line.split()) for line in text.splitlines()]
     return "\n".join(line for line in lines if len(line) >= 2)

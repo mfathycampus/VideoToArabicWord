@@ -816,6 +816,15 @@ _AR_ROLE_WORDS = {w for w in """
     رئيسة عضو عضوة زميل زميلة موظف موظفة عميل عميلة صاحب صاحبة قائد
     قائدة منسق منسقة أمين أمينة وكيل وكيلة عميد عميدة نائب نائبة
 """.split()}
+#: وسوم دور في شريط اسم مشارك/لوحة تقديم: ما بعدها اسمٌ ولو شوّه OCR
+#: الاسم الأول خارج كل قائمة (D-302 حيًّا على v1.30.30: «المقدمة سات»
+#: بقيت في keyframes.json لأن «سات» ليست اسمًا معروفًا ولا لقبًا).
+#: «المقدمة» وحدها قد تعني التمهيد، فالحارس على ما بعدها: فعل/واجهة/
+#: معرّف عادي («المقدمة تشرح»، «مقدمة الكتاب») لا يُحذف.
+_AR_ROLE_LABELS = {w for w in """
+    المقدم المقدمة المتحدث المتحدثة المحاضر المحاضرة المضيف المضيفة
+    الضيف الضيفة المشارك المشاركة الحاضر الحاضرة
+""".split()}
 #: أسماء معرّفة عادية لا تكون لقبًا بعد اسم («محمد الاجتماع» لا تُبتلع).
 _AR_COMMON_DEFINITE = {w for w in """
     الاجتماع الفريق العمل النظام التقرير الخطة المشروع العرض الشاشة
@@ -942,6 +951,39 @@ def _person_name_spans(text: str) -> list[tuple[int, int]]:
                     spans.append((tokens[begin][1], tokens[stop - 1][2]))
                     index = stop
                     continue
+            index += 1
+            continue
+        # وسم دور في شريط اسم («المقدمة سات» D-302): ما بعده اسمٌ ولو
+        # خارج القوائم، ما لم يكن فعلًا/واجهة/معرّفًا عاديًا يدل على
+        # أن «المقدمة» تمهيدٌ لا مقدِّمة («المقدمة تشرح الدرس»).
+        if word in _AR_ROLE_LABELS and index + 1 < len(words):
+            begin = index + 1
+            nxt = words[begin]
+            if (_r._AR_WORD.match(nxt)
+                    and nxt not in _AR_PERSON_VERBS
+                    and nxt not in _AR_ROLE_WORDS
+                    and nxt not in _AR_ROLE_LABELS
+                    and not _r._ar_is_ui(nxt)
+                    and nxt not in _AR_COMMON_DEFINITE
+                    and not (nxt.startswith("ال") and len(nxt) > 3
+                             and not _r._ar_first_name(nxt))):
+                if _r._ar_first_name(nxt):
+                    stop = ar_name_end(begin)
+                else:
+                    stop = begin + 1
+                    while stop < len(words) and stop <= begin + 2:
+                        tail = words[stop]
+                        if (not _r._AR_WORD.match(tail)
+                                or tail in _AR_PERSON_VERBS
+                                or _r._ar_is_ui(tail)
+                                or tail in _AR_COMMON_DEFINITE):
+                            break
+                        stop += 1
+                        if tail.startswith("ال") and len(tail) > 3:
+                            break
+                spans.append((tokens[begin][1], tokens[stop - 1][2]))
+                index = stop
+                continue
             index += 1
             continue
         # لقب قبل اسم ولو مجهولًا؛ الفعل بعده لا يُحذف.

@@ -188,8 +188,8 @@ def test_subtitles_name_the_first_cue_of_each_turn():
 
     labelled = dz.assign_speakers(_lesson(), LESSON_TURNS)
     srt = render_srt(labelled)
-    # المقطع الطويل يُقسم بطاقتين، والاسم على أولاهما وحدها.
-    assert "المعلّم: اليوم\n" in srt and "\nنشرح الكسور." in srt
+    # D-307: الجملة الكاملة بطاقة واحدة ولو طال نطقها، والاسم أولها.
+    assert "المعلّم: اليوم نشرح الكسور." in srt
     assert "طالب: هل النصف كسر؟" in srt
     assert srt.count("المعلّم:") == 2                # بداية الدورين فقط
     assert "طالب: هل النصف كسر؟" in render_vtt(labelled)
@@ -547,13 +547,13 @@ def started(tmp_path, monkeypatch):
     monkeypatch.setenv("VIDEO_AI_DOC_DIARIZATION", str(tmp_path / "models"))
     monkeypatch.setattr(dz, "engine_installed", lambda: True)
     asked: list = []
-    answer = {"value": QMessageBox.StandardButton.Yes}
+    answer = {"value": True}
 
     def question(parent, title, text, *a, **k):
         asked.append(title)
         return answer["value"]
 
-    monkeypatch.setattr(QMessageBox, "question", question)
+    monkeypatch.setattr(main_window, "arabic_question", question)
     created: list = []
 
     class Stop(Exception):
@@ -598,9 +598,7 @@ def test_start_asks_to_download_the_speaker_model(started):
 
 
 def test_declining_the_download_still_processes(started):
-    from PyQt6.QtWidgets import QMessageBox
-
-    started.answer["value"] = QMessageBox.StandardButton.No
+    started.answer["value"] = False
     assert started() is False
 
 

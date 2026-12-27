@@ -202,6 +202,12 @@ def stylesheet() -> str:
         font-weight: 600;
     }}
     QPushButton:hover {{ border-color: {ACCENT}; color: {ACCENT_DARK}; }}
+    /* D-321: تركيز لوحة المفاتيح كان غير مرئي على الأزرار ومنطقة
+       التمرير ومربعات الاختيار، فبدت محطات Tab مجهولة. */
+    QPushButton:focus, QCheckBox:focus {{
+        border: 2px solid {ACCENT}; padding: 7px 15px;
+    }}
+    QScrollArea:focus {{ border: 2px solid {ACCENT}; }}
     QPushButton:pressed {{ background: {ACCENT_TINT}; }}
     QPushButton:disabled {{ color: {MUTED}; border-color: {BORDER_SOFT}; background: {BACKGROUND}; }}
     QPushButton[primary="true"] {{

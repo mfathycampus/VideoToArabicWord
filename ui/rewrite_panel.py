@@ -14,9 +14,16 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QSizePolicy,
     QWidget,
 )
 
+from ui.dialogs import (
+    arabic_critical,
+    arabic_information,
+    arabic_question,
+    arabic_warning,
+)
 from ui.worker import (
     BalanceWorker,
     ManagedCheckWorker,
@@ -83,7 +90,8 @@ class RewritePanelMixin:
     # ------------------------------------------------------------------
     # 1.21.0: مزوّدٌ بمفتاح الجهة — كل شيء من الواجهة، لا من ملف الإعداد.
     _PROFILE_FIELDS = ("api_key", "model", "base_url", "preset", "api_version",
-                       "model_supports_images", "workspace_id")
+                       "model_supports_images",
+                       "model_supports_images_confirmed", "workspace_id")
 
     def _build_compat_box(self, layout) -> None:
         from PyQt6.QtWidgets import QFormLayout
@@ -131,12 +139,47 @@ class RewritePanelMixin:
 
         self.model_vision_check = QCheckBox(
             "النموذج يقرأ الصور — معطّل افتراضيًا؛ تفعيله يعني إرسال لقطات الشاشة إلى خادم الجهة")
-        self.model_vision_check.setChecked(bool(rewrite.model_supports_images))
-        self.model_vision_check.toggled.connect(
-            lambda on: self._set_rewrite_field("model_supports_images", bool(on)))
+        # D-336: حالة محفوظة مفعّلة بلا تأكيد صريح تُطفأ عند الوصول.
+        if not getattr(rewrite, "model_supports_images_confirmed", False):
+            rewrite.model_supports_images = False
+            rewrite.model_supports_images_confirmed = False
+        self.model_vision_check.setChecked(
+            bool(rewrite.model_supports_images
+                 and rewrite.model_supports_images_confirmed))
+        self.model_vision_check.toggled.connect(self._on_model_vision_toggled)
         form.addRow("", self.model_vision_check)
         layout.addWidget(self.compat_box)
         self._build_anthropic_model_box(layout)
+
+    def _on_model_vision_toggled(self, on: bool) -> None:
+        """D-336: التفعيل قرار صريح بعد تحذير اللقطات، لا نقرة عابرة."""
+        if getattr(self, "_loading_profile", False):
+            return
+        rewrite = self.config.rewrite
+        if on and not getattr(rewrite, "model_supports_images_confirmed",
+                              False):
+            confirmed = arabic_question(
+                self, "تفعيل قراءة الصور؟",
+                "«النموذج يقرأ الصور» معطّل افتراضيًا. تفعيله يعني أن "
+                "لقطات الشاشة قد تُرسل إلى خادم الجهة الذي ضبطتَه "
+                "ليقرأها النموذج، بدل النص فقط.\n\n"
+                "لقطات الشاشة لا تُرسل إلى خادم سحابي؛ القراءة المرئية "
+                "تعمل لخادم الجهة المحلي على جهازك وحده، وإلا يُرسل "
+                "النص فقط.\n\nهل تؤكّد تفعيل قراءة الصور صراحة؟",
+                yes="أؤكّد التفعيل", no="إبقاؤها معطّلة")
+            if not confirmed:
+                rewrite.model_supports_images = False
+                rewrite.model_supports_images_confirmed = False
+                self.model_vision_check.blockSignals(True)
+                self.model_vision_check.setChecked(False)
+                self.model_vision_check.blockSignals(False)
+                self._update_rewrite_note()
+                return
+            rewrite.model_supports_images_confirmed = True
+        rewrite.model_supports_images = bool(on)
+        if not on:
+            rewrite.model_supports_images_confirmed = False
+        self._update_rewrite_note()
 
     def _build_anthropic_model_box(self, layout) -> None:
         """قائمة «نموذج المعالجة» لمزوّد Anthropic المباشر وحده.
@@ -282,9 +325,15 @@ class RewritePanelMixin:
         """
         rewrite = self.config.rewrite
         if old:
+            # D-336: لا تُحفظ حالة مفعّلة بلا تأكيد صريح في ملف المزوّد.
+            if not getattr(rewrite, "model_supports_images_confirmed", False):
+                rewrite.model_supports_images = False
             rewrite.saved_profiles[old] = {
-                f: getattr(rewrite, f) for f in self._PROFILE_FIELDS}
-        saved = rewrite.saved_profiles.get(new) or {}
+                f: getattr(rewrite, f, False) for f in self._PROFILE_FIELDS}
+        saved = dict(rewrite.saved_profiles.get(new) or {})
+        if not saved.get("model_supports_images_confirmed"):
+            saved["model_supports_images"] = False
+            saved["model_supports_images_confirmed"] = False
         defaults = type(rewrite)()
         for field in self._PROFILE_FIELDS:
             setattr(rewrite, field, saved.get(field, getattr(defaults, field)))
@@ -304,7 +353,9 @@ class RewritePanelMixin:
                 self.model_input.setText(rewrite.model)
                 self._sync_anthropic_model_combo()
                 self.api_version_input.setText(rewrite.api_version)
-                self.model_vision_check.setChecked(bool(rewrite.model_supports_images))
+                self.model_vision_check.setChecked(bool(
+                    rewrite.model_supports_images
+                    and rewrite.model_supports_images_confirmed))
         finally:
             self._loading_profile = False
 
@@ -444,16 +495,16 @@ class RewritePanelMixin:
         self.append_log("فحص: " + text)          # تظهر الخطوات فور حدوثها
 
     def _show_managed_report(self, text: str) -> None:
-        QMessageBox.information(self, "فحص الباقة المُدارة", text or "لا نتيجة.")
+        arabic_information(self, "فحص الباقة المُدارة", text or "لا نتيجة.")
 
     def _usage_failed(self, message: str) -> None:
         # دالة مرتبطة بالنافذة لا lambda: الـlambda تُنفَّذ في خيط العامل
         # فتُنشأ نافذة خارج خيط الواجهة ولا تظهر شيئًا (رُصد: الزرّ صامت).
-        QMessageBox.warning(self, "سجل الاستهلاك",
+        arabic_warning(self, "سجل الاستهلاك",
                             message or "تعذّرت قراءة سجل الاستهلاك.")
 
     def _display_usage(self, info: dict) -> None:
-        QMessageBox.information(self, "سجل الاستهلاك", format_usage_rows(info))
+        arabic_information(self, "سجل الاستهلاك", format_usage_rows(info))
 
     def _build_study_row(self):
         """تفعيل الحزمة التعليمية واختيار مزوّدها.
@@ -479,10 +530,15 @@ class RewritePanelMixin:
 
         row.addWidget(QLabel("المزوّد:"))
         self.study_provider = QComboBox()
-        # لا يفرض أطول اسم مزوّد عرض الصف كله (قصّ أفقي عند 900 بخطوط أوسع).
-        self.study_provider.setMinimumContentsLength(14)
+        # D-318: كان العرض ثابتًا 14 حرفًا وأطول تسمية نحو 44 حرفًا
+        # فانقصّ النص من اليسار عند تكبير 125%/150% رغم فراغ الصف.
+        # الحقل يأخذ عرض الصف الحر كله ويمتد مع النافذة، والحد الأدنى
+        # وحده لا يفرض أطول اسم على عرض الصف عند النوافذ الضيقة.
+        self.study_provider.setMinimumContentsLength(20)
         self.study_provider.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.study_provider.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         for key, label in provider_choices(self._managed_allowed()):
             self.study_provider.addItem(label, key)
         index = self.study_provider.findData(self.config.study.provider)
@@ -490,8 +546,11 @@ class RewritePanelMixin:
             index = max(0, self.study_provider.findData("ollama"))
             self.config.study.provider = self.study_provider.itemData(index)
         self.study_provider.setCurrentIndex(index)
+        self._sync_study_provider_tooltip()
+        self.study_provider.currentIndexChanged.connect(
+            self._sync_study_provider_tooltip)
         self.study_provider.currentIndexChanged.connect(self._on_study_toggled)
-        row.addWidget(self.study_provider)
+        row.addWidget(self.study_provider, 1)
 
         cloud_locked = self._policy_reason("allow_cloud_ai")
         if cloud_locked:
@@ -505,9 +564,14 @@ class RewritePanelMixin:
             note.setToolTip(cloud_locked)
             row.addWidget(note)
 
-        row.addStretch(1)
+        # لا عنصر تمدد بعد القائمة: الفراغ كله لها حتى لا يُقصّ نصها (D-318).
+        self._sync_study_provider_tooltip()
         self._refresh_study_row()
         return row
+
+    def _sync_study_provider_tooltip(self) -> None:
+        """D-318: النص الكامل متاح تلميحًا حتى لو ضاق عرض الحقل فعلًا."""
+        self.study_provider.setToolTip(self.study_provider.currentText())
 
     def _on_study_toggled(self) -> None:
         if (self.study_check.isChecked()
@@ -572,7 +636,7 @@ class RewritePanelMixin:
 
         if not provider.is_available():
             missing = self._missing_compat_fields()
-            QMessageBox.warning(
+            arabic_warning(
                 self, "إعداد ناقص",
                 ("أكمل: " + "، ".join(missing)) if missing
                 else "ألصق المفتاح في الحقل أولًا.")
@@ -598,14 +662,14 @@ class RewritePanelMixin:
 
     def _on_key_test_ok(self, reply: str) -> None:
         self._save_config()
-        QMessageBox.information(
+        arabic_information(
             self, "نجح الاتصال",
             f"المزوّد يعمل ورد بـ: {reply}\n\n"
             f"حُفظ المفتاح في:\n{self.config_path}")
         self.append_log("تم التحقق من المفتاح وحفظه.")
 
     def _on_key_test_failed(self, error: str) -> None:
-        QMessageBox.critical(self, "فشل الاتصال", error)
+        arabic_critical(self, "فشل الاتصال", error)
         self.append_log(f"فشل اختبار المفتاح: {error}")
 
     def _reset_test_button(self) -> None:

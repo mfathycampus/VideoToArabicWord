@@ -9,12 +9,13 @@
 """
 from __future__ import annotations
 
-from PyQt6.QtCore import QEvent, QObject
+from PyQt6.QtCore import QEvent, QObject, Qt
 from PyQt6.QtWidgets import (
     QAbstractButton,
     QComboBox,
     QLineEdit,
     QPlainTextEdit,
+    QScrollArea,
     QSpinBox,
     QTextEdit,
     QWidget,
@@ -39,6 +40,11 @@ def apply_accessible_names(root: QWidget) -> int:
     """يسمّي كل عنصر تفاعلي بلا اسم تحت ``root``؛ يعيد عدد المسمّاة."""
     named = 0
     for widget in root.findChildren(QWidget):
+        if isinstance(widget, QScrollArea) and not widget.accessibleName():
+            # محطة Tab حقيقية (تمرير بلوحة المفاتيح) كانت بلا اسم.
+            widget.setAccessibleName("محتوى الصفحة القابل للتمرير")
+            named += 1
+            continue
         if not isinstance(widget, _INTERACTIVE):
             continue
         if widget.accessibleName() or widget.objectName().startswith("qt_"):
@@ -55,6 +61,13 @@ class _ShowFilter(QObject):
         if event.type() == QEvent.Type.Show and isinstance(obj, QWidget) \
                 and obj.isWindow():
             apply_accessible_names(obj)
+        if event.type() == QEvent.Type.KeyPress \
+                and isinstance(obj, QAbstractButton) and obj.isEnabled() \
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            # D-321: Qt يفعّل الزر بـSpace فقط خارج الحوارات، فكان Enter
+            # على تبويب «الإعدادات» لا يفعل شيئًا. Enter كـSpace لكل زر.
+            obj.click()
+            return True
         return False
 
 

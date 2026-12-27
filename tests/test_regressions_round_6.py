@@ -168,14 +168,14 @@ def _transcript() -> TranscriptionResult:
 def test_srt_has_numbered_blocks_and_comma_milliseconds():
     output = render_srt(_transcript())
     assert output.startswith("1\n")
-    assert "00:00:00,500 --> 00:00:03,000" in output
+    assert "00:00:00,500 --> 00:00:06,000" in output  # D-307: جملة كاملة بطاقة واحدة
     assert "مرحبًا بكم في الدرس" in output
 
 
 def test_vtt_starts_with_header_and_dot_milliseconds():
     output = render_vtt(_transcript())
     assert output.startswith("WEBVTT")
-    assert "00:00:03.200 --> 00:00:06.000" in output
+    assert "00:00:00.500 --> 00:00:06.000" in output  # D-307
 
 
 def test_cues_never_overlap():

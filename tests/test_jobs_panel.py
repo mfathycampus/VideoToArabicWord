@@ -40,10 +40,7 @@ def dialogs(monkeypatch):
             return answers.question if kind == "question" else None
         return show
 
-    monkeypatch.setattr(QMessageBox, "information", note("information"))
-    monkeypatch.setattr(QMessageBox, "warning", note("warning"))
-    monkeypatch.setattr(QMessageBox, "question", note("question"))
-    # حوارات D-266/D-267 العربية: التأكيد يجيب من answers.question،
+    # حوارات D-266/D-267/D-313 العربية: التأكيد يجيب من answers.question،
     # ورسائل النجاح/الخطأ تُسجَّل كـinformation/warning.
     monkeypatch.setattr(
         jobs_panel, "arabic_question",
