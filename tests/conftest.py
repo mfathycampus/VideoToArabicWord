@@ -116,3 +116,15 @@ def pytest_collectreport(report):
     sys.__stdout__.write(
         f"\n::error title=COLLECT FAILED::{report.nodeid}\n")
     sys.__stdout__.flush()
+
+
+def pytest_runtest_logstart(nodeid, location):
+    """آخر اختبار بدأ في ملخص CI — المعلّق يُعرف باسمه من صفحة التشغيل."""
+    import os
+
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(f"RUNNING: {nodeid}\n")
