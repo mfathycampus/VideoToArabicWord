@@ -450,8 +450,7 @@ class DocumentGenerator:
             # القابلة للطباعة (~9.5 بوصة)؛ والقسم القصير يتدفق بعد
             # سابقه وعنوانه مربوط بمحتواه بـkeepNext كما كان.
             section_height = self._estimated_height_inches(section)
-            if (section.level == 1 and toc_number > 0
-                    and page_fill >= 8.2 and section_height >= 2.0):
+            if section.level == 1 and toc_number > 0 and page_fill >= 7.0:
                 heading.paragraph_format.page_break_before = True
                 page_fill = section_height
             else:

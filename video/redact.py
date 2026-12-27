@@ -865,6 +865,14 @@ def _avatar_disc_boxes(image, calculator: bool,
                         (3 if clipped else 6):
                     continue                    # لا محيط متباين
                 surround = np.median(np.array(inner), axis=0)
+                # قرص صغير (<40) على خلفية فاتحة بلا قصّ: أيقونة
+                # اختصار سطح مكتب بحرف، لا أفاتار لوحة اسم/بلاطة
+                # مشارك داكنة (D-372 أسفل يسار على لوحة). الكبير
+                # وال مقصوص والداكن المحيط تُطمس كما هي.
+                if d < 40 and not clipped and float(
+                        0.299 * surround[0] + 0.587 * surround[1]
+                        + 0.114 * surround[2]) > 110:
+                    continue
                 outer_in = [p for p in outer if p is not None]
                 # بلاطة المشارك تمتد حول القرص؛ حلقة الدونات تنتهي
                 # فيختلف ما وراءها عن محيط القرص المزعوم.
