@@ -261,9 +261,10 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
             add("identifier")
     # اسم شخص سطرًا سطرًا بقواعد عالية الثقة: detect_person_names
     # على النص كله عدّ «Water Cycle Evaporation» (عنوان + بداية
-    # سطر) اسمًا فحجب مخرجات نظيفة في CI — البوابة تمنع المخرج
-    # كله فلا تحتمل هذا الاتساع. looks_like_person_name يشترط
-    # اسمًا أول معروفًا أو سلسلة عربية أو سطر اسم حقيقيًا.
+    # سطر) اسمًا فحجب مخرجات نظيفة في CI ubuntu (10 أخطاء) —
+    # البوابة تمنع المخرج كله فلا تحتمل هذا الاتساع.
+    # looks_like_person_name يشترط اسمًا أول معروفًا أو سلسلة
+    # عربية أو سطر اسم حقيقيًا (نقل إصلاح PR #139).
     try:
         from video.redact import looks_like_person_name
 
@@ -273,7 +274,7 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         if any(looks_like_person_name(line) for line in lines
                if line.strip()):
             add("person_name")
-    except Exception:                               # noqa: BLE001
+    except Exception:                           # noqa: BLE001
         logger.warning("بوابة التمويه: تعذّر كشف أسماء الأشخاص.")
     # شريط دور قصير: وسم دور عربي ملاصق لشطر اسم («المقدمة سات»/
     # «سات المقدمة» B1) في سطر قصير. «المقدمة في الفيزياء» عنوان
