@@ -52,15 +52,24 @@ WINDOWS_SOURCES = (
 class ChecksumMismatchError(OSError):
     """الملف المنزَّل ليس الملف المتوقَّع — حُذف ولم يُستعمل."""
 
-#: ماك (arm64): بناءان ساكنان (بلا dylib خارجية) — ``brew`` يثبّت ffmpeg
+#: ماك: بناءان ساكنان (بلا dylib خارجية) — ``brew`` يثبّت ffmpeg
 #: مرتبطًا بمكتبات Homebrew فلا يصلح نسخه داخل حزمة.
 #: ⚠ غير مثبَّت بتجزئة: المصدر لا ينشر إلا رابط «latest». بناء ماك لا يُنشر
 #: للمستخدمين بعد (انظر build.yml)؛ يُثبَّت قبل أول إصدار له.
-MACOS_SOURCES = (
-    ("martin-riedl.de (arm64 static)",
-     {"ffmpeg": "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip",
-      "ffprobe": "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffprobe.zip"}),
-)
+#: المعمارية من الجهاز نفسه: عدّاء CI Intel (macos-26-intel، بعد أزمة
+#: سعة arm64 في ديسمبر 2026) يحتاج amd64، وApple Silicon يحتاج arm64 —
+#: حزمة بمعمارية خاطئة لا تعمل في فحص الإقلاع ولا عند المستخدم.
+def macos_sources(machine: Optional[str] = None) -> tuple:
+    arch = "amd64" if (machine or platform.machine()).lower() in (
+        "x86_64", "amd64") else "arm64"
+    base = f"https://ffmpeg.martin-riedl.de/redirect/latest/macos/{arch}/release"
+    return (
+        (f"martin-riedl.de ({arch} static)",
+         {"ffmpeg": f"{base}/ffmpeg.zip", "ffprobe": f"{base}/ffprobe.zip"}),
+    )
+
+
+MACOS_SOURCES = macos_sources()
 
 NEEDED = ("ffmpeg", "ffprobe")
 
