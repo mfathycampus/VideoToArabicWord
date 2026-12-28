@@ -21,8 +21,6 @@
 """
 from __future__ import annotations
 
-from utils.heartbeat import heartbeat_action
-
 import hashlib
 import json
 import os
@@ -36,6 +34,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from utils.heartbeat import heartbeat_action
 from utils.logger import logger
 from version import APP_VERSION
 

@@ -13,8 +13,6 @@
 """
 from __future__ import annotations
 
-from utils.heartbeat import heartbeat_action
-
 import shutil
 import uuid
 from pathlib import Path
@@ -47,6 +45,7 @@ from ui import theme
 from ui.dialogs import arabic_information, arabic_question, arabic_warning
 from ui.recording_dialog import _TaskWorker
 from utils.cancellation import CancellationToken
+from utils.heartbeat import heartbeat_action
 
 HINT = ("تنفّذ العمل بنفسك — على موقع في متصفّحك أو في أي برنامج على جهازك "
         "(Excel وOutlook ونظام نور وPowerSchool وإعدادات Windows…). كل نقرة تصبح "

@@ -5,8 +5,6 @@
 """
 from __future__ import annotations
 
-from utils.heartbeat import heartbeat_action
-
 import json
 import os
 import shutil
@@ -54,6 +52,7 @@ from utils.fingerprints import (
 )
 from utils.format_labels import format_label
 from utils.frames import resolve_rotation_plan
+from utils.heartbeat import heartbeat_action
 from utils.logger import logger
 from utils.media_probe import extract_video_facts, probe_raw
 from utils.power import keep_awake

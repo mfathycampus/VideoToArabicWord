@@ -5,8 +5,6 @@
 """
 from __future__ import annotations
 
-from utils.heartbeat import heartbeat_action
-
 import hashlib
 import json
 import shutil
@@ -24,6 +22,7 @@ from core.exceptions import (
 )
 from core.job_state import Stage
 from utils.cancellation import CancellationToken
+from utils.heartbeat import heartbeat_action
 from utils.logger import logger
 from video.scene_detector import Scene
 

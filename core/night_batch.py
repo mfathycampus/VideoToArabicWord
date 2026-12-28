@@ -9,8 +9,6 @@
 """
 from __future__ import annotations
 
-from utils.heartbeat import heartbeat_action
-
 import os
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -27,6 +25,7 @@ from core.watcher import (
     process_once,
 )
 from utils.cancellation import CancellationToken
+from utils.heartbeat import heartbeat_action
 from utils.logger import logger
 
 

@@ -4,8 +4,6 @@
 """
 from __future__ import annotations
 
-from utils.heartbeat import heartbeat_action
-
 import time
 from typing import Optional
 
@@ -15,6 +13,7 @@ from licensing.gate import Status, Verdict, evaluate, record_use
 from licensing.lease import LeaseError
 from licensing.signing import verify
 from licensing.state import StateStore
+from utils.heartbeat import heartbeat_action
 from utils.logger import logger
 
 _device: Optional[str] = None

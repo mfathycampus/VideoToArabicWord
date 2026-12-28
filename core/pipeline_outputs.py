@@ -4,8 +4,6 @@
 """
 from __future__ import annotations
 
-from utils.heartbeat import heartbeat_action
-
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -15,6 +13,7 @@ from config.schemas import (
 )
 from core.job_state import Stage, atomic_write_text
 from utils.format_labels import format_label
+from utils.heartbeat import heartbeat_action
 from utils.logger import logger
 from utils.timestamps import humanize_title
 

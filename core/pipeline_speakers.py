@@ -9,8 +9,6 @@
 """
 from __future__ import annotations
 
-from utils.heartbeat import heartbeat_action
-
 import hashlib
 import json
 from pathlib import Path
@@ -19,6 +17,7 @@ from typing import Any, Callable, List, Optional, Tuple
 from config.schemas import TranscriptionResult
 from config.settings import ClipRange
 from core.job_state import Stage
+from utils.heartbeat import heartbeat_action
 from utils.logger import logger
 
 SPEAKERS_ARTIFACT = "speakers"
