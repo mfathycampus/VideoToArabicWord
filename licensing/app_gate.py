@@ -131,6 +131,20 @@ def mask_code(code: str) -> str:
     return f"••••{code[-4:]}"
 
 
+def plan_label(lease) -> str:
+    """اسم الباقة كما يُعرض للعميل من العقد الموقَّع وحده (H30).
+
+    طبقة معروفة ← اسمها الرسمي؛ وإلا اسم الخطة في العقد كما هو؛
+    عقد بلا طبقة وبلا اسم ← «غير مسمّاة في العقد» صراحة، لا اسم
+    مخترع. بلا عقد ← فارغ. لا كود هنا أبدًا.
+    """
+    if lease is None:
+        return ""
+    return _PLAN_LABELS.get(tier_of(lease)) \
+        or (getattr(lease, "plan", "") or "").strip() \
+        or "غير مسمّاة في العقد"
+
+
 def license_details_text(lease) -> str:
     """تفاصيل الباقة كما يراها العميل في الإعدادات (D-325/D-345).
 
@@ -143,8 +157,7 @@ def license_details_text(lease) -> str:
     from licensing.entitlements import resolve
 
     tier = tier_of(lease)
-    plan = _PLAN_LABELS.get(tier) or (getattr(lease, "plan", "") or "").strip() \
-        or "غير مسمّاة في العقد"
+    plan = plan_label(lease)
     ent = resolve(tier, getattr(lease, "extra", None) or {})
     devices = ent.get("devices") or 0
     lines = [f"الباقة: {plan}",

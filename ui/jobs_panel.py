@@ -409,7 +409,7 @@ class JobsPanelMixin:
             arabic_warning(self, "تعذّر الدمج", str(exc))
             return
         self.result_path = result
-        self.open_button.setEnabled(True)
+        self._refresh_open_button()
         self.append_log(f"مستند مدموج: {result}")
         arabic_information(self, "تم", f"أُنشئ المستند المدموج:\n{result}")
 
@@ -429,7 +429,7 @@ class JobsPanelMixin:
 
         def _done(name: str) -> None:
             self.result_path = job_dir / name
-            self.open_button.setEnabled(True)
+            self._refresh_open_button()
 
         self._start_rebuild(job_dir, on_done=_done)
 
@@ -450,6 +450,9 @@ class JobsPanelMixin:
 
     def open_result(self) -> None:
         if self.result_path is None or not self.result_path.exists():
+            # H20: حُذف بين التحديث والضغط — لا صمت؛ التحديث يعرض
+            # البديل الأقدم أو سبب التعطيل ظاهرًا بجانب الزر.
+            self._refresh_open_button()
             return
         if sys.platform == "win32":
             os.startfile(str(self.result_path))

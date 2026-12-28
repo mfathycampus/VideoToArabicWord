@@ -224,3 +224,68 @@ class FFmpegService:
             raise MediaValidationError(
                 f"تعذّر فك ترميز {kind} — الصيغة غير مدعومة أو الملف "
                 f"تالف. {hint}")
+
+    def subtitle_streams(self, media_path: Path,
+                         timeout: int = 60) -> list[dict]:
+        """مسارات الترجمة المدمجة: [{index, codec, language, default, forced}].
+
+        ‏ffprobe أولًا؛ وغيابه لا يعني غياب الترجمة، فيُقرأ ترويسة
+        ``ffmpeg -i`` بديلًا. الفشل يعيد قائمة فارغة لا استثناء: الترجمة
+        مصدر نص إضافي، وتعذّر فحصها لا يُسقط معالجة سليمة.
+        """
+        from utils.media_probe import resolve_ffprobe
+
+        ffprobe = resolve_ffprobe()
+        if ffprobe:
+            import json as _json
+
+            from utils.media_probe import _run as _probe_run
+
+            try:
+                result = _probe_run(
+                    [ffprobe, "-v", "error", "-select_streams", "s",
+                     "-show_entries",
+                     "stream=index,codec_name:stream_tags=language"
+                     ":stream_disposition=default,forced",
+                     "-of", "json", str(media_path)], timeout=timeout)
+                streams = _json.loads(result.stdout or "{}").get(
+                    "streams", [])
+                return [{
+                    "index": int(s["index"]),
+                    "codec": str(s.get("codec_name") or ""),
+                    "language": str((s.get("tags") or {}).get(
+                        "language") or ""),
+                    "default": bool((s.get("disposition") or {}).get(
+                        "default")),
+                    "forced": bool((s.get("disposition") or {}).get(
+                        "forced")),
+                } for s in streams if "index" in s]
+            except Exception as exc:  # noqa: BLE001 — بديل أدناه
+                logger.debug(f"فحص مسارات الترجمة بـffprobe فشل: {exc}")
+        result = self._run(["-i", str(media_path)], timeout=timeout,
+                           loglevel="info")
+        streams = []
+        for match in re.finditer(
+                r"Stream #\d+:(\d+)(?:\(([^)]*)\))?: Subtitle: (\w+)",
+                result.stderr or ""):
+            streams.append({
+                "index": int(match.group(1)), "codec": match.group(3),
+                "language": match.group(2) or "",
+                "default": "(default)" in (result.stderr or "")[
+                    match.end():match.end() + 80],
+                "forced": False})
+        return streams
+
+    def extract_subtitle_srt(self, media_path: Path, stream_index: int,
+                             timeout: int = 300) -> str:
+        """نص SRT لمسار ترجمة مدمج واحد، محليًا. الفشل = نص فارغ مسجَّل."""
+        result = self._run(
+            ["-i", str(media_path), "-map", f"0:{stream_index}",
+             "-f", "srt", "-"], timeout=timeout)
+        if result.returncode != 0:
+            logger.warning(
+                "تعذّر استخراج الترجمة المدمجة "
+                f"(مسار {stream_index}): "
+                f"{(result.stderr or '').strip()[:300]}")
+            return ""
+        return result.stdout or ""

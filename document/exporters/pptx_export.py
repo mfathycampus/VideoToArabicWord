@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -57,8 +58,9 @@ MAX_FIGURES_PER_SECTION = 2
 #: تُدمج الأقسام المتتالية وتُختار لقطات أقل، والنص الكامل في
 #: ملاحظات المتحدث لا على الشرائح.
 MAX_TOTAL_SLIDES = 20
-#: العنوان الطويل يلتفّ على ثلاثة أسطر فيأكل الشريحة
-MAX_TITLE_CHARS = 70
+#: سقف أخير لطول العنوان؛ دون هذا يُصغَّر الخط حتى يسع الصندوق
+#: بدل القصّ الصامت (W3: عنوان طويل مقصوص بلا إشارة).
+MAX_TITLE_CHARS = 140
 #: أقصى عدد أقسام في شريحة فهرس واحدة (٣ أعمدة × ٨).
 AGENDA_PER_SLIDE = 16
 AGENDA_ROWS = 8
@@ -484,6 +486,142 @@ def _lines_needed(text: str, width_in: float, size_pt: float) -> int:
     return max(1, math.ceil(len(text) / per_line))
 
 
+def _is_rtl_text(text: str) -> bool:
+    """اتجاه الفقرة من أول حرف قوي (قاعدة Unicode P2/P3، ‏dir=auto).
+
+    فرض ``rtl="1"`` على عنوان لاتيني منتهٍ برقم ملتصق بحرف
+    («maeen work w1») قلب الرقم إلى المقدمة في PowerPoint على جهاز
+    الشغل (W3، v1.30.35): «1maeen work w». النص بلا حرف قوي
+    (أرقام/توقيت وحده) يبقى RTL كما كان؛ نطاقاته الرقمية معزولة
+    أصلًا بـ LRM في ``bidi_safe``.
+    """
+    for char in text or "":
+        bidi_class = unicodedata.bidirectional(char)
+        if bidi_class in ("R", "AL"):
+            return True
+        if bidi_class == "L":
+            return False
+    return True
+
+
+def _text_lang(text: str) -> str:
+    """لغة التشغيل من كتلة أول حرف قوي؛ بلا حرف قوي تبقى ar-SA.
+
+    الاتجاه وحده لا يكفي: عبري RTL لغته he-IL لا ar-SA، وملاحظات
+    لاتينية لغتها en-US لا الموروثة من تنسيق عربي.
+    """
+    for char in text or "":
+        if unicodedata.bidirectional(char) not in ("R", "AL", "L"):
+            continue
+        code = ord(char)
+        if 0x0590 <= code <= 0x05FF:
+            return "he-IL"
+        if (0x0600 <= code <= 0x06FF or 0x0750 <= code <= 0x077F
+                or 0x08A0 <= code <= 0x08FF or 0xFB50 <= code <= 0xFDFF
+                or 0xFE70 <= code <= 0xFEFF):
+            return "ar-SA"
+        if 0x0400 <= code <= 0x04FF:
+            return "ru-RU"
+        if 0x0370 <= code <= 0x03FF:
+            return "el-GR"
+        if 0x3040 <= code <= 0x30FF:
+            return "ja-JP"
+        if 0xAC00 <= code <= 0xD7AF:
+            return "ko-KR"
+        if 0x4E00 <= code <= 0x9FFF:
+            return "zh-CN"
+        return "en-US"
+    return "ar-SA"
+
+
+def _char_em(char: str) -> float:
+    """عرض الحرف بوحدة em بمقاسات Arial (الخط الافتراضي) محافظًا.
+
+    تقدير موحّد 0.547em لكل لاتيني كسره خصم مستقل: الكابيتال في
+    Arial ≈0.72em وW/M/@/% ≈0.94em وCJK/الإيموجي ≈1em، ففاض غلاف
+    كابيتال 5 أسطر بدل 4 متداخلًا مع بطاقات الحقائق والتفّ تذييله
+    سطرين (تصيير LibreOffice). علامات التشكيل والتحكم عرضها صفر.
+    """
+    if unicodedata.combining(char) or char in "​‌‍‎‏⁠﻿️":
+        return 0.0
+    if char == " ":
+        return 0.30
+    code = ord(char)
+    if code >= 0x1F000 or unicodedata.east_asian_width(char) in "WF":
+        return 1.05
+    if char in "WM@%mw":
+        return 0.96
+    if char.isdigit():
+        return 0.58
+    if char.isupper():  # لاتيني/سيريلي/يوناني: Arial حتى 0.778em (O/Q/G)
+        return 0.76
+    if char.isascii() and char.islower():
+        return 0.56
+    if (0x0600 <= code <= 0x06FF or 0x0750 <= code <= 0x077F
+            or 0x08A0 <= code <= 0x08FF or 0xFB50 <= code <= 0xFDFF
+            or 0xFE70 <= code <= 0xFEFF):
+        return 0.50
+    if 0x0590 <= code <= 0x05FF:
+        return 0.58
+    if char in ".,:;!'|()[]{}«»\"-–—/\\":
+        return 0.38
+    return 0.58
+
+
+#: ارتفاع السطر الواحد في Arial ≈1.22em لا 1.0em؛ تباعد الفقرة
+#: (spcPct) مضاعف لهذا الارتفاع لا لحجم الخط وحده.
+_LINE_HEIGHT_EM = 1.25
+
+
+def _est_lines(text: str, width_in: float, size_pt: float,
+               bold: bool = False) -> int:
+    """التفاف كلمات محافظ بعروض حروف حقيقية — حتى لا يفيض النص
+    صندوقه فيُقصّ أو يتداخل مع ما تحته."""
+    if width_in <= 0 or size_pt <= 0:
+        return 1
+
+    scale = 1.1 if bold else 1.0
+
+    def char_w(char: str) -> float:
+        return _char_em(char) * size_pt / 72 * scale
+
+    lines, current = 1, 0.0
+    for word in (text or "").split():
+        word_w = sum(char_w(c) for c in word)
+        add = word_w if current == 0 else current + char_w(" ") + word_w
+        if add > width_in and current > 0:
+            lines += 1
+            current = word_w
+        else:
+            current = add
+        while current > width_in:  # كلمة واحدة أطول من السطر تنكسر
+            lines += 1
+            current -= width_in
+    return max(1, lines)
+
+
+def _fit_font_size(text: str, width_in: float, height_in: float,
+                   size_pt: float, spacing: float = 1.15,
+                   bold: bool = False) -> float:
+    """أكبر خطّ ≤ المطلوب يسع النصُّ به صندوقَه؛ الأرضية 55% أو 9 نقاط."""
+    floor = max(9.0, size_pt * 0.55)
+    size = float(size_pt)
+    while size > floor:
+        lines = _est_lines(text, width_in, size, bold=bold)
+        if lines * size * spacing * _LINE_HEIGHT_EM / 72 <= height_in + 0.01:
+            return size
+        size -= 1.0
+    return max(floor, size)
+
+
+def _fits_box(text: str, width_in: float, height_in: float,
+              size_pt: float, spacing: float = 1.15,
+              bold: bool = False) -> bool:
+    lines = _est_lines(text, width_in, size_pt, bold=bold)
+    return (lines * size_pt * spacing * _LINE_HEIGHT_EM / 72
+            <= height_in + 0.01)
+
+
 # ---------------------------------------------------------------------
 # الرسم
 # ---------------------------------------------------------------------
@@ -608,7 +746,8 @@ class _Deck:
     def fill_text(self, shape, text: str, size: float, color: str,
                   bold: bool = False, align: str = "r", anchor: str = "t",
                   spacing: float = 1.15, margins=(0, 0, 0, 0)):
-        """يكتب نصًّا في شكل أو مربّع نصّ: عربي، يمين، بلا تقليص تلقائي."""
+        """يكتب نصًّا في شكل أو مربّع نصّ باتجاه لغته، ويُصغّر الخط
+        عند الحاجة حتى يسع الصندوق بدل الفيض/القصّ (W3)."""
         if (text or "").strip():
             # شكل صار محتوى لا زخرفة (بطاقة/شريحة مرقّمة).
             self._mark_decorative(shape, decorative=False)
@@ -626,13 +765,19 @@ class _Deck:
             extra._p.getparent().remove(extra._p)
         for run in list(paragraph.runs):
             run._r.getparent().remove(run._r)
+        rtl = _is_rtl_text(text)
         p_pr = paragraph._p.get_or_add_pPr()
-        p_pr.set("rtl", "1")
+        p_pr.set("rtl", "1" if rtl else "0")
         p_pr.set("algn", {"r": "r", "l": "l", "c": "ctr"}[align])
         paragraph.line_spacing = spacing
         run = paragraph.add_run()
         run.text = D.bidi_safe(text)
-        self._style_run(run, size, color, bold)
+        width_in = shape.width / 914400 - left - right
+        height_in = shape.height / 914400 - top - bottom
+        fitted = _fit_font_size(text, width_in, height_in, size, spacing,
+                                bold=bold)
+        self._style_run(run, fitted, color, bold)
+        run._r.get_or_add_rPr().set("lang", _text_lang(text))
 
     def text(self, slide, x, y, w, h, text: str, size: float, color: str,
              **kwargs):
@@ -642,12 +787,23 @@ class _Deck:
         return shape
 
     def title(self, slide, text: str, x, y, w, h, size: float, color: str,
-              anchor: str = "m"):
+              anchor: str = "m", max_chars: int = 70):
         """عنوان الشريحة في عنصر العنوان الحقيقيّ للقالب."""
         shape = slide.shapes.title
         shape.left, shape.top = self.inches(x), self.inches(y)
         shape.width, shape.height = self.inches(w), self.inches(h)
-        self.fill_text(shape, _fit(text, MAX_TITLE_CHARS), size, color,
+        text = _fit(text, max_chars)
+        # القصّ آخر حلّ وبعلامة ظاهرة: إن فاض العنوان حتى عند أرضية
+        # تصغير الخط يُختصر كلمةً كلمة مع «…» بدل قصّ صامت عند الحافة.
+        floor = max(9.0, size * 0.55)
+        while text and not _fits_box(text, w, h, floor, spacing=1.05,
+                                     bold=True):
+            words = text.rstrip("…").split()
+            if len(words) <= 1:
+                text = _fit(text, max(8, len(text) - 8))
+                break
+            text = " ".join(words[:-1]) + "…"
+        self.fill_text(shape, text, size, color,
                        bold=True, anchor=anchor, spacing=1.05)
         # عنصر العنوان يولد أول الشجرة فيقع تحت كل ما يُرسم بعده؛ ننقله إلى
         # القمّة كي لا تغطّيه الزخارف.
@@ -682,8 +838,20 @@ class _Deck:
         line = "2E3070" if dark else D.LINE
         self.box(slide, MARGIN, SLIDE_H - 0.52, SLIDE_W - 2 * MARGIN, 0.012,
                  fill=line)
+        # سقف أمان بعيد فقط: قصّ 90 المسبق كان يختصر تذييلًا عربيًا
+        # يسع سطرًا واحدًا عند أرضية الخط؛ الاختصار عند الفيض وحده.
+        footer_text = _fit(self.course_title, 240)
+        # التذييل سطر واحد في صندوق 0.3 بوصة: إن فاض حتى عند أرضية
+        # تصغير الخط يُختصر بعلامة ظاهرة بدل الالتفاف والقصّ.
+        while footer_text and _est_lines(
+                footer_text, SLIDE_W / 2 - MARGIN, 9.0) > 1:
+            words = footer_text.rstrip("…").split()
+            if len(words) <= 1:
+                footer_text = _fit(footer_text, max(8, len(footer_text) - 8))
+            else:
+                footer_text = " ".join(words[:-1]) + "…"
         self.text(slide, SLIDE_W / 2, SLIDE_H - 0.44, SLIDE_W / 2 - MARGIN, 0.3,
-                  _fit(self.course_title, 70), 11, muted, anchor="m")
+                  footer_text, 11, muted, anchor="m")
         self.slide_number(slide, MARGIN, SLIDE_H - 0.44, 1.2, 0.3, muted)
 
     def picture(self, slide, image_path: Path, x, y, w, h, alt: str = "",
@@ -732,10 +900,11 @@ class _Deck:
         frame.text = text
         for paragraph in frame.paragraphs:
             p_pr = paragraph._p.get_or_add_pPr()
-            p_pr.set("rtl", "1")
+            p_pr.set("rtl", "1" if _is_rtl_text(paragraph.text) else "0")
             p_pr.set("algn", "r")
             for run in paragraph.runs:
                 self._style_run(run, 14, D.INK)
+                run._r.get_or_add_rPr().set("lang", _text_lang(paragraph.text))
 
     # -- أنواع الشرائح ------------------------------------------------
     def cover(self, title: str, subtitle: str, facts: List[str],
@@ -748,10 +917,12 @@ class _Deck:
         text_w = 7.0 if image else SLIDE_W - 2 * MARGIN
         text_x = right - text_w
         self.box(slide, right - 0.9, 1.35, 0.9, 0.09, fill=D.ACCENT)
+        subtitle = _fit(subtitle, 60)
         if subtitle:
-            self.text(slide, text_x, 1.6, text_w, 0.5, _fit(subtitle, 60), 18,
+            self.text(slide, text_x, 1.6, text_w, 0.5, subtitle, 18,
                       "C9CBF0", anchor="m")
-        self.title(slide, title, text_x, 2.15, text_w, 2.5, 40, D.WHITE, anchor="t")
+        self.title(slide, title, text_x, 2.15, text_w, 2.5, 40, D.WHITE,
+                   anchor="t", max_chars=MAX_TITLE_CHARS)
         x = right
         for fact in facts:
             width = max(1.4, 0.15 * len(fact) + 0.55)
@@ -1002,7 +1173,12 @@ def export(ctx: ExportContext) -> Optional[Path]:
 
     font = getattr(ctx.document_config, "font_family", None) or "Arial"
     from document.privacy import scrub_value as _scrub_title
-    title = plan.title or _scrub_title(ctx.base_path.stem) or "عرض معين"
+    # عنوان فراغات/علامات تحكم وحده ليس عنوانًا: كان يخرج غلافًا
+    # وتذييلًا فارغين صامتًا لأن "   " قيمة صادقة في بايثون.
+    _blank = " \t\r\n​‎‏⁠﻿"
+    title = ((plan.title or "").strip(_blank)
+             or (_scrub_title(ctx.base_path.stem) or "").strip(_blank)
+             or "عرض معين")
 
     presentation = Presentation()
     presentation.slide_width = Inches(SLIDE_W)   # ‏16:9
@@ -1080,8 +1256,7 @@ def export(ctx: ExportContext) -> Optional[Path]:
                 group_titles.append(section_titles[indices[0]])
             else:
                 group_titles.append(_fit(
-                    "، ".join(section_titles[i] for i in indices),
-                    MAX_TITLE_CHARS))
+                    "، ".join(section_titles[i] for i in indices), 70))
             chosen = [item for i in indices for item in per_section[i]]
             group_figures.append(chosen[:allowance])
         # D-310: مجموعة بلا لقطة (قسمها بلا لقطة أو سرق الغلاف

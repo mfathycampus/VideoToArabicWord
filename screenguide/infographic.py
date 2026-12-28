@@ -310,8 +310,11 @@ def _card(step: PosterStep) -> str:
         alt = _e(f"الخطوة {step.number}: {step.instruction}")
         picture = f'<div class="shot"><img src="data:image/png;base64,{data}" alt="{alt}"></div>'
     result = f'<div class="result">{marked(step.result)}</div>' if step.result else ""
+    # رقم كبير لا يفيض عن دائرة 54px: الخط يصغر بقدر طول الرقم.
+    num_px = {1: 26, 2: 26, 3: 19, 4: 15}.get(len(str(step.number)), 12)
     return (f'<article class="card">'
-            f'<div class="head"><span class="num">{step.number}</span>'
+            f'<div class="head"><span class="num" '
+            f'style="font-size:{num_px}px">{step.number}</span>'
             f'<div><div class="text">{marked(step.instruction)}</div>{result}</div></div>'
             f'{picture}</article>')
 
@@ -351,9 +354,11 @@ h2.group .arrow {{ font-size:18px; color:{ACCENT}; }}
        color:#fff; font-size:26px; font-weight:800; background:{BADGE};
        box-shadow:0 0 0 4px #fee2e2; }}
 .text {{ font-size:22px; font-weight:600; line-height:1.6; padding-top:8px; overflow-wrap:anywhere; }}
-.result {{ margin-top:6px; font-size:18px; color:{MUTED}; line-height:1.5; }}
+.result {{ margin-top:6px; font-size:18px; color:{MUTED}; line-height:1.5;
+         overflow-wrap:anywhere; }}
 .shot {{ margin:0 20px 20px; border-radius:16px; overflow:hidden; border:1px solid {LINE}; }}
-.shot img {{ display:block; width:100%; height:auto; }}
+.shot img {{ display:block; width:100%; height:auto; max-height:1380px;
+           object-fit:contain; }}
 .outcome {{ display:flex; gap:18px; align-items:flex-start; margin-top:34px; padding:24px 30px;
            border-radius:20px; background:#ecfdf5; border:2px solid #a7f3d0; color:#064e3b; }}
 .outcome .tick {{ flex:none; width:46px; height:46px; border-radius:50%; display:grid;
@@ -431,7 +436,7 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
     W = PAGE_WIDTH
     pad_x = 56
     gap = 28
-    card_w = (W - 2 * pad_x - (cols - 1) * gap) / cols
+    col_w = (W - 2 * pad_x - (cols - 1) * gap) / cols
 
     # ---------------------------------------------------------- القياس أولًا
     header_pad = 72
@@ -479,9 +484,22 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
         header_h += 18 + sum(d.size().height() + 4 for d in start_docs)
     header_h += 58
 
+    def shot_box(image) -> Tuple[float, float]:
+        # لقطة شديدة الطول لا تبتلع البطاقة ولا تسحق مقياس الملصق
+        # كله: تُحتوى كاملة داخل صندوق أقصى ارتفاعه ضعف عرضه (لقطة هاتف طولية تسعه) وتتوسط
+        # البطاقة، فلا يُقصّ منها شيء ولا يطول فراغ تحتها.
+        max_w = col_w - 40
+        max_h = max_w * 2.0
+        w = max_w
+        h = w * image.height() / max(1, image.width())
+        if h > max_h:
+            h = max_h
+            w = h * image.width() / max(1, image.height())
+        return w, h
+
     cards = []  # (step, head_doc, result_doc, image, height)
     for step in poster.steps:
-        text_w = card_w - 24 * 2 - 54 - 16
+        text_w = col_w - 24 * 2 - 54 - 16
         head = doc(marked(step.instruction), text_w, 22, "#0f172a", 600, 1.6)
         res = doc(marked(step.result), text_w, 18, MUTED) if step.result else None
         image = QImage()
@@ -490,8 +508,7 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
         text_h = 8 + head.size().height() + ((6 + res.size().height()) if res else 0)
         h = 22 + max(54.0, text_h) + 18
         if not image.isNull():
-            shot_w = card_w - 40
-            h += shot_w * image.height() / max(1, image.width()) + 20
+            h += shot_box(image)[1] + 20
         cards.append((step, head, res, image, h))
     # بالهوية لا بالرقم: رقمان مكرران لا يطغى أحدهما على بطاقة الآخر.
     by_step = {id(c[0]): c for c in cards}
@@ -557,13 +574,15 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
     if logo_h and not logo_image.isNull():
         # بطاقة بيضاء خلف الشعار فيُقرأ الملوّن على الترويسة الداكنة،
         # عند بداية السطر (يمين العربية) كموضعه في HTML.
-        card_w, card_h = logo_w + 28, logo_h + 16
-        card_x = W - header_pad - card_w if ar else header_pad
+        # W8: بطاقة الشعار لا تشارك اسم عرض عمود البطاقات؛ مشاركته
+        # طغت على col_w ففاض نص البطاقة وتصغّرت لقطتها وبقي ارتفاعها.
+        logo_plate_w, logo_plate_h = logo_w + 28, logo_h + 16
+        card_x = W - header_pad - logo_plate_w if ar else header_pad
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(255, 255, 255, 235))
-        p.drawRoundedRect(QRectF(card_x, hy, card_w, card_h), 14, 14)
+        p.drawRoundedRect(QRectF(card_x, hy, logo_plate_w, logo_plate_h), 14, 14)
         p.drawImage(QRectF(card_x + 14, hy + 8, logo_w, logo_h), logo_image)
-        hy += card_h + 18
+        hy += logo_plate_h + 18
     draw_doc(p, kicker, header_pad, hy)
     hy += kicker.size().height() + 8
     draw_doc(p, title, header_pad, hy)
@@ -589,10 +608,10 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
             hy += d.size().height() + 4
 
     def x_for(col: int, count: int) -> float:
-        row_w = count * card_w + (count - 1) * gap
+        row_w = count * col_w + (count - 1) * gap
         left = pad_x + (W - 2 * pad_x - row_w) / 2
         index = (count - 1 - col) if ar else col
-        return left + index * (card_w + gap)
+        return left + index * (col_w + gap)
 
     for kind, payload, h in layout:
         if kind == "group":
@@ -617,7 +636,7 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
             for col, step in enumerate(row):
                 _, head, res, picture, card_h = by_step[id(step)]
                 x = x_for(col, len(row))
-                rect = QRectF(x, ry, card_w, card_h)
+                rect = QRectF(x, ry, col_w, card_h)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QColor(15, 23, 42, 14))
                 p.drawRoundedRect(rect.translated(0, 6), 22, 22)
@@ -625,13 +644,20 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
                 p.setBrush(QColor("#ffffff"))
                 p.drawRoundedRect(rect, 22, 22)
                 # الرقم
-                disc_x = x + card_w - 24 - 54 if ar else x + 24
+                disc_x = x + col_w - 24 - 54 if ar else x + 24
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QColor("#FEE2E2"))
                 p.drawEllipse(QRectF(disc_x - 4, ry + 22 - 4, 62, 62))
                 p.setBrush(QColor(BADGE))
                 p.drawEllipse(QRectF(disc_x, ry + 22, 54, 54))
-                p.setFont(font(26, 800))
+                # رقم كبير (1000+) بخط 26 يفيض أبيضه عن القرص إلى
+                # الهالة فيختفي: الخط يصغر حتى يسع القرص بهامشه.
+                num_px = 26.0
+                while num_px > 10 and QFontMetricsF(
+                        font(num_px, 800)).horizontalAdvance(
+                        str(step.number)) > 44:
+                    num_px -= 1
+                p.setFont(font(num_px, 800))
                 p.setPen(QColor("#ffffff"))
                 p.drawText(QRectF(disc_x, ry + 22, 54, 54), Qt.AlignmentFlag.AlignCenter,
                            str(step.number))
@@ -644,9 +670,9 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
                     ty += 6 + res.size().height()
                 if not picture.isNull():
                     top = ry + 22 + max(54.0, ty - ry - 22) + 18
-                    shot_w = card_w - 40
-                    shot_h = shot_w * picture.height() / max(1, picture.width())
-                    target = QRectF(x + 20, top, shot_w, shot_h)
+                    shot_w, shot_h = shot_box(picture)
+                    target = QRectF(x + (col_w - shot_w) / 2, top,
+                                    shot_w, shot_h)
                     clip = QPainterPath()
                     clip.addRoundedRect(target, 16, 16)
                     p.save()

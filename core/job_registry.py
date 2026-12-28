@@ -279,3 +279,39 @@ def list_jobs(output_dir: Path, *, include_guides: bool = False) -> List[JobSumm
         pass   # دليلٌ تالف لا يُخفي المهام العادية
     jobs.sort(key=lambda j: sort_key(j.updated_at), reverse=True)
     return jobs
+
+
+def latest_completed_document(output_dir: Path) -> Optional[Path]:
+    """آخر مستند مكتمل فعليًا وموجود في مجلد الحفظ، أو ``None``.
+
+    H20 (2026-12-28): زر «فتح المستند» في الرئيسية كان يُفعَّل فقط
+    داخل الجلسة عند اكتمال مهمة، فبعد إعادة فتح البرنامج بقي معطّلًا
+    بلا تفسير رغم اكتمالات قديمة. هذه الدالة مصدر الاستعادة الوحيد:
+    مهمة مكتملة (أو دليل «سجّلني» مكتمل) مستندها ملف موجود غير فارغ
+    داخل مجلد مهمتها نفسه. مستند مهمة فاشلة/ملغاة الجزئي، والمحذوف،
+    والصفر بايت، ومسار ``artifacts`` الهارب خارج مجلد المهمة، كلها
+    لا تُفتح ولا تحجب الأقدم الصالح. لا انتهاء لقدم الاكتمال.
+    """
+    best: Optional[Path] = None
+    best_key = _NEVER
+    for job in list_jobs(Path(output_dir), include_guides=True):
+        document = job.document
+        if not job.is_complete or document is None:
+            continue
+        try:
+            if not document.is_file() or document.stat().st_size <= 0:
+                continue
+            # المستند داخل مجلد مهمته حصرًا: filename هارب في الحالة
+            # (``../../x.docx``) لا يحوّل الزر لفتح ملف غريب.
+            document.resolve().relative_to(job.job_dir.resolve())
+            modified = datetime.fromtimestamp(
+                document.stat().st_mtime).astimezone()
+        except (OSError, ValueError):
+            continue
+        # «الآخر» بوقت اكتمال المهمة المحفوظ؛ لمس مستند قديم في
+        # Word لا يجعله آخر اكتمال. وقت كتابة المستند بديل فقط
+        # عند غياب وقت الحالة.
+        key = sort_key(job.updated_at) if job.updated_at else modified
+        if best is None or key > best_key:
+            best, best_key = document, key
+    return best

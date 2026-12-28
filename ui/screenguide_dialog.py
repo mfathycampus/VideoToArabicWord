@@ -172,9 +172,13 @@ class ScreenGuideDialog(QDialog):
         self.start_button.clicked.connect(self._on_start)
         self.open_button = QPushButton("مراجعة الدليل وتعديله…")
         self.open_button.clicked.connect(self._on_open_existing)
+        # H29: سبب تعطيل «ابدأ التسجيل» ظاهر بجانب الزر نفسه يسمّي
+        # الناقص بالضبط — كان الزر معطّلًا صامتًا (v1.30.35 جهاز البيت).
+        self.start_hint_label = _muted("")
+        self.start_hint_label.setAccessibleName("سبب حالة زر بدء التسجيل")
         buttons.addWidget(self.start_button)
         buttons.addWidget(self.open_button)
-        buttons.addStretch(1)
+        buttons.addWidget(self.start_hint_label, 1)
         box.addLayout(buttons)
 
         guides = list_guides(self.output_dir)
@@ -193,18 +197,40 @@ class ScreenGuideDialog(QDialog):
         supported = screen_guide_supported()
         from licensing import app_gate
         allowed, _ = app_gate.screen_guide_status()
-        ready = enabled and supported and allowed and not self._busy
-        self.start_button.setEnabled(
-            ready and bool(self._guide_title()) and bool(self.journey_edit.text().strip()))
+        # H29: كل سبب تعطيل يُسمّى ظاهرًا بجانب الزر — الناقص بالضبط
+        # (اسم الدليل/اسم الإجراء) أو السياسة/الباقة/المنصة/الانشغال.
+        reasons = []
+        if not enabled:
+            reasons.append("«سجّلني» معطّل بسياسة الجهاز. "
+                           "راجع مسؤول تقنية المعلومات.")
+        elif not allowed:
+            reasons.append(app_gate.upgrade_message("screen_guide"))
+        elif not supported:
+            reasons.append("تسجيل الشاشة كاملة خطوةً خطوة يحتاج "
+                           "معين على Windows.")
+        if self._busy:
+            reasons.append("جارٍ عمل آخر الآن — انتظر انتهاءه.")
+        if not self._guide_title():
+            reasons.append("اكتب «اسم الدليل» أولًا.")
+        if not self.journey_edit.text().strip():
+            reasons.append("اكتب «اسم الإجراء» أولًا.")
+        self.start_button.setEnabled(not reasons)
+        hint = " ".join(reasons) if reasons else "جاهز — اضغط «ابدأ التسجيل»."
+        self.start_hint_label.setText(hint)
+        self.start_hint_label.setAccessibleName(hint)
+        self.start_button.setToolTip(hint)
+        self.start_button.setAccessibleDescription(hint)
         existing = self._guide_title() in list_guides(self.output_dir)
         self.open_button.setEnabled(existing and not self._busy)
-        if not enabled:
-            self.status.setText("«سجّلني» معطّل بسياسة الجهاز. راجع مسؤول تقنية المعلومات.")
-        elif not allowed:
-            from licensing import app_gate
-            self.status.setText(app_gate.upgrade_message("screen_guide"))
-        elif not supported:
-            self.status.setText("تسجيل الشاشة كاملة خطوةً خطوة يحتاج معين على Windows.")
+        self.open_button.setToolTip(
+            "" if existing else "لا دليل بهذا الاسم بعد — سجّل إجراءً أولًا.")
+        if reasons and not (self._guide_title()
+                            and self.journey_edit.text().strip()):
+            # السبب بجانب الزر يكفي؛ لا رسالة قديمة عالقة أسفل النافذة.
+            if self.status.text() and self.pages.currentIndex() == PAGE_SETUP:
+                self.status.setText("")
+        elif reasons and self.pages.currentIndex() == PAGE_SETUP:
+            self.status.setText(reasons[0])
 
     # ================================================================ التسجيل
     def _build_live(self) -> QWidget:

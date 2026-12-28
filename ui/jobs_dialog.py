@@ -175,7 +175,14 @@ class JobsDialog(QDialog):
 
     def _update_buttons(self) -> None:
         job = self.selected()
-        self.open_button.setEnabled(bool(job and job.document))
+        has_document = bool(job and job.document
+                            and job.document.exists())
+        self.open_button.setEnabled(has_document)
+        # H20: تعطيل مفسَّر دائمًا لا صامت.
+        self.open_button.setToolTip(
+            f"يفتح: {job.document}" if has_document else
+            "لا مستند مكتمل لهذه المهمة بعد — أكمل معالجتها أو "
+            "أعد بناء مستندها إن أمكن.")
         self.folder_button.setEnabled(job is not None)
         self.rebuild_button.setEnabled(bool(job and job.can_rebuild))
         guide = bool(job and job.is_guide)
@@ -196,11 +203,17 @@ class JobsDialog(QDialog):
             parts = ["المصدر: سجّلني — دليل خطوة بخطوة"]
             if job.document:
                 parts.append(f"المخرج: {job.document.name}")
+            else:
+                parts.append("لا مستند مكتمل لهذا الدليل بعد — "
+                             "«فتح المستند» معطّل لهذا السبب.")
             self.detail.setText("   ·   ".join(parts))
             return
         parts = [f"المصدر: {job.source.name if job.source else '—'}"]
         if job.document:
             parts.append(f"المخرج: {job.document.name}")
+        else:
+            parts.append("لا مستند مكتمل لهذه المهمة بعد — "
+                         "«فتح المستند» معطّل لهذا السبب.")
         if job.last_error_label:
             parts.append(f"آخر خطأ: {job.last_error_label}")
         if job.source and not job.source.exists():
@@ -213,6 +226,13 @@ class JobsDialog(QDialog):
         job = self.selected()
         if job and job.document and job.document.exists():
             open_path(job.document)
+        elif job is not None:
+            # حُذف/نُقل بعد عرض القائمة: تفسير وتحديث لا صمت (H20).
+            arabic_warning(
+                self, "المستند غير موجود",
+                "لا مستند مكتمل لهذه المهمة في مكانه الآن — "
+                "ربما حُذف أو نُقل. حُدّثت القائمة.")
+            self.refresh()
 
     def open_folder(self) -> None:
         job = self.selected()

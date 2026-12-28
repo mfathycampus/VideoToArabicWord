@@ -409,6 +409,9 @@ class PipelineWorker(QObject):
     failed = pyqtSignal(str)
     cancelled = pyqtSignal()
     finished = pyqtSignal()
+    # مراجعة بشرية قبل التصدير (D-404): مسارات اللقطات وملخصها
+    # وحامل قرار تملؤه الواجهة ثم تضع حدثه؛ العامل ينتظر القرار.
+    masking_review_requested = pyqtSignal(list, dict, object)
 
     def __init__(self, pipeline: VideoToDocPipeline, video_path: Path,
                  cancel_token: CancellationToken,
@@ -424,9 +427,31 @@ class PipelineWorker(QObject):
         self.clip = clip
         self.transcript_only = transcript_only
 
+    def _install_masking_review(self) -> None:
+        """يربط بوابة المراجعة البشرية (D-404) بحوار خيط الواجهة.
+
+        بلا مستمع للإشارة أو عند الإلغاء: رفض لا تعليق ولا
+        تصدير صامت (fail-closed).
+        """
+        import threading
+
+        def _request(paths, summary):
+            if self.receivers(self.masking_review_requested) == 0:
+                return False
+            holder = {"approved": False, "event": threading.Event()}
+            self.masking_review_requested.emit(
+                list(paths), dict(summary or {}), holder)
+            while not holder["event"].wait(0.2):
+                if self.cancel_token.is_cancelled():
+                    return False
+            return bool(holder["approved"])
+
+        self.pipeline.masking_review_callback = _request
+
     @pyqtSlot()
     def run(self) -> None:
         try:
+            self._install_masking_review()
             result = self.pipeline.run(
                 self.video_path,
                 cancel_token=self.cancel_token,
