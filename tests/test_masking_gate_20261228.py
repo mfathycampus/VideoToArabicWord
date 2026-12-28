@@ -1,4 +1,4 @@
-"""بوابة التمويه الصلبة (إعادة تشغيل CI بعد فشل ويندوز وحيد) — معايير محمد المكتوبة قبل الكود 2026-12-28.
+"""بوابة التمويه الصلبة — معايير محمد المكتوبة قبل الكود 2026-12-28.
 
 Q10 على v1.30.33: «Instructor: Test Person» عند 00:25 و
 «ID: 1000000000» عند 00:53 خرجا ظاهرين، وB1: «سات» في ocr_text
@@ -47,6 +47,22 @@ def test_gate_scan_catches_q10_name_and_id_leaks():
     id_hits = scan_final_text(
         "ID: 1000000000", [_word("ID:"), _word("1000000000", 80)])
     assert "identifier" in {h.kind for h in id_hits}
+
+
+def test_gate_scan_calculator_rows_are_not_grouped_id():
+    """صفوف حاسبة منفصلة (789/456/123) ليست هوية مجمّعة من 9 خانات
+    ولو حملت معرّف سطر OCR واحدًا؛ الهوية المجمّعة في سطر بصري
+    واحد تبقى محجوبة."""
+    from video.masking_gate import scan_final_text
+
+    rows = [_word("789", 90, 420), _word("456", 90, 480),
+            _word("123", 90, 540), _word("0", 90, 600)]
+    assert scan_final_text("789 456 123 0", rows) == []
+
+    same_row = [_word("1000", 10, 100), _word("0000", 120, 100),
+                _word("001", 230, 100)]
+    hits = scan_final_text("1000 0000 001", same_row)
+    assert "identifier" in {h.kind for h in hits}
 
 
 def test_gate_scan_catches_email_phone_arabic_label():
@@ -138,7 +154,7 @@ def test_gate_clean_frame_passes_and_stamps_checksum(tmp_path):
 
 def test_gate_ocr_failure_withholds_frame_fail_closed(tmp_path):
     """تعذّر إعادة القراءة ليس تسريبًا مثبتًا: اللقطة وحدها تُحجب
-    (لقطة طُمس كل نصها تُقرأ فارغة)، والصرامة ترفع عند طلبها."""
+    fail-closed، والصرامة ترفع عند طلبها (PR #139)."""
     from core.exceptions import MaskingGateError
     from video.masking_gate import verify_final_frames
 
@@ -151,15 +167,6 @@ def test_gate_ocr_failure_withholds_frame_fail_closed(tmp_path):
         verify_final_frames([frame], tmp_path,
                             ocr_fn=lambda _p: failed,
                             on_unreadable="raise")
-
-
-def test_gate_calculator_keypad_numbers_pass():
-    """أزرار حاسبة «789 456 123» ليست رقم هوية — حجبها كاذب."""
-    from video.masking_gate import scan_final_text
-
-    words = [_word("789"), _word("456", 120), _word("123", 220),
-             _word("0", 10, top=140), _word(".", 120, top=140)]
-    assert scan_final_text("789 456 123", words) == []
 
 
 # ------------------------------------------------------------- ocr_text

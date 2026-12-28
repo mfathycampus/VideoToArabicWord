@@ -66,11 +66,9 @@ def test_ocr_enabled_calls_extract_text_and_persists_result(tmp_path, monkeypatc
 
     keyframe_names = {k["filename"] for k in saved["keyframes"]}
     keyframe_calls = [name for name in calls if name in keyframe_names]
-    # قراءتان لكل لقطة نهائية منذ بوابة التمويه الصلبة (2026-12-28):
-    # فحص الخصوصية قبل التمويه، ثم إعادة قراءة البايتات النهائية.
-    assert len(keyframe_calls) == 2 * len(saved["keyframes"]), (
+    assert len(keyframe_calls) == len(saved["keyframes"]), (
         f"OCR لكل لقطة نهائية: نودي {len(keyframe_calls)} من "
-        f"{2 * len(saved['keyframes'])} — كل الاستدعاءات: {calls}")
+        f"{len(saved['keyframes'])} — كل الاستدعاءات: {calls}")
 
 
 def test_ocr_enabled_but_tesseract_missing_does_not_break_pipeline(tmp_path, monkeypatch):

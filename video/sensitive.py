@@ -199,6 +199,28 @@ def _value_like(text: str) -> bool:
                 and ("." in text or "_" in text or len(text) >= 8)
                 or re.search(r"[A-Za-z].*[@!#$%^&*]", text))
 
+def _same_visual_row(first: dict, second: dict) -> bool:
+    """كلمتان في صف بصري واحد فعلًا (تداخل رأسي)، لا رقم سطر OCR وحده.
+
+    صفوف أزرار حاسبة «789/456/123» قد تحمل رقم السطر نفسه في قراءة
+    متناثرة (psm 11) وهي ثلاثة صفوف منفصلة؛ تجميعها «هوية مقسومة»
+    حجب لقطة نظيفة في بوابة التمويه (CI ‏PR #140). مجموعة الهوية/
+    الهاتف الحقيقية على صف واحد متداخل رأسيًا. غياب الإحداثيات
+    يُبقي الحكم القديم (صف واحد) فلا يفلت رقم بلا موضع.
+    """
+    try:
+        top_a, height_a = float(first["top"]), float(first["height"])
+        top_b, height_b = float(second["top"]), float(second["height"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    if height_a <= 0 or height_b <= 0:
+        return True
+    overlap = min(top_a + height_a, top_b + height_b) - max(top_a, top_b)
+    return overlap > 0 or abs(
+        (top_a + height_a / 2) - (top_b + height_b / 2)
+    ) <= 0.6 * max(height_a, height_b)
+
+
 def _extra_sensitive(items: list[dict]) -> list[tuple[str, list[dict]]]:
     """هاتف/بطاقة/IBAN مفرّقة، أسرار، OTP بسياق، بريد قسّمه OCR."""
     found: list[tuple[str, list[dict]]] = []
@@ -240,7 +262,11 @@ def _extra_sensitive(items: list[dict]) -> list[tuple[str, list[dict]]]:
         digits = 0
         while stop < len(items) and (stop == index and iban
                                      or (_DIGIT_GROUP.match(texts[stop])
-                                         and not _DATE_LIKE.match(texts[stop]))):
+                                         and not _DATE_LIKE.match(texts[stop])
+                                         and (stop == index
+                                              or _same_visual_row(
+                                                  items[stop - 1],
+                                                  items[stop])))):
             if stop > index and digits >= 9 and _digits(texts[stop]) <= 3:
                 # هوية اكتملت (≥9 أرقام) ثم خلية قصيرة بعدها في سطر
                 # OCR نفسه: درجة/حالة مجاورة لا ذيل هوية (T-15 حالة 4:

@@ -340,6 +340,12 @@ def batch_credit_minutes(sources: Sequence[Path]):
             excluded += 1
             continue
         try:
+            if path.is_file() and path.stat().st_size == 0:
+                excluded += 1   # فارغ فاسد يقينًا: صفر خصم Q3/Q4
+                continue
+        except OSError:
+            pass
+        try:
             facts = extract_video_facts(
                 probe_raw(path), allow_audio_only=is_audio(path))
             duration = float(facts["duration_seconds"])
@@ -391,7 +397,7 @@ def _write_summary(output_dir: Path, results: List[BatchResult]) -> None:
         lines = [head, ""]
         for r in results:
             detail = (r.output.name if r.ok and r.output
-                      else (r.error or ""))
+                      else "نجح" if r.ok else (r.error or "فشل"))
             mark = "✓" if r.ok else "⏭" if r.skipped_duplicate else "✗"
             lines.append(f"{mark} {r.source.name} — {detail}")
         target = output_dir / "ملخص-الدفعة.txt"
@@ -440,6 +446,35 @@ def process_folder(
     duplicates = find_duplicates(sources)
     stop_reason: Optional[str] = None
     for index, source in enumerate(sources, start=1):
+        # بوابة Q3/Q4: المكرر والفارغ الفاسد يُبلَّغان باسمهما
+        # حتى بعد إيقاف منهجي/إلغاء — لا «لم يُحاوَل» مؤجلًا
+        # يخفي حقيقتهما، وصفر خصم عنهما في كل حال.
+        first = duplicates.get(Path(source))
+        if first is not None:
+            message = duplicate_message(Path(source), first)
+            logger.info(f"[{index}/{total}] {message}")
+            result = BatchResult(
+                source=source, ok=False, error=message,
+                skipped_duplicate=True, duplicate_of=first)
+            results.append(result)
+            if on_file_done:
+                on_file_done(result)
+            continue
+        try:
+            is_empty = (Path(source).is_file()
+                        and Path(source).stat().st_size == 0)
+        except OSError:
+            is_empty = False
+        if is_empty:
+            message = ("الملف فارغ (0 بايت) فاسد — لم يكتمل نسخه "
+                       "أو تصديره؛ انسخه من جديد ثم أعد معالجته. "
+                       "لن يُخصم عنه شيء.")
+            logger.warning(f"[{index}/{total}] {source.name}: {message}")
+            result = BatchResult(source=source, ok=False, error=message)
+            results.append(result)
+            if on_file_done:
+                on_file_done(result)
+            continue
         if stop_reason is not None:
             result = BatchResult(
                 source=source, ok=False, fatal=True,
@@ -454,18 +489,6 @@ def process_folder(
             result = BatchResult(
                 source=source, ok=False, fatal=True,
                 error=f"لم يُحاوَل — {stop_reason}")
-            results.append(result)
-            if on_file_done:
-                on_file_done(result)
-            continue
-
-        first = duplicates.get(Path(source))
-        if first is not None:
-            message = duplicate_message(Path(source), first)
-            logger.info(f"[{index}/{total}] {message}")
-            result = BatchResult(
-                source=source, ok=False, error=message,
-                skipped_duplicate=True, duplicate_of=first)
             results.append(result)
             if on_file_done:
                 on_file_done(result)

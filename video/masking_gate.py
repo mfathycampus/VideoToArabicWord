@@ -38,7 +38,8 @@ KIND_AR = {
     "identifier": "رقم هوية/رقم موسوم ما زال ظاهرًا بعد التمويه",
     "email": "بريد إلكتروني ما زال ظاهرًا بعد التمويه",
     "phone": "رقم هاتف ما زال ظاهرًا بعد التمويه",
-    "secret": "قيمة سرية ما زالت ظاهرة بعد التمويه",
+    "secret": "قيمة سرية/بيانات ترخيص ما زالت ظاهرة بعد التمويه",
+    "username": "اسم مستخدم ما زال ظاهرًا بعد التمويه",
     "ocr_failed": "تعذّرت إعادة قراءة اللقطة النهائية للتحقق من تمويهها",
 }
 
@@ -56,6 +57,10 @@ _PHONE = re.compile(
     r"|(?<!\d)\+\d{1,3}(?:[ \-]\d{2,4}){2,4}(?!\d)")
 #: وسوم دور إنجليزية يليها اسم. النقطتان أو كلمتان بحرف كبير شرط.
 _EN_NAME_LABELS = (
+    # المركّبة أولًا: «Instructor Name: Test Person» كان يفلت لأن
+    # «instructor» وحدها التقطت «Name» قيمةً ثم رُفضت كغير اسم.
+    "instructor name", "teacher name", "student name", "employee name",
+    "presenter name", "lecturer name", "trainer name", "staff name",
     "instructor", "teacher", "student", "presenter", "lecturer",
     "speaker", "host", "participant", "author", "trainer", "tutor",
     "principal", "supervisor", "evaluator", "employee", "user name",
@@ -63,7 +68,9 @@ _EN_NAME_LABELS = (
     "submitted by", "signed by", "created by", "current user",
 )
 _EN_LABELLED_NAME = re.compile(
-    r"\b(?:" + "|".join(re.escape(x) for x in _EN_NAME_LABELS) + r")"
+    r"\b(?:" + "|".join(
+        re.escape(x) for x in sorted(_EN_NAME_LABELS, key=len,
+                                     reverse=True)) + r")"
     r"\s*(?P<colon>[:：])?\s+"
     r"(?P<value>[A-Z][A-Za-z'\-]{1,}"
     r"(?:\s+[A-Z][A-Za-z'\-]{1,}){0,3})", re.I)
@@ -90,6 +97,33 @@ _AR_NOT_NAME_VALUE = {
     "مطلوب", "اختياري", "لا", "يوجد", "غير", "معروف", "الحقل",
     "هنا", "أدخل", "اختر", "ابحث", "الدرس", "الفصل", "المادة",
 }
+#: قيمة سرية/ترخيص موسومة في النص وحده (مسار الكلمات يلتقطها بـ
+#: ``find_sensitive_boxes``، ومسار النص — تنقية ``ocr_text`` وفحص
+#: نصوص سجّلني Q2 — كان يفلتها): كلمة مرور/مفتاح/كود تفعيل + قيمة.
+#: «License: MIT» و«Password: Required» حقول/رخص مفتوحة لا أسرار.
+_SECRET_LABELLED = re.compile(
+    r"(?:\b(?:password|passcode|api[-_ ]?key|access[-_ ]?token|"
+    r"secret(?:[-_ ]?key)?|license[-_ ]?key|activation[-_ ]?code|"
+    r"verification[-_ ]?code|one[- ]?time[-_ ]?(?:code|password)|otp)\b"
+    r"|كلمة\s*(?:المرور|السر)|كود\s*(?:التفعيل|التحقق|الدخول)|"
+    r"مفتاح\s*(?:الترخيص|التفعيل|الوصول)|رمز\s*(?:التحقق|الدخول))"
+    r"\s*[:：=]\s*(?P<value>[^\s]{4,})", re.I)
+_NOT_SECRET_VALUE = {
+    "required", "optional", "none", "unknown", "enter", "your",
+    "here", "field", "mit", "apache", "gpl", "free", "trial",
+    "then", "click", "press", "the", "this", "that", "sent",
+    "مطلوب", "اختياري", "أدخل", "هنا", "الذي", "التي", "المرسل",
+    "الخاص", "ثم", "واضغط", "اضغط",
+}
+#: كود ترخيص مجمّع عارٍ: ‏XXXX-XXXX-XXXX بحروف وأرقام معًا.
+#: تاريخ/رقم مقرر لا يطابقه؛ ثلاث مجموعات رباعية شرط.
+_GROUPED_CODE = re.compile(
+    r"\b(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])"
+    r"[A-Z0-9]{4}(?:-[A-Z0-9]{4}){2,}\b")
+#: اسم مستخدم موسوم: قيمة واحدة ولو صغيرة الحروف/بها أرقام.
+_USERNAME_LABELLED = re.compile(
+    r"(?:\b(?:username|user[-_ ]?id|login[-_ ]?id)\b|اسم\s+المستخدم)"
+    r"\s*[:：=]\s*(?P<value>[\w.@-]{3,})", re.I)
 _BIDI = re.compile(r"[‎‏‪-‮⁦-⁩﻿]")
 
 
@@ -106,6 +140,38 @@ class GateHit:
 
 def _clean(text: str) -> str:
     return _BIDI.sub("", text or "")
+
+
+def _rows_by_geometry(words: List[dict]) -> List[dict]:
+    """يعيد ترقيم أسطر الكلمات بمواضعها الرأسية قبل فحص المجموعات.
+
+    ``find_sensitive_boxes`` يجمّع الأرقام المتتالية داخل «سطر» واحد:
+    صفوف حاسبة منفصلة (789/456/123 في ثلاثة صفوف) بمعرّف سطر واحد
+    خاطئ صارت «هوية مجمّعة» من 9 خانات فحُجبت لقطة نظيفة. الهوية
+    المجمّعة تسكن سطرًا بصريًا واحدًا؛ فالتجميع بالهندسة (مركز رأسي
+    متقارب) هو المعيار، ومعرّف OCR وحده لا يُصدَّق إن خالف المواضع.
+    كلمات بلا مواضع رقمية تبقى كما هي.
+    """
+    try:
+        items = sorted(
+            words,
+            key=lambda w: (float(w["top"]) + float(w["height"]) / 2,
+                           float(w["left"])))
+    except (KeyError, TypeError, ValueError):
+        return words
+    row_of: dict = {}
+    centres: List[float] = []
+    for word in items:
+        centre = float(word["top"]) + float(word["height"]) / 2
+        tolerance = max(8.0, 0.6 * float(word["height"]))
+        if centres and abs(centre - centres[-1]) <= tolerance:
+            row_of[id(word)] = len(centres) - 1
+        else:
+            centres.append(centre)
+            row_of[id(word)] = len(centres) - 1
+    # ترتيب OCR الأصلي داخل الصف يبقى (عربي RTL)؛ يتغيّر معرّف
+    # السطر وحده ليوافق المواضع.
+    return [{**word, "line": (0, 0, row_of[id(word)])} for word in words]
 
 
 def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
@@ -143,6 +209,18 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         add("phone")
     if re.search(r"\b[A-Z]{2}\d{2}(?:[ ]?\d{4}){3,}\b", haystack):
         add("identifier")
+    for match in _SECRET_LABELLED.finditer(haystack):
+        value = match.group("value").strip(".,:;()[]{}<>\"'")
+        if value.lower() not in _NOT_SECRET_VALUE and not set(
+                value) <= set("*•·xX"):
+            add("secret")
+            break
+    if _GROUPED_CODE.search(haystack):
+        add("secret")
+    for match in _USERNAME_LABELLED.finditer(haystack):
+        if match.group("value").lower() not in _NOT_SECRET_VALUE:
+            add("username")
+            break
     for match in _EN_LABELLED_NAME.finditer(haystack):
         value = match.group("value").split()
         value = [v for v in value
@@ -165,12 +243,11 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         try:
             from video.sensitive import find_sensitive_boxes
 
-            _boxes, counts, _tokens = find_sensitive_boxes(list(words))
+            _boxes, counts, _tokens = find_sensitive_boxes(
+                _rows_by_geometry(list(words)))
             for kind in counts:
-                # grouped_id مستبعد: أزرار حاسبة «789 456 123»
-                # مجموعات رقمية بريئة حُجبت بها لقطة نظيفة؛ الهاتف
-                # المفرّق يلتقطه _PHONE والآيبان نمطه أعلاه.
-                if kind in ("id_row", "labelled_value", "otp"):
+                if kind in ("id_row", "grouped_id", "labelled_value",
+                            "otp"):
                     add("identifier")
                 elif kind == "email":
                     add("email")
@@ -186,9 +263,10 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
             add("identifier")
     # اسم شخص سطرًا سطرًا بقواعد عالية الثقة: detect_person_names
     # على النص كله عدّ «Water Cycle Evaporation» (عنوان + بداية
-    # سطر) اسمًا فحجب مخرجات نظيفة في CI — البوابة تمنع المخرج
-    # كله فلا تحتمل هذا الاتساع. looks_like_person_name يشترط
-    # اسمًا أول معروفًا أو سلسلة عربية أو سطر اسم حقيقيًا.
+    # سطر) اسمًا فحجب مخرجات نظيفة في CI ubuntu (10 أخطاء) —
+    # البوابة تمنع المخرج كله فلا تحتمل هذا الاتساع.
+    # looks_like_person_name يشترط اسمًا أول معروفًا أو سلسلة
+    # عربية أو سطر اسم حقيقيًا (نقل إصلاح PR #139).
     try:
         from video.redact import looks_like_person_name
 
@@ -198,7 +276,7 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         if any(looks_like_person_name(line) for line in lines
                if line.strip()):
             add("person_name")
-    except Exception:                               # noqa: BLE001
+    except Exception:                           # noqa: BLE001
         logger.warning("بوابة التمويه: تعذّر كشف أسماء الأشخاص.")
     # شريط دور قصير: وسم دور عربي ملاصق لشطر اسم («المقدمة سات»/
     # «سات المقدمة» B1) في سطر قصير. «المقدمة في الفيزياء» عنوان
@@ -246,6 +324,20 @@ def _stamp(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 
+def _proven_scanned(frame) -> bool:
+    """لقطة ثبت فحصها وتمويهها بخوارزمية اليوم ولم تُحجب لسبب آخر."""
+    from config.schemas import REDACTION_ALGORITHM_VERSION
+
+    return bool(
+        (getattr(frame, "privacy_scanned", False)
+         or getattr(frame, "redacted", False))
+        and getattr(frame, "redaction_algorithm", "")
+        == REDACTION_ALGORITHM_VERSION
+        and not getattr(frame, "sensitive", None)
+        and not getattr(frame, "redaction_failed", False)
+        and not getattr(frame, "ocr_inconclusive", False))
+
+
 @dataclass
 class GateResult:
     """نتيجة البوابة: مفحوصة فعليًا، ومحجوبة لتعذّر إعادة قراءتها."""
@@ -262,35 +354,44 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                         ocr_fn: Optional[Callable] = None,
                         cancel_check: Optional[Callable[[], None]] = None,
                         strict_missing: bool = True,
+                        known_readings: Optional[dict] = None,
+                        proven_ok_without_ocr: bool = False,
                         on_unreadable: str = "withhold"
                         ) -> GateResult:
     """يعيد قراءة كل لقطة خارجة بعد تمويهها؛ تسريب واحد يوقف الكل.
 
     ``frames`` لقطات ستدخل مخرجًا فعلًا (المحجوبة أصلًا لا تخرج
-    فلا تُفحص هنا). يعيد ``GateResult`` (المختومة ببصمة مطابقة
-    تُتخطى). بيان حساس مقروء يرفع ``MaskingGateError`` مسميًا
-    اللقطة والتوقيت والنوع دون القيمة فيمنع المخرج كله. تعذّر
-    إعادة القراءة (لقطة بلا نص مقروء بعد طمس كل نصها مثلًا) ليس
-    تسريبًا مثبتًا: تُحجب اللقطة وحدها fail-closed ويسميها السجل،
-    ولا يسقط المخرج كله — ``on_unreadable="raise"`` للصرامة.
+    فلا تُفحص هنا). يعيد عدد اللقطات المفحوصة فعليًا في هذه
+    الجولة (المختومة ببصمة مطابقة تُتخطى). يرفع
+    ``MaskingGateError`` مسميًا اللقطة والتوقيت والنوع دون القيمة.
+
+    ``known_readings``: ``{filename: (digest, text, words)}`` ما بقي
+    مقروءًا من قراءة OCR هذه الجولة بعد استبعاد الكلمات المغطاة
+    كليًا بصناديق الطمس الإزالي، وبصمة البايتات النهائية؛ فحصه
+    بالكاشف نفسه هو فحص اللقطة النهائية، وإعادة OCR على كل لقطة
+    تضاعف العدّ والزمن بلا دليل جديد (CI ‏PR #140). تغيّر البصمة
+    عن المسجلة يبطل القراءة فيُعاد OCR.
+
+    ``proven_ok_without_ocr`` (باب بناء الخطة وحده): محرّك OCR غير
+    مثبّت أصلًا ولقطة مثبتة الفحص والتمويه بخوارزمية اليوم لا
+    تُحجب كلها لفشل قراءة مستحيلة؛ يُفحص ``ocr_text`` المحفوظ
+    بالكاشف نفسه ولا تُختم ببصمة البوابة، فتُعاد قراءتها متى
+    توفّر المحرّك. لقطة غير مثبتة تبقى fail-closed كما كانت.
     """
     from core.exceptions import MaskingGateError
 
     reader = ocr_fn
+    engine_unavailable = False
     if reader is None:
         from video.ocr import extract_text_and_words, is_available
 
-        if not is_available():
-            # بلا محرك OCR لا إعادة قراءة ممكنة: اللقطات غير
-            # المفحوصة تحجبها بوابات الحجب القائمة أصلًا، والمفحوصة
-            # أثبتها فحصها الأول. في الحزمة المشحونة Tesseract
-            # مدمج فالبوابة فعّالة؛ غيابه يُعلن ولا يمر صامتًا.
-            logger.warning(
-                "بوابة التمويه: Tesseract غير متاح — تعذّرت إعادة "
-                "قراءة اللقطات النهائية، والاعتماد على فحصها الأول "
-                "وحجب غير المفحوص.")
-            return GateResult()
         reader = extract_text_and_words
+        engine_unavailable = proven_ok_without_ocr and not is_available()
+        if engine_unavailable:
+            logger.warning(
+                "بوابة التمويه: Tesseract غير مثبّت — اللقطات المثبتة "
+                "الفحص والتمويه تُفحص بنصها المحفوظ ولا تُختم، وغير "
+                "المثبتة تبقى ممنوعة.")
     result = GateResult()
     for frame in frames:
         if cancel_check is not None:
@@ -316,20 +417,29 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
         digest = _stamp(path)
         if getattr(frame, "gate_checksum", "") == digest:
             continue
-        read = reader(path)
-        if getattr(read, "failed", False):
-            if on_unreadable == "raise":
-                raise MaskingGateError(
-                    f"بوابة التمويه: {KIND_AR['ocr_failed']} — اللقطة "
-                    f"{path.name} عند {stamp_label}. مُنع خروج المخرج "
-                    "حتى يُتحقق منها؛ أعد المعالجة على الملف نفسه.")
-            logger.warning(
-                "بوابة التمويه: تعذّرت إعادة قراءة اللقطة %s عند %s "
-                "— حُجبت وحدها عن المخرج fail-closed.",
-                path.name, stamp_label)
-            result.withheld.append(frame)
-            continue
-        text, words = read
+        known = (known_readings or {}).get(path.name)
+        stamp_gate = True
+        if known is not None and known[0] == digest:
+            # قراءة هذه الجولة على البايتات النهائية نفسها.
+            text, words = known[1], known[2]
+        elif engine_unavailable and _proven_scanned(frame):
+            text, words = getattr(frame, "ocr_text", "") or "", []
+            stamp_gate = False   # لا ختم بلا قراءة صورة فعلية
+        else:
+            read = reader(path)
+            if getattr(read, "failed", False):
+                if on_unreadable == "raise":
+                    raise MaskingGateError(
+                        f"بوابة التمويه: {KIND_AR['ocr_failed']} — اللقطة "
+                        f"{path.name} عند {stamp_label}. مُنع خروج المخرج "
+                        "حتى يُتحقق منها؛ أعد المعالجة على الملف نفسه.")
+                logger.warning(
+                    "بوابة التمويه: تعذّرت إعادة قراءة اللقطة %s عند %s "
+                    "— حُجبت وحدها عن المخرج fail-closed.",
+                    path.name, stamp_label)
+                result.withheld.append(frame)
+                continue
+            text, words = read
         hits = scan_final_text(str(text), words)
         result.checked += 1
         if hits:
@@ -343,5 +453,6 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                 f"{stamp_label}. مُنع خروج المخرج كله حتى لا يصل "
                 "بيان حساس إلى العميل؛ راجع اللقطة عند هذا التوقيت "
                 "في المصدر أو أعد المعالجة بعد إصلاح التمويه.")
-        frame.gate_checksum = digest
+        if stamp_gate:
+            frame.gate_checksum = digest
     return result

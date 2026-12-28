@@ -14,7 +14,12 @@ from PyQt6.QtCore import Qt, QThread
 
 from core.pipeline import VideoToDocPipeline
 from ui import file_dialogs
-from ui.dialogs import arabic_information, arabic_question, arabic_warning
+from ui.dialogs import (
+    MergeSelectionDialog,
+    arabic_information,
+    arabic_question,
+    arabic_warning,
+)
 from utils.cancellation import CancellationToken
 
 
@@ -360,7 +365,13 @@ class JobsPanelMixin:
         self.start()
 
     def merge_jobs(self) -> None:
-        """يدمج مهامّ منتهية في مستند واحد."""
+        """يدمج مهامًّا منتهية مختارة صراحةً وبترتيب مقصود (Q7).
+
+        قبل 2026-12-28 كان الدمج يشمل كل المهام المنتهية بترتيب
+        آخر تحديث صامتًا؛ الآن اختيار وترتيب من المستخدم وحدهما،
+        وبوابة ``validate_merge_selection`` في خط الأنابيب تمنع
+        التكرار/النقص قبل أي كتابة. الدمج بلا خصم دقائق.
+        """
         from core.job_registry import list_jobs
 
         jobs = [j for j in list_jobs(self.config.application.output_dir)
@@ -371,25 +382,29 @@ class JobsPanelMixin:
                 "الدمج يحتاج مهمّتين منتهيتين على الأقل في مجلد الحفظ.")
             return
 
-        from PyQt6.QtWidgets import QInputDialog
+        dialog = MergeSelectionDialog(self, jobs)
+        from PyQt6.QtWidgets import QDialog
 
-        names = [j.name for j in jobs]
-        chosen, ok = QInputDialog.getItem(
-            self, "دمج مهام",
-            "الدمج يشمل كل المهام المنتهية بترتيب آخر تحديث.\n"
-            "اختر اسم المستند الناتج:",
-            [f"مستند مدموج — {len(jobs)} أجزاء"] + names, 0, True)
-        if not ok or not chosen:
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        chosen = dialog.selected_jobs()
+        chosen_title = dialog.title()
+        if len(chosen) < 2 or not chosen_title:
+            arabic_warning(
+                self, "اختيار ناقص",
+                "اختر مهمتين على الأقل واسمًا للمستند الناتج قبل "
+                "الدمج — لم يُدمج شيء.")
             return
 
         from core.pipeline_media import fit_output_stem
 
         target = (self.config.application.output_dir
-                  / f"{fit_output_stem(self.config.application.output_dir, chosen.replace('/', '-'))}.docx")
+                  / f"{fit_output_stem(self.config.application.output_dir, chosen_title.replace('/', '-'))}.docx")
         pipeline = VideoToDocPipeline(
             self.config.application.output_dir, self.config)
         try:
-            result = pipeline.merge_documents([j.job_dir for j in jobs], target)
+            result = pipeline.merge_documents(
+                [j.job_dir for j in chosen], target, title=chosen_title)
         except Exception as exc:
             arabic_warning(self, "تعذّر الدمج", str(exc))
             return

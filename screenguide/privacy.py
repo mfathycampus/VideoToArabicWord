@@ -195,6 +195,13 @@ class ShotRedactor:
     # ------------------------------------------------------------ التسلسل
     def _sequence(self, path: Path, text: str, words: List[dict],
                   names: List[str]) -> ShotOutcome:
+        import hashlib
+
+        try:
+            read_digest = hashlib.sha256(
+                path.read_bytes()).hexdigest()
+        except OSError:
+            read_digest = ""
         from video.faces import (
             expand_face_boxes,
             expand_initials_boxes,
@@ -294,6 +301,12 @@ class ShotRedactor:
             if getattr(result, "failed", False):
                 raise _Withhold("ocr_failed")
             final_text, final_words = str(result[0]), list(result[1] or [])
+        elif read_digest and hashlib.sha256(
+                path.read_bytes()).hexdigest() == read_digest:
+            # لا طمس غيّر البايتات: قراءة OCR الأولى هي قراءة اللقطة
+            # النهائية نفسها؛ فحصها بالكاشف لا يحتاج OCR ثانيًا على
+            # البايتات عينها (حاسبة نظيفة حُجبت في CI ‏PR #140).
+            final_text, final_words = str(text), list(words)
         else:
             final_text, final_words = self._run_ocr(path)
         hits = scan_final_text(final_text, final_words)
