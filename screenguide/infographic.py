@@ -684,8 +684,10 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
                     draw_doc(p, res, text_x, ty + 6)
                     ty += 6 + res.size().height()
                 if not picture.isNull():
-                    top = ry + 22 + max(54.0, ty - ry - 22) + 18
                     shot_w, shot_h = shot_box(picture)
+                    # اللقطة ملتصقة بقاع البطاقة: بطاقة جارة أطول
+                    # نصًا (خطوط Windows) لا تترك فراغًا تحتها.
+                    top = ry + card_h - 18 - shot_h
                     target = QRectF(x + (col_w - shot_w) / 2, top,
                                     shot_w, shot_h)
                     clip = QPainterPath()
