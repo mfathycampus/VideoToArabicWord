@@ -14,8 +14,10 @@
 * إشارة بلا توقيت صالح تُسقط؛ بلا إشارات صالحة لا نص مخترعًا.
 * كل إشارة تمر بتنقية الخصوصية نفسها (أسرار/أرقام دائمًا، أسماء عند
   تفعيل الإخفاء) قبل أن تصل خطة أو مخرجًا.
-* مع كلام مسموع حقيقي: الكلام هو الأساس، والترجمة تملأ فجوات الصمت
-  فقط ولا تكرر ما قيل في نافذتها الزمنية.
+* مع كلام مسموع حقيقي: الكلام هو الأساس، والترجمة تملأ فجوات الصمت،
+  والإشارة المختلفة عما قيل في نافذتها الزمنية تدخل مرة واحدة —
+  فهي محتوى مصدر حقيقي لا يُهمل لمجرد التداخل (W32). ما يطابق
+  الكلام المتداخل أو يعيد أغلبه لا يُكرَّر.
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ from config.schemas import AudioSegment, TranscriptionResult
 from utils.logger import logger
 
 #: تُرفع عند تغيير ما تنتجه هذه الوحدة فيبطل كاش تفريغ قديم صامت.
-EMBEDDED_SUBTITLES_ALGORITHM = "1.0.0"
+EMBEDDED_SUBTITLES_ALGORITHM = "1.1.0"
 
 #: ترميزات ترجمة نصية يحوّلها ffmpeg إلى SRT بلا OCR.
 TEXT_SUBTITLE_CODECS = frozenset({
@@ -208,8 +210,34 @@ def cues_to_transcript(cues, info: dict, *, language: str = "",
                 **info})
 
 
+_ARABIC_MARKS = re.compile(r"[ً-ٰٟـ]")
+_ARABIC_UNIFY = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي",
+                               "ة": "ه", "ؤ": "و", "ئ": "ي"})
+
+
 def _norm_text(text: str) -> str:
-    return _WS.sub(" ", re.sub(r"[^\w\s]", " ", (text or "").lower())).strip()
+    text = _ARABIC_MARKS.sub("", (text or "").lower())
+    text = text.translate(_ARABIC_UNIFY)
+    return _WS.sub(" ", re.sub(r"[^\w\s]", " ", text)).strip()
+
+
+def _cue_repeats_speech(cue_norm: str, spoken_norm: str) -> bool:
+    """إشارة تعيد الكلام المتداخل معها — لا تُضاف ثانية.
+
+    مطابقة حرفية بعد التنقية، أو أغلب كلمات الإشارة (70٪+) موجودة في
+    الكلام المتداخل: ترجمةٌ هي نص الكلام نفسه بصياغة قريبة. إشارة
+    مختلفة المحتوى (W32) نسبتها أدنى بكثير فتدخل.
+    """
+    if not cue_norm or not spoken_norm:
+        return False
+    if cue_norm in spoken_norm or spoken_norm in cue_norm:
+        return True
+    cue_tokens = cue_norm.split()
+    if not cue_tokens:
+        return False
+    spoken_tokens = set(spoken_norm.split())
+    present = sum(1 for token in cue_tokens if token in spoken_tokens)
+    return present / len(cue_tokens) >= 0.7
 
 
 def merge_cues_into_speech(transcript: TranscriptionResult, cues,
@@ -217,10 +245,12 @@ def merge_cues_into_speech(transcript: TranscriptionResult, cues,
                            clip_start: float = 0.0,
                            clip_end: Optional[float] = None
                            ) -> TranscriptionResult:
-    """كلام حقيقي + ترجمة: الترجمة تملأ فجوات الصمت فقط، بلا ازدواج.
+    """كلام حقيقي + ترجمة مدمجة: بلا ازدواج وبلا إهمال محتوى.
 
-    إشارة تتداخل مقطع كلام وتعيد نصه (أو جزءًا منه) تُسقط؛ وإشارة في
-    فجوة بلا كلام تدخل بمصدرها المسمى في ``engine``.
+    إشارة في فجوة بلا كلام تدخل، وإشارة متداخلة زمنيًا مع كلام لكن
+    مختلفة عنه تدخل مرة واحدة (W32: علامات الترجمة غابت كلها لأن
+    التداخل وحده كان سبب إسقاط). ما يعيد نص الكلام المتداخل أو
+    أغلبه يُسقط فلا ازدواج. المصدر مسمى في ``engine``.
     """
     speech = [s for s in transcript.segments
               if (s.text_clean or s.text_raw or "").strip()]
@@ -230,6 +260,7 @@ def merge_cues_into_speech(transcript: TranscriptionResult, cues,
             anonymize=anonymize, clip_start=clip_start, clip_end=clip_end)
         return built if built is not None else transcript
     added: list[AudioSegment] = []
+    gap_added = 0
     for start, end, text in _scrub_cues(cues, anonymize=anonymize):
         if end <= clip_start or (clip_end is not None
                                  and start >= clip_end):
@@ -244,12 +275,12 @@ def merge_cues_into_speech(transcript: TranscriptionResult, cues,
         if overlapping:
             spoken = _norm_text(" ".join(
                 s.text_clean or s.text_raw for s in overlapping))
-            cue_norm = _norm_text(text)
-            # تداخل زمني مع كلام: لا نضيف — الكلام المسموع هو المصدر،
-            # وإضافة الترجمة فوقه ازدواج أو ترجمة لغة أخرى تلوّث النص.
-            if cue_norm and (cue_norm in spoken or spoken in cue_norm
-                             or overlapping):
+            # التداخل وحده ليس ازدواجًا (W32): تُسقط الإشارة فقط إن
+            # أعادت الكلام المتداخل؛ المختلفة عنه محتوى مصدر يدخل.
+            if _cue_repeats_speech(_norm_text(text), spoken):
                 continue
+        else:
+            gap_added += 1
         added.append(AudioSegment(id=0, start=round(start, 3),
                                   end=round(end, 3),
                                   text_raw=text, text_clean=text))
@@ -265,6 +296,8 @@ def merge_cues_into_speech(transcript: TranscriptionResult, cues,
     transcript.full_text_raw = full
     transcript.full_text_clean = full
     engine = dict(transcript.engine or {})
-    engine["embedded_subtitles"] = {**info, "gap_cues_added": len(added)}
+    engine["embedded_subtitles"] = {
+        **info, "cues_added": len(added), "gap_cues_added": gap_added,
+        "overlapping_cues_added": len(added) - gap_added}
     transcript.engine = engine
     return transcript
