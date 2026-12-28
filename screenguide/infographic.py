@@ -647,6 +647,12 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
                 p.setPen(QPen(QColor(LINE), 1))
                 p.setBrush(QColor("#ffffff"))
                 p.drawRoundedRect(rect, 22, 22)
+                # قصّ محتوى البطاقة كله على حدودها: لا حبر يفيض
+                # لخلفية الصفحة مهما اختلفت خطوط المنصة.
+                p.save()
+                card_clip = QPainterPath()
+                card_clip.addRoundedRect(rect, 22, 22)
+                p.setClipPath(card_clip)
                 # الرقم
                 disc_x = x + col_w - 24 - 54 if ar else x + 24
                 p.setPen(Qt.PenStyle.NoPen)
@@ -691,6 +697,7 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
                     p.setPen(QPen(QColor(LINE), 1))
                     p.setBrush(Qt.BrushStyle.NoBrush)
                     p.drawRoundedRect(target, 16, 16)
+                p.restore()
         elif kind == "outcome":
             oy = payload
             rect = QRectF(pad_x, oy, W - 2 * pad_x, h)
