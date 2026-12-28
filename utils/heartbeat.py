@@ -207,7 +207,7 @@ class HeartbeatRecorder:
         return clean
 
     def _read_rows(self) -> list[dict]:
-        rows = []
+        rows: list[dict] = []
         try:
             lines = self.path.read_text(encoding="utf-8").splitlines()
         except Exception:  # noqa: BLE001
