@@ -1459,6 +1459,13 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         except Exception as exc:
             if not self.config.application.keep_temp_on_error:
                 self._cleanup_temp(getattr(job, "job_dir", None))
+            try:
+                from utils.heartbeat import recorder
+                stage = getattr(getattr(job, "state", None), "stage", None)
+                recorder().step_failed(
+                    getattr(stage, "value", "document"), exc)
+            except Exception:  # noqa: BLE001 — النبض لا يحجب الخطأ الأصلي
+                pass
             job.fail(f"{type(exc).__name__}: {exc}")
             logger.exception("فشل الـ pipeline")
             raise

@@ -34,7 +34,7 @@ def _frame(tmp_path: Path, name: str) -> Path:
 
 def _kf(filename, **kw):
     base = dict(filename=filename, sensitive=[], redaction_failed=False,
-                ocr_inconclusive=False, redactions={})
+                ocr_inconclusive=False, redactions={"name": 1})
     base.update(kw)
     return SimpleNamespace(**base)
 

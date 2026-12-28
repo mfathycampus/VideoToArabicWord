@@ -664,3 +664,7 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
         if stamp_gate:
             frame.gate_checksum = digest
     return GateResult(checked, withheld)
+
+
+#: اسم قائم في main لصناديق قيمة الاسم الموسوم بدور
+labelled_name_boxes = labelled_name_value_boxes

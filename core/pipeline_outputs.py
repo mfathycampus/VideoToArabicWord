@@ -975,7 +975,8 @@ class OutputsMixin:
             kf for kf in keyframes
             if not getattr(kf, "sensitive", None)
             and not getattr(kf, "redaction_failed", False)
-            and not getattr(kf, "ocr_inconclusive", False)]
+            and not getattr(kf, "ocr_inconclusive", False)
+            and (getattr(kf, "redactions", None) or {})]
         if not exportable:
             self._masking_review_done = True
             return True
@@ -1026,16 +1027,33 @@ class OutputsMixin:
         if not frames and images_dir:
             from types import SimpleNamespace
 
-            frames = [SimpleNamespace(
-                filename=path.name, sensitive=[],
-                redaction_failed=False, ocr_inconclusive=False,
-                redactions={})
-                for path in sorted(Path(images_dir).glob("*.jpg"))]
-            frames += [SimpleNamespace(
-                filename=path.name, sensitive=[],
-                redaction_failed=False, ocr_inconclusive=False,
-                redactions={})
-                for path in sorted(Path(images_dir).glob("*.png"))]
+            manifest = {}
+            manifest_path = Path(images_dir) / "keyframes.json"
+            if manifest_path.is_file():
+                try:
+                    import json as _json
+
+                    entries = _json.loads(
+                        manifest_path.read_text(encoding="utf-8"))
+                    if isinstance(entries, dict):
+                        entries = entries.get("keyframes", [])
+                    manifest = {
+                        str(e.get("filename", "")): e
+                        for e in entries if isinstance(e, dict)}
+                except Exception:               # noqa: BLE001
+                    manifest = {"_unreadable": {"redactions": {"x": 1}}}
+            frames = []
+            for pattern in ("*.jpg", "*.png"):
+                for path in sorted(Path(images_dir).glob(pattern)):
+                    entry = manifest.get(path.name, {})
+                    frames.append(SimpleNamespace(
+                        filename=path.name,
+                        sensitive=entry.get("sensitive") or [],
+                        redaction_failed=bool(
+                            entry.get("redaction_failed")),
+                        ocr_inconclusive=bool(
+                            entry.get("ocr_inconclusive")),
+                        redactions=entry.get("redactions") or {}))
         return self._require_masking_review(frames, Path(images_dir))
 
     def _build_plan(self, transcript, keyframes, video_path, metadata, emit,

@@ -62,7 +62,7 @@ def test_no_review_no_output(tmp_path):
         sensitive = []
         redaction_failed = False
         ocr_inconclusive = False
-        redactions = {}
+        redactions = {"name": 1}
 
     with pytest.raises(MaskingGateError):
         _Obj()._require_masking_review([_Kf()], tmp_path)
