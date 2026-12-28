@@ -514,9 +514,9 @@ async function calibrate(code, unitsUsed, cost) {
   if (!minutes || minutes <= 0) return;
   const upm = Math.ceil(unitsUsed / minutes);
   if (!confirm("استُهلك " + unitsUsed + " نقطة لـ" + minutes + " دقيقة، أي " + upm +
-               " نقطة للدقيقة.\\nتكلفتك الفعلية ≈ " + (cost / minutes).toFixed(3) +
-               " ر.س لكل دقيقة فيديو.\\nتطبيق " + upm + " نقطة للدقيقة؟ " +
-               "(عايِر قبل البيع: أرصدة العملاء الحالية ستُعرض بالوحدة الجديدة)")) return;
+               " نقطة للدقيقة.\\nمؤشر الاستهلاك ≈ " + (cost / minutes).toFixed(3) +
+               " وحدة لكل دقيقة فيديو.\\nتطبيق " + upm + " نقطة للدقيقة؟ " +
+               "(تنبيه: أرصدة العملاء الحالية ستُعرض بالوحدة الجديدة)")) return;
   try { await api("/admin/config", {units_per_minute: upm}); }
   catch (err) { alert(err.message); }
   loadCodes();
@@ -577,6 +577,43 @@ if (token()) loadCodes();
 
 
 // صفحات للعميل: النص مسودّة عملية وتحتاج مراجعة قانونية قبل الاعتماد.
+
+// هيكل دخول فقط: لا يحوي صفحة الإدارة ولا بياناتها. بعد إدخال الرمز
+// تُجلب الصفحة الكاملة من /admin/page باعتماد Bearer، فلا تصل أي
+// تفاصيل داخلية لزائر بلا رمز.
+const ADMIN_SHELL = `<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>إدارة معين</title><style>
+body{font-family:system-ui,"Segoe UI",Tahoma,sans-serif;max-width:520px;
+margin:48px auto;padding:0 18px;color:#14231f;background:#fafaf7}
+.card{background:#fff;border:1px solid #dde5e1;border-radius:12px;padding:20px}
+input{width:100%;box-sizing:border-box;padding:10px;margin:8px 0}
+button{padding:10px 18px}.msg{margin-top:10px;color:#8a3324}
+</style></head><body><div class="card"><h1>إدارة معين</h1>
+<label for="token">رمز الإدارة</label>
+<input id="token" type="password" autocomplete="current-password">
+<button onclick="enterAdmin()">دخول</button><div class="msg" id="msg"></div></div>
+<script>
+async function enterAdmin() {
+  const input = document.getElementById("token");
+  const value = input.value.trim() || localStorage.getItem("vtaw_admin") || "";
+  const msg = document.getElementById("msg");
+  if (!value) { msg.textContent = "أدخل رمز الإدارة."; return; }
+  msg.textContent = "جارٍ التحقق…";
+  try {
+    const response = await fetch("/admin/page", {
+      headers: {"authorization": "Bearer " + value},
+    });
+    if (!response.ok) throw new Error("رمز الإدارة غير صحيح.");
+    localStorage.setItem("vtaw_admin", value);
+    const html = await response.text();
+    document.open(); document.write(html); document.close();
+  } catch (err) { msg.textContent = err.message; }
+}
+if (localStorage.getItem("vtaw_admin")) enterAdmin();
+</script></body></html>`;
+
 const PAGE_STYLE = `body{font-family:system-ui,"Segoe UI",Tahoma,sans-serif;max-width:760px;
 margin:32px auto;padding:0 18px;line-height:1.9;color:#14231f;background:#fafaf7}
 h1{font-size:24px}h2{font-size:18px;margin-top:28px}li{margin:4px 0}
@@ -614,19 +651,19 @@ const TERMS_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 <title>شروط الاستخدام — معين</title><style>${PAGE_STYLE}</style><body>
 <h1>شروط الاستخدام</h1>
 <h2>الترخيص</h2>
-<ul><li>الكود شخصي ومرتبط بعدد محدد من الأجهزة بحسب باقتك، ولا يجوز مشاركته أو بيعه.</li>
+<ul><li>الكود شخصي ومرتبط بعدد محدد من الأجهزة بحسب باقتك، ولا يجوز مشاركته أو نقله لغيرك.</li>
 <li>باقة «تجربة» تضيف علامة مائية على المخرجات، أيًّا كانت مدّتها.</li></ul>
 <h2>رصيد «المُدار»</h2>
 <ul><li>يُخصم الرصيد بحسب الاستهلاك الفعلي، ويُعرض لك داخل التطبيق وفي سجلّ الاستهلاك.</li>
 <li>الطلب الذي يرفضه المزوّد لا يُخصم؛ وإن انقطع الاتصال بعد إرسال الطلب فقد يُخصم بالتقدير لأن الاستهلاك قد يكون تمّ. ويُحفظ ما أُنجز من المعالجة لتكمله بعد تجدد الدقائق.</li>
 <li>الرصيد صالح ما دام الكود ساريًا، ويتجدد بحسب موعد تجدد الدقائق، وينتهي بانتهاء الكود.</li>
-<li>الرصيد المستهلك لا يُسترد. ولا يُصرف نقدًا.</li></ul>
+<li>الرصيد المستهلك لا يُسترد. ولا يُحوَّل إلى مقابل آخر.</li></ul>
 <h2>الاستخدام المقبول</h2>
 <p>التزم بسياسة الاستخدام المقبول لدى مزوّد المعالجة، ولا تعالج محتوى غير قانوني أو تنتهك به
 خصوصية الآخرين. لك أن تتحقق من موافقة المشاركين في تسجيلاتك.</p>
 <h2>التوفّر والمسؤولية</h2>
 <p>نبذل جهدنا لاستمرار الخدمة لكنها تُقدَّم كما هي ودون ضمان دقة الصياغة؛ راجع
-المستند قبل اعتماده. قد تتوقف الخدمة المُدارة مؤقتًا للصيانة أو لحدود الإنفاق.</p>
+المستند قبل اعتماده. قد تتوقف الخدمة المُدارة مؤقتًا للصيانة أو لحدود تشغيلية.</p>
 </body></html>`;
 
 // 1.22.4: لا إطارات ولا صور ولا سكربتات خارجية ولا تضمين في موقع آخر. حتى إن
@@ -2140,10 +2177,10 @@ async function route(request, env, ctx) {
       return page(TERMS_PAGE, env);
     }
 
-    // صفحة الإدارة: تُخدَم بلا رمز (لا تحوي شيئًا)، والرمز يُطلب داخلها
-    // ويُرسَل مع كل نداء. فصلها عن الـAPI يجعل فتحها من الجوال ممكنًا.
+    // صفحة الإدارة الكاملة لا تُسلَّم بلا رمز؛ /admin هيكل دخول فقط،
+    // والهيكل يجلب /admin/page باعتماد Bearer بعد إدخال الرمز.
     if (request.method === "GET" && path === "/admin") {
-      return new Response(ADMIN_PAGE, {
+      return new Response(ADMIN_SHELL, {
         headers: { ...HTML_HEADERS, "cache-control": "no-store" },
       });
     }
@@ -2177,6 +2214,12 @@ async function route(request, env, ctx) {
             ? "رمز الإدارة غير صحيح."
             : "لم يُضبط ADMIN_TOKEN على الخادم بعد.",
         }, 401);
+      }
+
+      if (request.method === "GET" && path === "/admin/page") {
+        return new Response(ADMIN_PAGE, {
+          headers: { ...HTML_HEADERS, "cache-control": "no-store" },
+        });
       }
 
       if (request.method === "POST" && path === "/admin/codes") {

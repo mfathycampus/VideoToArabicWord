@@ -372,7 +372,7 @@ test("app_version من العميل: شكل رقم إصدار أو لا شيء",
 
 test("صفحة الإدارة تهرّب كل قيمة ولا تركّب الكود داخل onclick", async () => {
   const env = makeEnv();
-  const page = await call(env, "GET", "/admin");
+  const page = await call(env, "GET", "/admin/page", { admin: true });
   assert.equal(page.status, 200);
   assert.match(page.text, /const esc = /);
   for (const unsafe of ["'${row.code}'", '<td>${row.note || ""}</td>',
@@ -385,7 +385,7 @@ test("صفحة الإدارة تهرّب كل قيمة ولا تركّب الك�
 });
 
 test("دالة التهريب في الصفحة تعطّل الوسوم وعلامات الاقتباس", async () => {
-  const page = (await call(makeEnv(), "GET", "/admin")).text;
+  const page = (await call(makeEnv(), "GET", "/admin/page", { admin: true })).text;
   const source = page.match(/const ESC = [^\n]+\nconst esc = [^\n]+/)[0];
   const esc = new Function(source + "; return esc;")();
   assert.equal(esc(`<img src=x onerror="a('b')">&`),
@@ -403,6 +403,26 @@ test("صفحات HTML تحمل ترويسات تمنع التضمين وتحمي
     assert.match(csp, /frame-ancestors 'none'/, path);
     assert.equal(page.headers.get("x-frame-options"), "DENY", path);
     assert.ok(!page.text.includes('<script src="//x.io">'), path);
+  }
+});
+
+test("P-06: /admin بلا رمز هيكل دخول فقط وصفحة الإدارة بعد اعتماد", async () => {
+  const env = makeEnv();
+  const shell = await call(env, "GET", "/admin");
+  assert.equal(shell.status, 200);
+  assert.match(shell.text, /رمز الإدارة/);
+  for (const hidden of ["أكواد التفعيل", "cost_sar", "balance_usd",
+                        "usd_sar", "ر.س", "قبل البيع", "الأساسية 70"]) {
+    assert.ok(!shell.text.includes(hidden), hidden);
+  }
+  assert.equal((await call(env, "GET", "/admin/page")).status, 401);
+  const page = await call(env, "GET", "/admin/page", { admin: true });
+  assert.equal(page.status, 200);
+  assert.match(page.text, /أكواد التفعيل/);
+  assert.ok(!page.text.includes("ر.س") && !page.text.includes("قبل البيع"));
+  const terms = (await call(env, "GET", "/terms")).text;
+  for (const hidden of ["نقدًا", "حدود الإنفاق", "بيعه", "ريال", "ر.س"]) {
+    assert.ok(!terms.includes(hidden), hidden);
   }
 });
 
@@ -530,7 +550,7 @@ function runAdminPage(pageText, payload) {
 }
 
 test("سكربت صفحة الإدارة يُحلَّل ويعرض القيم العدائية نصًّا لا HTML", async () => {
-  const page = (await call(makeEnv(), "GET", "/admin")).text;
+  const page = (await call(makeEnv(), "GET", "/admin/page", { admin: true })).text;
   const hostile = '<img src=x onerror="alert(1)">';
   const { api, element, copied } = runAdminPage(page, {
     codes: [{
@@ -854,7 +874,7 @@ test("العملية الفاشلة لا تُسجَّل، وفشل السجلّ 
 });
 
 test("صفحة الإدارة تعرض السجلّ مهرّبًا", async () => {
-  const page = (await call(makeEnv(), "GET", "/admin")).text;
+  const page = (await call(makeEnv(), "GET", "/admin/page", { admin: true })).text;
   const { api, element } = runAdminPage(page, {
     codes: [], usage_totals: {}, managed_ready: false,
     log: [{ t: 1_700_000_000, action: "topup", code: "VTAW-A", detail: "<img src=x>" }],

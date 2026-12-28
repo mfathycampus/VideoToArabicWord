@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PY_DIRS = ("ui", "licensing", "document", "ai", "screenguide")
 FORBIDDEN = (
     "ريال",
+    "ر.س",
+    "دولار",
     "رقِّ باقتك",
     "رقِّ الباقة",
     "فعّل باقة مدفوعة",
@@ -19,39 +21,70 @@ FORBIDDEN = (
     "اشترك الآن",
     "ساعة إضافية (60 دقيقة) بـ",
 )
+# أسطح الخادم المكشوفة بلا اعتماد: هيكل دخول الإدارة والخصوصية والشروط.
+# صفحة الإدارة الكاملة لا تُسلَّم إلا من /admin/page بعد اعتماد Bearer،
+# ويُثبت ذلك اختبار الخادم سلوكيًا؛ هنا لا نعاملها سطح عميل.
+EXPOSED_SECTIONS = (
+    ("const ADMIN_SHELL", "const PAGE_STYLE", "server/worker.js ADMIN_SHELL"),
+    ("const PRIVACY_PAGE", "const TERMS_PAGE", "server/worker.js PRIVACY_PAGE"),
+    ("const TERMS_PAGE", "// 1.22.4:", "server/worker.js TERMS_PAGE"),
+)
+EXPOSED_NEEDLES = (
+    "الأساسية 70",
+    "الذكاء الاصطناعي 99",
+    "التعليمية والفرق 199",
+    "ريال",
+    "ر.س",
+    "دولار",
+    "سعر",
+    "شحن",
+    "تسعير",
+    "تكلفة",
+    "إنفاق",
+    "نقدًا",
+    "بيعه",
+    "قبل البيع",
+    " $",
+    "($",
+    "cost_sar",
+    "balance_usd",
+    "usd_sar",
+)
 
 
-def _customer_strings() -> list[tuple[str, str]]:
-    found: list[tuple[str, str]] = []
+def _hits() -> list[str]:
+    hits: list[str] = []
     for dirname in PY_DIRS:
         for path in sorted((ROOT / dirname).rglob("*.py")):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                    found.append((str(path.relative_to(ROOT)), node.value))
-    worker = ROOT / "server" / "worker.js"
-    text = worker.read_text(encoding="utf-8")
+                    for needle in FORBIDDEN:
+                        if needle in node.value:
+                            hits.append(
+                                f"{path.relative_to(ROOT)}: {needle} :: "
+                                f"{node.value[:120]}"
+                            )
+    text = (ROOT / "server" / "worker.js").read_text(encoding="utf-8")
+    # إصابات الخادم تُفشل مباشرة، لا تُعاد ترشيحها ضد قائمة أخرى.
     for needle in ("رقِّ باقتك", "اشحن رصيدك", "extra_hour_price_sar: 9"):
         if needle in text:
-            found.append(("server/worker.js", needle))
-    # صفحة الإدارة تُسلَّم بلا اعتماد، فهي سطح مكشوف لا داخلي محمي.
-    admin = text.split("const ADMIN_PAGE", 1)[1].split("const PAGE_STYLE", 1)[0]
-    for needle in ("الأساسية 70", "الذكاء الاصطناعي 99",
-                   "التعليمية والفرق 199", "ريال", "ر.س", "سعر",
-                   "شحن", "تسعير", "تكلفة", "إنفاق", " $", "($"):
-        if needle in admin:
-            found.append(("server/worker.js ADMIN_PAGE", needle))
-    return found
+            hits.append(f"server/worker.js: {needle}")
+    for start, end, label in EXPOSED_SECTIONS:
+        section = text.split(start, 1)[1].split(end, 1)[0]
+        for needle in EXPOSED_NEEDLES:
+            if needle in section:
+                hits.append(f"{label}: {needle}")
+    # بوابة تسليم صفحة الإدارة: الهيكل وحده بلا رمز، والصفحة بعد اعتماد.
+    if "return new Response(ADMIN_SHELL" not in text:
+        hits.append("server/worker.js: /admin لا يرجع هيكل الدخول")
+    if 'path === "/admin/page"' not in text:
+        hits.append("server/worker.js: لا مسار معتمد لصفحة الإدارة")
+    return hits
 
 
 def test_no_money_or_purchase_cta_in_customer_text() -> None:
-    hits = [
-        f"{path}: {needle} :: {value[:120]}"
-        for path, value in _customer_strings()
-        for needle in FORBIDDEN
-        if needle in value
-    ]
-    assert hits == []
+    assert _hits() == []
 
 
 def test_plan_details_hide_extra_hour_price() -> None:
