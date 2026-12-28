@@ -50,7 +50,13 @@ def _card_band(img):
     wide = white.sum(axis=1) > img.shape[1] * 0.3
     rows = np.flatnonzero(wide)
     assert len(rows), "لا بطاقات بيضاء في الصورة"
-    return white, int(rows[0]), int(rows[-1])
+    # أطول مقطع متصل هو البطاقات؛ بطاقة الشعار في الترويسة قد
+    # تتجاوز 30% عرضًا بخطوط Windows فلا تُحسب بطاقة خطوة.
+    breaks = np.flatnonzero(np.diff(rows) > 1)
+    starts = [rows[0], *rows[breaks + 1]]
+    ends = [*rows[breaks], rows[-1]]
+    top, bottom = max(zip(starts, ends), key=lambda se: se[1] - se[0])
+    return white, int(top), int(bottom)
 
 
 def _assert_layout(img, steps):
