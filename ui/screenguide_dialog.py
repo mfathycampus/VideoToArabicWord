@@ -45,6 +45,7 @@ from ui import theme
 from ui.dialogs import arabic_information, arabic_question, arabic_warning
 from ui.recording_dialog import _TaskWorker
 from utils.cancellation import CancellationToken
+from utils.heartbeat import heartbeat_action
 
 HINT = ("تنفّذ العمل بنفسك — على موقع في متصفّحك أو في أي برنامج على جهازك "
         "(Excel وOutlook ونظام نور وPowerSchool وإعدادات Windows…). كل نقرة تصبح "
@@ -289,6 +290,7 @@ class ScreenGuideDialog(QDialog):
         self._run(lambda cb: self._record(cb, guide, journey), self._on_recorded,
                   "جارٍ التجهيز لمتابعة الشاشة…")
 
+    @heartbeat_action('recording')
     def _record(self, progress, guide: Guide, journey: str):
         """على الخيط الخلفي: التسجيل، ثم إضافة الإجراء، ثم كتابة الدليل."""
         from screenguide import open_screen_recorder

@@ -13,6 +13,7 @@ from licensing.gate import Status, Verdict, evaluate, record_use
 from licensing.lease import LeaseError
 from licensing.signing import verify
 from licensing.state import StateStore
+from utils.heartbeat import heartbeat_action
 from utils.logger import logger
 
 _device: Optional[str] = None
@@ -346,6 +347,7 @@ def refresh_online(app_version: str = "") -> Verdict:
     return _install(renewed, app_version)
 
 
+@heartbeat_action('license')
 def activate(code: str, app_version: str = "") -> Verdict:
     """تفعيل بكود عبر الخادم."""
     lease_text = client.activate(code, machine_ids()[0], app_version,
@@ -394,6 +396,7 @@ def tier_of(lease) -> str:
     return tier
 
 
+@heartbeat_action('license')
 def activate_offline(lease_text: str, app_version: str = "") -> Verdict:
     """تفعيل بعقدٍ موقَّع يُلصَق نصًّا — لجهازٍ بلا إنترنت."""
     return _install(lease_text, app_version)

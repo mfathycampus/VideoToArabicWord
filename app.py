@@ -232,6 +232,15 @@ def main() -> int:
     from ui.a11y import install as _install_a11y
 
     app._a11y_filter = _install_a11y(app)
+    # مراقب تهنيجة الواجهة: نبض حلقة الأحداث وتسجيل stack عند التعليق.
+    from utils.ui_watchdog import install_ui_watchdog
+
+    install_ui_watchdog(app)
+    try:
+        from utils.heartbeat import recorder
+        recorder(APP_VERSION).step_started("startup")
+    except Exception:  # noqa: BLE001 — النبض لا يعطل الإقلاع
+        pass
     app.setApplicationName(APP_TITLE)
     app.setApplicationVersion(APP_VERSION)
     # حارس نسخة واحدة (Q22): الثانية تُعلم الأولى وتخرج بدل نسخة

@@ -52,6 +52,7 @@ from utils.fingerprints import (
 )
 from utils.format_labels import format_label
 from utils.frames import resolve_rotation_plan
+from utils.heartbeat import heartbeat_action
 from utils.logger import logger
 from utils.media_probe import extract_video_facts, probe_raw
 from utils.power import keep_awake
@@ -626,6 +627,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             unproven += 1
         return unproven
 
+    @heartbeat_action('rebuild')
     def rebuild_document(self, job_dir: Path,
                          output_path: Optional[Path] = None) -> Path:
         """يعيد توليد كل المخرجات المفعّلة من الخطة المحفوظة — ذرّيًا.
@@ -1210,6 +1212,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         JobManager(job_dir, state).persist()
 
 
+    @heartbeat_action('merge')
     def merge_documents(self, job_dirs: List[Path], output_path: Path,
                         title: str = "") -> Path:
         """يدمج مهامًّا منتهية في مستند واحد بفهرس وترقيم أشكال متصلين.
@@ -1429,6 +1432,13 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         except Exception as exc:
             if not self.config.application.keep_temp_on_error:
                 self._cleanup_temp(getattr(job, "job_dir", None))
+            try:
+                from utils.heartbeat import recorder
+                stage = getattr(getattr(job, "state", None), "stage", None)
+                recorder().step_failed(
+                    getattr(stage, "value", "document"), exc)
+            except Exception:  # noqa: BLE001 — النبض لا يحجب الخطأ الأصلي
+                pass
             job.fail(f"{type(exc).__name__}: {exc}")
             logger.exception("فشل الـ pipeline")
             raise
