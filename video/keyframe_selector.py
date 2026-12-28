@@ -40,6 +40,14 @@ from video.frame_quality import (
 )
 from video.scene_detector import Scene
 
+#: نسخة منطق اختيار اللقطات. تُرفع عند أي تغيير فيما يُختار أو
+#: يُرفض بالإعداد نفسه، وتُختم في keyframes.json عند الاستخراج.
+#: مخرج فارغ بلا هذا الختم (أو بختم أقدم) لا يُوثق به عند
+#: الاستئناف: PR #144 أضاف شبكة أمان الشرائح المربعة البسيطة بلا
+#: رفع نسخة، فبقي كاش فارغ سابق بنفس بصمة المرحلة يُعاد استعماله
+#: على v1.30.39 وخرج W38 بلا لقطات رغم الإصلاح (2026-12-29).
+KEYFRAME_SELECTION_ALGORITHM = "2.0.0"
+
 
 def effective_keyframe_limit(duration_seconds: float,
                              max_keyframes: int) -> int:

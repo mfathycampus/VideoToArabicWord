@@ -24,6 +24,7 @@ from core.job_state import Stage
 from utils.cancellation import CancellationToken
 from utils.heartbeat import heartbeat_action
 from utils.logger import logger
+from video.keyframe_selector import KEYFRAME_SELECTION_ALGORITHM
 from video.scene_detector import Scene
 
 #: أدنى مساحة حرّة قبل البدء — منقولة مع ``_validate_input``.
@@ -365,16 +366,46 @@ class MediaStagesMixin:
         logger.info(f"اكتُشف {len(scenes)} مشهد.")
         return scenes
 
+    def _stale_empty_keyframes(self, job) -> bool:
+        """مخرج لقطات فارغ محفوظ لا يحمل ختم نسخة الاختيار الحالية؟
+
+        الفارغ وحده موضع الشك: منطق اختيار أقدم قد رفض كل المشاهد
+        (W38: شرائح مربعة بسيطة)، وبصمة المرحلة لا تتغير بتغيّر
+        المنطق وحده فلا يكفي فحصها. غير الفارغ يُعاد استعماله كما
+        هو فلا يُمسّ خط الأساس الشغال، وفارغ مختوم بالنسخة
+        الحالية فارغ حقيقي (بلا محتوى) فلا حلقة إعادة استخراج.
+        """
+        try:
+            raw = job.load_artifact("keyframes")
+        except Exception:  # noqa: BLE001 — بيان تالف يُعاد استخراجه
+            logger.warning(
+                "بيان اللقطات المحفوظ غير مقروء — إعادة الاستخراج.")
+            return True
+        if raw.get("keyframes"):
+            return False
+        if raw.get("selection_algorithm") == KEYFRAME_SELECTION_ALGORITHM:
+            return False
+        logger.warning(
+            "لقطات محفوظة فارغة بلا ختم نسخة الاختيار الحالية — "
+            "إعادة الاستخراج بدل إعادة استعمال صفر قديم.")
+        return True
+
     def _stage_keyframes(self, job, video_path, metadata, scenes, images_dir,
                          cancel_token, emit, rotation_plan, clip: Optional[ClipRange] = None
                          ) -> List[KeyframeMetadata]:
         scenes_ref = job.state.artifacts.get("scenes")
         scenes_artifact_fp = scenes_ref.processing_fingerprint if scenes_ref else None
         keyframes_fp = self._stage_fp(Stage.KEYFRAMES, video_path, clip, scenes_artifact_fp)
-        if (job.is_stage_complete(Stage.KEYFRAMES)
-                and self._artifact_reusable(
-                    job, "keyframes", Stage.KEYFRAMES, video_path, clip,
-                    keyframes_fp, scenes_artifact_fp, emit=emit)):
+        reusable = (job.is_stage_complete(Stage.KEYFRAMES)
+                    and self._artifact_reusable(
+                        job, "keyframes", Stage.KEYFRAMES, video_path, clip,
+                        keyframes_fp, scenes_artifact_fp, emit=emit))
+        if reusable and self._stale_empty_keyframes(job):
+            # خطة/مستند بُنيا على صفر لقطات لا يُعاد استعمالهما ولو
+            # لم تتغير بصمة المرحلة: إسقاط ما بعد اللقطات معها.
+            job.invalidate_from(Stage.KEYFRAMES)
+            reusable = False
+        if reusable:
             raw = job.load_artifact("keyframes")
             keyframes = [KeyframeMetadata(**k) for k in raw["keyframes"]]
             # البايتات لا الأعلام: لقطة بُدّلت بالأصل بعد الفحص بنفس
@@ -440,6 +471,10 @@ class MediaStagesMixin:
                     if any(k.privacy_scanned for k in unscanned):
                         job.save_artifact("keyframes", "keyframes.json", json.dumps(
                             {"schema_version": "1.3",
+                             # إعادة فحص لا إعادة اختيار: الختم
+                             # الأصلي يبقى كما هو بلا ادّعاء جديد.
+                             "selection_algorithm":
+                                 raw.get("selection_algorithm"),
                              "keyframes": [k.model_dump() for k in keyframes]},
                             ensure_ascii=False, indent=2),
                             processing_fingerprint=keyframes_fp)
@@ -472,6 +507,7 @@ class MediaStagesMixin:
 
         job.save_artifact("keyframes", "keyframes.json", json.dumps(
             {"schema_version": "1.3",
+             "selection_algorithm": KEYFRAME_SELECTION_ALGORITHM,
              "keyframes": [k.model_dump() for k in keyframes]},
             ensure_ascii=False, indent=2),
             processing_fingerprint=keyframes_fp)
