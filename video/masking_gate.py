@@ -72,13 +72,20 @@ _EN_NAME_LABELS = (
     "contact", "coordinator", "administrator", "advisor", "assessor",
     "delivered by", "taught by", "led by", "moderator", "coach",
     "head of department", "department head", "dean", "guardian",
+    "written by", "edited by", "reviewed by", "approved by",
+    "checked by", "verified by", "uploaded by", "posted by",
+    "shared by", "assigned by", "graded by", "program director",
+    "academic advisor", "homeroom teacher", "subject teacher",
+    "instructors", "by", "lnstructor", "1nstructor", "instructer",
+    "instructorr",
+    "student's name", "teacher's name", "instructor(s)",
     "parent", "candidate", "examinee", "team lead", "supervisor name",
 )
 _EN_LABELLED_NAME = re.compile(
     r"[\(\[]?\b(?:" + "|".join(
         re.escape(x) for x in sorted(_EN_NAME_LABELS, key=len,
                                      reverse=True)) + r")"
-    r"[ \t]*(?P<colon>[:：|\-=—–/>»•;,\(\[\)\]]+(?:[ \t]*[:：|\-=—–/>»•;,\(\[\)\]]+)*)?[ \t]*"
+    r"[ \t]*(?P<colon>[:：|\-=—–/>»•;,\(\[\)\]،؛·~*#@'«»]+(?:[ \t]*[:：|\-=—–/>»•;,\(\[\)\]،؛·~*#@'«»]+)*)?[ \t]*"
     r"(?P<value>(?:[A-Z][A-Za-z'\-]*|[\u0600-\u06ff]{2,})"
     r"(?:[ \t]+(?:[A-Z][A-Za-z'\-]{1,}|[\u0600-\u06ff]{2,})){0,4})", re.I)
 #: كلمات ليست اسمًا ولو جاءت بعد وسم («Name: Required» حقل نموذج).
@@ -98,8 +105,8 @@ _AR_LABELLED_NAME = re.compile(
     r"\(?(?:المعلّم|المعلم|المعلّمة|المعلمة|معلم|معلمة|الطالب|الطالبة|"
     r"المحاضر|المحاضرة|المتحدث|المتحدثة|المقدم|المشارك|المشاركة|"
     r"المشرف|المشرفة|الموظف|الموظفة|المستخدم|الاسم|الأستاذ|الأستاذة|"
-    r"المدرس|المدرسة|المدرب|المدربة|المراقب|المراقبة|مراقب|المنسق|المنسقة|المسؤول|المسؤولة|المسئول|المسئولة|المرشد|المرشدة|المحاسب|المحاسبة|السكرتير|السكرتيرة|المترجم|المترجمة|الباحث|الباحثة|الخبير|الخبيرة|الضيف|الضيفة|المضيف|المضيفة|العميد|رئيس[ \t]+القسم|عميد[ \t]+الكلية|أمين[ \t]+المكتبة|الاستاذ|الاستاذة|اسم[ \t]+الطالب|اسم[ \t]+المعلم|"
-    r"اسم[ \t]+الطالبة|المدير|المديرة|المقدمة|ولي[ \t]+الأمر)\)?[ \t]*[:：|=—–/>»•;,(\[]*[ \t]*"
+    r"المدرس|المدرسة|المدرب|المدربة|المراقب|المراقبة|مراقب|المنسق|المنسقة|المسؤول|المسؤولة|المسئول|المسئولة|المرشد|المرشدة|المحاسب|المحاسبة|السكرتير|السكرتيرة|المترجم|المترجمة|الباحث|الباحثة|الخبير|الخبيرة|الضيف|الضيفة|المضيف|المضيفة|العميد|رئيس[ \t]+القسم|عميد[ \t]+الكلية|أمين[ \t]+المكتبة|الاستاذ|الاستاذة|إعداد|تقديم|إشراف|اعتماد|مراجعة|تحرير|بواسطة|أعدّه|أعده|قدمه|قدّمه|المعلم/ة|المنسق/ة|المسوول|من[ \t]+إعداد|مشرف[ \t]+المادة|منسق[ \t]+المادة|مشرفة[ \t]+المادة|وكيل[ \t]+شؤون[ \t]+الطلاب|الأخصائية[ \t]+الاجتماعية|المنسقه|اسم[ \t]+الطالب|اسم[ \t]+المعلم|"
+    r"اسم[ \t]+الطالبة|المدير|المديرة|المقدمة|ولي[ \t]+الأمر)\)?[ \t]*[:：|=—–/>»•;,،؛·~*#@(\[]*[ \t]*"
     r"(?P<value>(?:[دأ]\.|[؀-ۿ]{2,}|[A-Z][A-Za-z]{1,})(?:[ \t]+(?:[؀-ۿ]{2,}|[A-Z][A-Za-z]{1,})){0,3})")
 _AR_NOT_NAME_VALUE = {
     "مطلوب", "اختياري", "لا", "يوجد", "غير", "معروف", "الحقل",
@@ -150,7 +157,7 @@ def _clean(text: str) -> str:
     text = text or ""
     for _ch in "\u00a0\u2009\u202f\u2007\u3000\u200b\u2060\u200e\u200f":
         text = text.replace(_ch, " ")
-    text = text.replace("\u0640", "").replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\u0640", "").replace(chr(34), " ").replace("\r\n", "\n").replace("\r", "\n")
     text = "".join(c for c in text
                    if not ("\u064b" <= c <= "\u0652" or c == "\u0670"))
     return _BIDI.sub("", unicodedata.normalize("NFC", text))
@@ -279,7 +286,7 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
                  r"المدرب|المدربة|المراقب|المراقبة|المحاضر|المحاضرة|"
                  r"المشرف|المشرفة|المدير|المديرة|الطالب|الطالبة|"
                  r"الموظف|الموظفة|المشارك|المشاركة|المتحدث|المتحدثة|"
-                 r"المقدم|المستخدم|الاسم|المنسق|المنسقة|المسؤول|المسؤولة|المسئول|المسئولة|المرشد|المرشدة|معلم|معلمة|مراقب|المقدمة|الاستاذ|الاستاذة|المسئول|"
+                 r"المقدم|المستخدم|الاسم|المنسق|المنسقة|المسؤول|المسؤولة|المسئول|المسئولة|المرشد|المرشدة|معلم|معلمة|مراقب|المقدمة|الاستاذ|الاستاذة|المسئول|إعداد|تقديم|إشراف|اعتماد|مراجعة|تحرير|بواسطة|أعدّه|أعده|قدمه|قدّمه|المعلم/ة|المنسق/ة|المسوول|من[ \t]+إعداد|مشرف[ \t]+المادة|منسق[ \t]+المادة|مشرفة[ \t]+المادة|الأخصائية[ \t]+الاجتماعية|وكيل[ \t]+شؤون[ \t]+الطلاب|المعلم/ة|المنسق/ة|"
                  r"اسم[ \t]+الطالب|اسم[ \t]+المعلم|اسم[ \t]+الطالبة|"
                  r"ولي[ \t]+الأمر)"
                  r"[ \t]*[:：|=—–/>»•;,]?[ \t]*(?:\n[ \t]*){1,}"
@@ -366,8 +373,9 @@ def labelled_name_value_boxes(words) -> list:
         text = unicodedata.normalize("NFD", str(token).replace("\u0640", ""))
         text = "".join(ch for ch in text
                        if unicodedata.category(ch) != "Mn")
-        return unicodedata.normalize("NFC", text).strip(
-            ".,:;()[]|=-—–/>»•").casefold()
+        text = unicodedata.normalize("NFC", text).strip(
+            ".,:;()[]|=-—–/>»•،؛·~*#@…：").casefold()
+        return text.replace("(s", "").replace("/ة", "")
 
     split_words = []
     for _w in list(words or []):
@@ -401,6 +409,9 @@ def labelled_name_value_boxes(words) -> list:
         "المحاسب", "المحاسبة", "السكرتير", "السكرتيرة", "المترجم",
         "المترجمة", "الباحث", "الباحثة", "الخبير", "الخبيرة",
         "الضيف", "الضيفة", "المضيف", "المضيفة", "العميد",
+        "المعلم/ة", "المنسق/ة", "إعداد", "تقديم", "إشراف", "اعتماد", "مراجعة", "تحرير",
+        "وكيل", "أعدّه", "أعده", "قدمه", "قدّمه", "المسوول",
+        "بواسطة", "المنسقه", "المعلمه",
     }
     # مركّب عربي بترتيب بصري RTL: «اسم الطالب:» يظهر الطالب ثم اسم
     ar_compound = [(norm(a), norm(b)) for a, b in
@@ -410,7 +421,13 @@ def labelled_name_value_boxes(words) -> list:
                     ("الكلية", "عميد"), ("المكتبة", "أمين"),
                     ("ولي", "الأمر"), ("اسم", "الطالب"),
                     ("اسم", "الطالبة"), ("اسم", "المعلم"),
-                    ("رئيس", "القسم"), ("عميد", "الكلية"),
+                    ("رئيس", "القسم"), ("عميد", "الكلية"), ("مشرف", "المادة"),
+                    ("المادة", "مشرف"), ("منسق", "المادة"),
+                    ("المادة", "منسق"), ("مشرفة", "المادة"),
+                    ("مدير", "المدرسة"), ("رائد", "الفصل"),
+                    ("المعلم", "المسؤول"), ("الأخصائية", "الاجتماعية"), ("قائد", "المدرسة"),
+                    ("قائدة", "المدرسة"), ("المشرف", "التربوي"),
+                    ("المرشد", "الطلابي"), ("من", "إعداد"),
                     ("أمين", "المكتبة")]]
     ar_single = {norm(x) for x in ar_single}
     hard_stop = {"required", "optional", "none", "unknown", "enter",
@@ -429,6 +446,14 @@ def labelled_name_value_boxes(words) -> list:
                 break
             clean = norm(token)
             if not clean or clean in hard_stop or clean in ar_single:
+                break
+            if clean in ("شؤون", "الطلاب", "المادة", "المدرسة",
+                         "الكلية", "المكتبة", "التربوي", "الطلابي",
+                         "الاجتماعية", "الفصل", "القسم"):
+                continue
+            if not any(c.isalnum() for c in clean):
+                continue
+            if clean in {x for lab in en_labels for x in lab} and value:
                 break
             if clean in _NOT_NAME_VALUE or clean in _AR_NOT_NAME_VALUE:
                 # «Guide Ahmed»: تخطَّ اللقب وخذ الاسم؛ «Test Guide»
@@ -457,11 +482,11 @@ def labelled_name_value_boxes(words) -> list:
             label_len = 0
             is_ar = False
             raw = tokens[index]
-            colon = any(c in raw for c in ":：|-=—–/>»•;,")
+            colon = any(c in raw for c in ":：|-=—–/>»•;,،؛·~*#@\"'")
             # «Instructor:Test»/«Instructor|Ahmed»/«المعلم|أحمد» توكن
             # واحد بفاصل ملتصق: الصندوق كله + بقية القيمة يُطمس
-            sep = next((c for c in ":：|-=—–/>»•;,()[]" if c in raw), None)
-            if sep and not raw.rstrip(":：|-=—–/>»•;,()[]"):
+            sep = next((c for c in ":：|-=—–/>»•;,()[]،؛·~*#@…" if c in raw), None)
+            if sep and not raw.rstrip(":：|-=—–/>»•;,()[]،؛·~*#@…"):
                 sep = None
             if sep:
                 head, tail = raw.split(sep, 1)
@@ -496,7 +521,7 @@ def labelled_name_value_boxes(words) -> list:
                 for j in range(index, index + label_len))
             start = index + label_len
             while start < len(row) and tokens[start].strip() and all(
-                    c in ":：|-=—–/>»•;,()[]"
+                    c in ":：|-=—–/>»•;,()[]،؛·~*#@…"
                     for c in tokens[start].strip()):
                 colon = True
                 start += 1
@@ -511,12 +536,12 @@ def labelled_name_value_boxes(words) -> list:
                 before = [(w, t) for w, t in
                           zip(row[:index], tokens[:index])
                           if not (t.strip() and all(
-                              c in ":：|-=—–/>»•;,()[]"
+                              c in ":：|-=—–/>»•;,()[]،؛·~*#@…"
                               for c in t.strip()))]
                 sep_evidence = colon or len(before) < index or (
                     index + label_len == len(row) and 1 <= len(before) <= 4
                 ) or any(
-                    any(c in t for c in ":：|-=—–/>»•;,()[]")
+                    any(c in t for c in ":：|-=—–/>»•;,()[]،؛·~*#@…")
                     for t in tokens[:index + label_len])
                 if sep_evidence:
                     colon = True
@@ -527,7 +552,7 @@ def labelled_name_value_boxes(words) -> list:
                 before = [(w, t) for w, t in
                           zip(row[:index], tokens[:index])
                           if not (t.strip() and all(
-                              c in ":：|-=—–/>»•;,()[]"
+                              c in ":：|-=—–/>»•;,()[]،؛·~*#@…"
                               for c in t.strip()))]
                 if (2 <= len(before) <= 4 or (
                         len(before) == 1 and colon)) and not any(
@@ -580,7 +605,7 @@ def repair_labelled_names(path, words) -> list:
         "الأستاذة", "المدرس", "المدرسة", "المدرب", "المدربة",
         "المراقب", "المراقبة"}
     def _is_label(word):
-        text = str(word.get("text", "")).strip(".,:;()[]|=-—–/>»•").casefold()
+        text = str(word.get("text", "")).strip(".,:;()[]|=-—–/>»•،؛·~*#@…：").casefold()
         return text in label_tokens
     return [word for word in words
             if (str(word.get("text", "")), float(word.get("left", 0)),
