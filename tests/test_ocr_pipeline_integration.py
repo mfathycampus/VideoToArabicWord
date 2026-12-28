@@ -66,13 +66,12 @@ def test_ocr_enabled_calls_extract_text_and_persists_result(tmp_path, monkeypatc
 
     keyframe_names = {k["filename"] for k in saved["keyframes"]}
     keyframe_calls = [name for name in calls if name in keyframe_names]
-    # أربع قراءات لكل لقطة نهائية منذ تركيب C (2026-12-28): قراءة
-    # الفحص/التمويه الأولى، وإعادة قراءة بوابة التمويه وشريط الوسم
-    # بعد الطمس، وقراءة تركيب C عند باب المخرج حيث التفريغ
-    # المحاذي متاح، للتحقق أن لا بيان حساس بقي مقروءًا.
-    assert len(keyframe_calls) == 4 * len(saved["keyframes"]), (
+    # قراءتان لكل لقطة نهائية: فحص/تمويه أول، وقراءة تركيب C عند
+    # باب المخرج؛ بوابة main لا تعيد OCR على بايتات مثبتة الفحص
+    # (proven_ok_without_ocr) فلا قراءة زائدة بلا قيمة.
+    assert len(keyframe_calls) == 2 * len(saved["keyframes"]), (
         f"OCR لكل لقطة نهائية: نودي {len(keyframe_calls)} من "
-        f"{4 * len(saved['keyframes'])} — كل الاستدعاءات: {calls}")
+        f"{2 * len(saved['keyframes'])} — كل الاستدعاءات: {calls}")
 
 
 def test_ocr_enabled_but_tesseract_missing_does_not_break_pipeline(tmp_path, monkeypatch):
