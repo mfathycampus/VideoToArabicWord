@@ -152,15 +152,21 @@ def test_gate_clean_frame_passes_and_stamps_checksum(tmp_path):
             ocr_fn=_ocr_returning("Instructor: Test Person"))
 
 
-def test_gate_ocr_failure_blocks_fail_closed(tmp_path):
+def test_gate_ocr_failure_withholds_frame_fail_closed(tmp_path):
+    """تعذّر إعادة القراءة ليس تسريبًا مثبتًا: اللقطة وحدها تُحجب
+    (لقطة طُمس كل نصها تُقرأ فارغة)، والصرامة ترفع عند طلبها."""
     from core.exceptions import MaskingGateError
     from video.masking_gate import verify_final_frames
 
     frame = _frame(tmp_path)
     failed = SimpleNamespace(failed=True)
+    gate = verify_final_frames([frame], tmp_path,
+                               ocr_fn=lambda _p: failed)
+    assert gate.checked == 0 and gate.withheld == [frame]
     with pytest.raises(MaskingGateError):
         verify_final_frames([frame], tmp_path,
-                            ocr_fn=lambda _p: failed)
+                            ocr_fn=lambda _p: failed,
+                            on_unreadable="raise")
 
 
 # ------------------------------------------------------------- ocr_text

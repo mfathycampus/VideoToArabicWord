@@ -806,6 +806,11 @@ class MediaStagesMixin:
                 exit_bound, images_dir,
                 cancel_check=cancel_token.raise_if_cancelled,
                 known_readings=final_readings)
+            for kf in checked.withheld:
+                if "masking_gate_unreadable" not in kf.sensitive:
+                    kf.sensitive = list(kf.sensitive) + [
+                        "masking_gate_unreadable"]
+                kf.redaction_failed = True
             if checked:
                 logger.info(
                     f"بوابة التمويه: فُحصت {checked} لقطة نهائية "

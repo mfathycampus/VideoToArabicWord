@@ -957,9 +957,16 @@ class OutputsMixin:
             for kf in keyframes:
                 if getattr(kf, "ocr_text", ""):
                     kf.ocr_text = sanitize_ocr_text(kf.ocr_text)
-            verify_final_frames(keyframes, Path(images_dir),
-                                strict_missing=False,
-                                proven_ok_without_ocr=True)
+            gate = verify_final_frames(keyframes, Path(images_dir),
+                                       strict_missing=False,
+                                       proven_ok_without_ocr=True)
+            if gate.withheld:
+                withheld_ids = {id(k) for k in gate.withheld}
+                keyframes = [k for k in keyframes
+                             if id(k) not in withheld_ids]
+                self._plan_notes.append(
+                    f"privacy: بوابة التمويه حجبت {len(gate.withheld)} "
+                    "لقطة تعذّرت إعادة قراءتها بعد التمويه عن المستند")
         # بوابة Q5 (2026-12-28): واجهة «معين» نفسها في تسجيل شاشة
         # تلوث لا مشهد فعلي — لقطاتها تُحجب قبل أي تخطيط/إرسال/
         # نص شاشة، وتُسمى في ملاحظات الخطة؛ وكلها واجهة = منع.
