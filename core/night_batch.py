@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+from utils.heartbeat import heartbeat_action
+
 import os
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -181,6 +183,7 @@ class NightRunSummary:
         return base
 
 
+@heartbeat_action('batch')
 def run_night_batch(
         inbox: str | Path, output_dir: str | Path,
         config: Optional[AppConfig] = None, *,

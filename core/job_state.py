@@ -292,6 +292,11 @@ class JobManager:
         self.state.progress = STAGE_PROGRESS[stage][0]
         bind_job(self.state.job_id, stage.value)
         self._stage_started_at = time.monotonic()
+        try:
+            from utils.heartbeat import recorder
+            recorder().step_started(stage.value)
+        except Exception:  # noqa: BLE001 — النبض لا يعطل المعالجة
+            pass
         self.persist()
 
     def complete_stage(self, stage: Stage) -> None:
@@ -300,11 +305,17 @@ class JobManager:
         self.state.progress = STAGE_PROGRESS[stage][1]
         # مدة المرحلة جزء من عقد السجلّات (§25) ولم تكن تُسجَّل إطلاقًا
         started = getattr(self, "_stage_started_at", None)
+        elapsed = 0.0
         if started is not None:
             elapsed = time.monotonic() - started
             self.state.stage_seconds[stage.value] = round(elapsed, 1)
             logger.info(f"اكتملت المرحلة {stage.value} في {elapsed:.1f}s")
             self._stage_started_at = None
+        try:
+            from utils.heartbeat import recorder
+            recorder().step_completed(stage.value, elapsed)
+        except Exception:  # noqa: BLE001 — النبض لا يعطل المعالجة
+            pass
         self.persist()
 
     def stage_progress(self, stage: Stage, fraction: float) -> float:

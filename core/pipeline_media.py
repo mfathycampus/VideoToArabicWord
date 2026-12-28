@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from utils.heartbeat import heartbeat_action
+
 import hashlib
 import json
 import shutil
@@ -586,6 +588,7 @@ class MediaStagesMixin:
             return False, 0
         return True, 0
 
+    @heartbeat_action('ocr')
     def _run_ocr(self, keyframes: List[KeyframeMetadata], images_dir: Path,
                 cancel_token: CancellationToken, emit) -> None:
         """يستخرج نص الشاشة لكل لقطة (ADR جديد: OCR اختياري بـ Tesseract،

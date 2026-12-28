@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+from utils.heartbeat import heartbeat_action
+
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -439,6 +441,7 @@ class OutputsMixin:
             plan, transcript, keyframes, progress=report,
             cancel_token=cancel_token)
 
+    @heartbeat_action('translation')
     def _write_translations(self, transcript, output_docx: Path, job,
                             cancel_token=None, progress=None) -> None:
         """يترجم ملفّات الترجمة إلى اللغات المطلوبة — مخرج إضافي لا شرط.
@@ -607,6 +610,7 @@ class OutputsMixin:
         notes.append(note)
         self.last_notes = notes
 
+    @heartbeat_action('export')
     def _write_exports(self, plan, metadata, images_dir: Path,
                        base_path: Path, job,
                        docx_path: Optional[Path] = None,
@@ -732,6 +736,7 @@ class OutputsMixin:
             return stored == "timeline"
         return stored.startswith(expected)
 
+    @heartbeat_action('masking')
     def _withhold_sensitive(self, keyframes):
         kept = self._withhold_sensitive_inner(keyframes)
         # D-305: نص شاشة لقطة محجوبة آمنٌ يبقى للمستند متى فعّل

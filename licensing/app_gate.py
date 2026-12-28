@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+from utils.heartbeat import heartbeat_action
+
 import time
 from typing import Optional
 
@@ -346,6 +348,7 @@ def refresh_online(app_version: str = "") -> Verdict:
     return _install(renewed, app_version)
 
 
+@heartbeat_action('license')
 def activate(code: str, app_version: str = "") -> Verdict:
     """تفعيل بكود عبر الخادم."""
     lease_text = client.activate(code, machine_ids()[0], app_version,
@@ -394,6 +397,7 @@ def tier_of(lease) -> str:
     return tier
 
 
+@heartbeat_action('license')
 def activate_offline(lease_text: str, app_version: str = "") -> Verdict:
     """تفعيل بعقدٍ موقَّع يُلصَق نصًّا — لجهازٍ بلا إنترنت."""
     return _install(lease_text, app_version)

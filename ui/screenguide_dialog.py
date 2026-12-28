@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+from utils.heartbeat import heartbeat_action
+
 import shutil
 import uuid
 from pathlib import Path
@@ -289,6 +291,7 @@ class ScreenGuideDialog(QDialog):
         self._run(lambda cb: self._record(cb, guide, journey), self._on_recorded,
                   "جارٍ التجهيز لمتابعة الشاشة…")
 
+    @heartbeat_action('recording')
     def _record(self, progress, guide: Guide, journey: str):
         """على الخيط الخلفي: التسجيل، ثم إضافة الإجراء، ثم كتابة الدليل."""
         from screenguide import open_screen_recorder

@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+from utils.heartbeat import heartbeat_action
+
 import hashlib
 import json
 from pathlib import Path
@@ -43,6 +45,7 @@ class SpeakersMixin:
             json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
         ).hexdigest()
 
+    @heartbeat_action('speakers')
     def _stage_speakers(self, job, transcript: TranscriptionResult, video_path: Path,
                         temp_dir: Path, cancel_token, emit, allow_model_download: bool,
                         clip: Optional[ClipRange] = None

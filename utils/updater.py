@@ -21,6 +21,8 @@
 """
 from __future__ import annotations
 
+from utils.heartbeat import heartbeat_action
+
 import hashlib
 import json
 import os
@@ -103,6 +105,7 @@ class UpdateCheck:
         return f"أنت على أحدث إصدار ({self.current})."
 
 
+@heartbeat_action('update')
 def check_for_update(current: str = APP_VERSION,
                      timeout: float = DEFAULT_TIMEOUT,
                      opener=None) -> UpdateCheck:
