@@ -267,3 +267,27 @@ def test_review_images_any_extension_and_subdir(tmp_path):
     assert obj._require_review_for_images(tmp_path)
     assert sorted(seen) == ["a.jfif", "b.avif", "c.svg", "d.heic",
                             "e.png", "noext"]
+
+
+def test_nbsp_and_rtl_attached_and_single():
+    from video.masking_gate import sanitize_ocr_text, scan_final_text
+    for text in ("Instructor:\u00a0Zxqwv Blorp",
+                 "Instructor\u00a0Zxqwv Blorp",
+                 "المنسق:\u00a0زكسق وبلورب", "Contact Zxqwv",
+                 "المقدمة:\nزكسق وبلورب", "Instructor\n\n\nZxqwv Blorp",
+                 "المنسق زكسق وبلورب", "المنسقة:\nزكسق وبلورب",
+                 "زكسق وبلورب = المنسق",
+                 "Instructor: (Zxqwv Blorp)",
+                 "(Instructor) Zxqwv Blorp"):
+        assert scan_final_text(text), repr(text)
+        assert "Zxqwv" not in sanitize_ocr_text(text), repr(text)
+        assert "زكسق" not in sanitize_ocr_text(text), repr(text)
+    def boxes(texts):
+        words = [{"text": t, "left": i * 80, "top": 10, "width": 70,
+                  "height": 20, "line": (1, 1, 1)}
+                 for i, t in enumerate(texts)]
+        return [b["text"] for b in labelled_name_value_boxes(words)]
+    assert boxes(["Instructor\u00a0Zxqwv", "Blorp"])
+    assert boxes(["زكسق", "وبلورب", "=المنسق"])
+    assert boxes(["Instructor", "/Zxqwv", "Blorp"])
+    assert boxes(["Instructor", "//", ">>", "Zxqwv", "Blorp"])
