@@ -18,6 +18,67 @@ from utils.logger import logger
 from utils.timestamps import humanize_title
 
 
+def persist_masked_frame_manifest(images_dir: Path, frames) -> int:
+    """يحدّث ``keyframes.json`` ببصمات لقطات عدّلها تركيب C في مكانها.
+
+    تركيب C يكتب اللقطة المموّهة فوق ملفها، فبصمة البيان المحفوظة
+    قبل التمويه تصير بصمة بايتات لم تعد موجودة: بوابة التصدير
+    (``figure_is_safe``) تحجب اللقطة لعدم تطابق البصمة وتطهير
+    D-258 يحذف ملفها، بينما الخطة عدّتها شكلًا خارجًا — مستند
+    العميل ينقص لقطة مموهة سليمة وبوابة قبول
+    ``has_embedded_images`` تسقط (CI ubuntu 3.12 وحده يشغّلها،
+    PR #141). التحديث هنا بعد بوابة إعادة OCR النهائية فقط،
+    وبنفس نمط ``strip_referenced_images_in_place``: بصمة اليوم
+    وأعلام الفحص كما هي على كائن اللقطة. غياب البيان أو تلفه
+    لا يخترع إثباتًا — تبقى اللقطة محجوبة fail-closed.
+    يعيد عدد القيود المحدّثة.
+    """
+    frames = [kf for kf in frames
+              if not getattr(kf, "sensitive", None)
+              and not getattr(kf, "redaction_failed", False)]
+    if not frames:
+        return 0
+    manifest_path = Path(images_dir).parent / "keyframes.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        logger.warning(
+            "تركيب C: لا بيان لقطات لتحديث بصمات اللقطات المموّهة — "
+            "ستحجبها بوابة التصدير fail-closed.")
+        return 0
+    by_name = {Path(str(kf.filename)).name: kf for kf in frames}
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        updated = 0
+        for entry in payload.get("keyframes", []):
+            if not isinstance(entry, dict):
+                continue
+            kf = by_name.get(Path(str(entry.get("filename", ""))).name)
+            if kf is None:
+                continue
+            entry["checksum"] = str(getattr(kf, "checksum", "") or "")
+            entry["redactions"] = dict(getattr(kf, "redactions", {}) or {})
+            entry["privacy_scanned"] = bool(
+                getattr(kf, "privacy_scanned", False))
+            entry["redacted"] = bool(getattr(kf, "redacted", False))
+            entry["redaction_algorithm"] = str(
+                getattr(kf, "redaction_algorithm", "") or "")
+            entry["sensitive"] = list(getattr(kf, "sensitive", []) or [])
+            entry["redaction_failed"] = bool(
+                getattr(kf, "redaction_failed", False))
+            entry["ocr_inconclusive"] = bool(
+                getattr(kf, "ocr_inconclusive", False))
+            entry["purged_unproven"] = False
+            updated += 1
+        if updated:
+            atomic_write_text(manifest_path, json.dumps(
+                payload, ensure_ascii=False, indent=2))
+        return updated
+    except Exception as exc:                        # noqa: BLE001
+        logger.warning(
+            f"تركيب C: تعذّر تحديث بيان اللقطات المموّهة: {exc} — "
+            "ستحجبها بوابة التصدير fail-closed.")
+        return 0
+
+
 class OutputsMixin:
     # يملكها الصنف المضيف؛ تُعلَن هنا لفحص الأنواع (تعليقات أنواع بلا قيم، لا أثر لها وقت التشغيل).
     config: Any
@@ -1010,6 +1071,7 @@ class OutputsMixin:
             # كلها؛ وفشل قراءة/تركيب لقطة يحجبها لا يمرّرها.
             from video.ocr import is_available as _ocr_available
 
+            composite_modified: list = []
             if has_text and _ocr_available():
                 from core.glossary_store import split_terms
                 from video.allowlist_masking import (
@@ -1032,6 +1094,8 @@ class OutputsMixin:
                     if not spoken.strip():
                         continue
                     frame_path = Path(images_dir) / kf.filename
+                    before_digest = ""
+                    masked_lines = 0
                     try:
                         result = extract_text_and_words(frame_path)
                         if getattr(result, "failed", False):
@@ -1064,6 +1128,8 @@ class OutputsMixin:
                                    for tok in ocr_text.split()))
                         if not sensitive_signal:
                             continue
+                        before_digest = hashlib.sha256(
+                            frame_path.read_bytes()).hexdigest()[:16]
                         _kept, masked_lines = apply_composite_c_to_file(
                             frame_path, list(result[1] or []),
                             transcript=spoken, glossary=glossary)
@@ -1076,15 +1142,21 @@ class OutputsMixin:
                             "تركيب C: حُجبت لقطة %s لتعذر فحصها.",
                             kf.filename)
                         continue
-                    if masked_lines:
+                    # أي تغيّر بايتات — سطور مطموسة أو محو حبر وحده —
+                    # يبطل بصمة البيان المحفوظة، فيُسجَّل للتحديث بعد
+                    # بوابة إعادة OCR (وإلا حُجبت اللقطة وحُذفت).
+                    try:
+                        after_digest = hashlib.sha256(
+                            frame_path.read_bytes()).hexdigest()[:16]
+                    except OSError:
+                        kf.redaction_failed = True
+                        after_digest = before_digest
+                    if after_digest != before_digest:
+                        kf.checksum = after_digest
                         kf.redactions = dict(
                             getattr(kf, "redactions", {}) or {},
                             composite_c=masked_lines)
-                        try:
-                            kf.checksum = hashlib.sha256(
-                                frame_path.read_bytes()).hexdigest()[:16]
-                        except OSError:
-                            kf.redaction_failed = True
+                        composite_modified.append(kf)
             gate = verify_final_frames(keyframes, Path(images_dir),
                                        strict_missing=False,
                                        proven_ok_without_ocr=True)
@@ -1095,6 +1167,13 @@ class OutputsMixin:
                 self._plan_notes.append(
                     f"privacy: بوابة التمويه حجبت {len(gate.withheld)} "
                     "لقطة تعذّرت إعادة قراءتها بعد التمويه عن المستند")
+            # بصمات اللقطات التي عدّلها تركيب C تُحفظ في البيان بعد
+            # نجاح إعادة OCR عليها، وإلا حجبتها بوابة التصدير لعدم
+            # تطابق البصمة وحذفها التطهير رغم سلامتها (PR #141).
+            surviving = {id(k) for k in keyframes}
+            persist_masked_frame_manifest(
+                Path(images_dir),
+                [k for k in composite_modified if id(k) in surviving])
             # مراجعة بشرية قبل التصدير (تركيب C، D-404): اللقطات
             # بعد كل الطبقات تُعرض على الإنسان ويؤكد صراحة؛ رفض
             # أو تعذر في المسار التفاعلي = لا مخرج.
