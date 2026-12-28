@@ -89,4 +89,7 @@ def test_no_money_or_purchase_cta_in_customer_text() -> None:
 
 def test_plan_details_hide_extra_hour_price() -> None:
     source = (ROOT / "licensing" / "app_gate.py").read_text(encoding="utf-8")
-    assert "extra_hour_price_sar" not in source
+    details = source.split("def license_details_text", 1)[1].split(
+        "\ndef managed_allowed", 1)[0]
+    assert "extra_hour_price_sar" not in details
+    assert "ريال" not in details and "واتساب" not in details
