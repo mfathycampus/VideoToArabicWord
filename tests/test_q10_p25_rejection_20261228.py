@@ -224,3 +224,46 @@ def test_negative_text_bar_erased():
         glossary=set())
     assert _pixel(out, 300, 120) == (255, 255, 255)
     assert _pixel(out, 110, 105) == (255, 255, 255)
+
+
+def test_text_more_separators_and_labels():
+    from video.masking_gate import sanitize_ocr_text, scan_final_text
+    for text in ("Instructor / Zxqwv Blorp", "Instructor > Zxqwv Blorp",
+                 "Instructor » Zxqwv Blorp", "Instructor • Zxqwv Blorp",
+                 "Instructor; Zxqwv Blorp", "Instructor, Zxqwv Blorp",
+                 "Instructor (Zxqwv Blorp)", "Instructor [Zxqwv Blorp]",
+                 "Instructor:: Zxqwv Blorp", "Assigned to: Zxqwv Blorp",
+                 "Contact: Zxqwv Blorp", "Coordinator: Zxqwv Blorp",
+                 "Administrator: Zxqwv Blorp", "Advisor: Zxqwv Blorp",
+                 "Assessor: Zxqwv Blorp", "المنسق: زكسق وبلورب",
+                 "المسؤول: زكسق وبلورب", "المرشد: زكسق وبلورب",
+                 "المعلم / زكسق وبلورب"):
+        assert scan_final_text(text), text
+        assert "Zxqwv" not in sanitize_ocr_text(text), text
+        assert "زكسق" not in sanitize_ocr_text(text), text
+
+
+def test_text_next_line_all_labels():
+    from video.masking_gate import sanitize_ocr_text, scan_final_text
+    for text in ("Name:\nZxqwv", "Full name:\nZxqwv Blorp",
+                 "Instructor name:\nZxqwv", "الاسم:\nزكسق وبلورب",
+                 "اسم الطالب:\nزكسق", "ولي الأمر:\nزكسق وبلورب",
+                 "الموظف:\nزكسق وبلورب", "المشارك:\nزكسق وبلورب",
+                 "Instructor:\n\nZxqwv Blorp",
+                 "Instructor\nZxqwv Blorp"):
+        assert scan_final_text(text), text
+        assert "Zxqwv" not in sanitize_ocr_text(text), text
+        assert "زكسق" not in sanitize_ocr_text(text), text
+
+
+def test_review_images_any_extension_and_subdir(tmp_path):
+    (tmp_path / "sub").mkdir()
+    for name in ("a.jfif", "b.avif", "c.svg", "d.heic", "noext",
+                 "sub/e.png"):
+        (tmp_path / name).write_bytes(b"x")
+    seen = []
+    obj = _mixin(tmp_path, lambda paths, s: seen.extend(
+        Path(p).name for p in paths) or True)
+    assert obj._require_review_for_images(tmp_path)
+    assert sorted(seen) == ["a.jfif", "b.avif", "c.svg", "d.heic",
+                            "e.png", "noext"]

@@ -1062,13 +1062,11 @@ class OutputsMixin:
                     manifest = {"_unreadable": {"redactions": {"x": 1}}}
             frames = []
             for path in sorted(
-                    q for q in Path(images_dir).iterdir()
-                    if q.is_file() and q.suffix.lower() in (
-                        ".jpg", ".jpeg", ".png", ".webp", ".bmp",
-                        ".gif", ".tif", ".tiff")):
+                    q for q in Path(images_dir).rglob("*")
+                    if q.is_file() and q.name != "keyframes.json"):
                     entry = manifest.get(path.name, {})
                     frames.append(SimpleNamespace(
-                        filename=path.name,
+                        filename=str(path.relative_to(Path(images_dir))),
                         sensitive=entry.get("sensitive") or [],
                         redaction_failed=bool(
                             entry.get("redaction_failed")),

@@ -374,7 +374,7 @@ def _thin_stray_components(stray) -> "np.ndarray":
         fill = area / float(box_h * box_w)
         if fill < 0.35 or min(box_h, box_w) <= 3 or area < 400:
             erase_roots.add(root)
-        elif fill < 0.97 and box_h <= 90 and box_w >= 80:
+        elif fill < 0.97 and box_h <= 170 and box_w >= 40:
             # شريط نص سالب: كتلة صلبة بارتفاع سطر تحوي ثقوب
             # حروف بلون الخلفية — صندوقها كله يُمحى (P-25)
             erase_roots.add(root)
