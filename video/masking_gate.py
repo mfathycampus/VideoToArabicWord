@@ -83,7 +83,8 @@ _EN_NAME_LABELS = (
     "school counsellor", "faculty member", "research assistant",
     "lab technician", "course lead", "dean of students",
     "assistant principal", "guidance counselor", "homeroom",
-    "form tutor", "year head",
+    "form tutor", "year head", "head of school",
+    "deputy head", "subject lead",
     "student's name", "teacher's name", "instructor(s)",
     "parent", "candidate", "examinee", "team lead", "supervisor name",
 )
@@ -440,7 +441,10 @@ def labelled_name_value_boxes(words) -> list:
                     ("عضو", "هيئة"), ("مساعد", "المدير"),
                     ("مشرف", "تربوي"), ("معلمة", "المادة"),
                     ("نائب", "العميد"), ("نائب", "المدير"),
-                    ("وكيل", "الكلية"), ("رائد", "الفصل"),
+                    ("وكيل", "الكلية"), ("رائدة", "الصف"),
+                    ("مشرفة", "الصف"), ("أمينة", "مصادر"),
+                    ("محضرة", "المختبر"), ("مدير", "البرنامج"),
+                    ("منسقة", "المادة"), ("مديرة", "الشؤون"), ("رائد", "الفصل"),
                     ("المعلم", "المسؤول"), ("الأخصائية", "الاجتماعية"), ("قائد", "المدرسة"),
                     ("قائدة", "المدرسة"), ("المشرف", "التربوي"),
                     ("المرشد", "الطلابي"), ("من", "إعداد"),
@@ -648,7 +652,7 @@ def sanitize_ocr_text(text: str) -> str:
         nxt = i + 1
         while nxt < len(lines) and not lines[nxt].strip():
             nxt += 1
-        if (line.strip() and len(line.split()) <= 3
+        if (line.strip() and len(line.split()) <= 8
                 and nxt < len(lines)
                 and scan_final_text(line + "\n" + lines[nxt])):
             skip = nxt - i
