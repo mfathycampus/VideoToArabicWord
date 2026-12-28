@@ -132,15 +132,15 @@ def test_gate_clean_frame_passes_and_stamps_checksum(tmp_path):
     from video.masking_gate import verify_final_frames
 
     frame = _frame(tmp_path)
-    gate = verify_final_frames(
+    checked = verify_final_frames(
         [frame], tmp_path,
         ocr_fn=_ocr_returning("Introduction to Photosynthesis"))
-    assert gate.checked == 1 and gate.withheld == []
+    assert checked == 1
     assert frame.gate_checksum
     # ختم مطابق = لا إعادة قراءة في الجولة التالية.
     assert verify_final_frames(
         [frame], tmp_path,
-        ocr_fn=_ocr_returning("Instructor: Test Person")).checked == 0
+        ocr_fn=_ocr_returning("Instructor: Test Person")) == 0
     # تغيّر البايتات يبطل الختم فيُعاد الفحص ويُمنع التسريب.
     Image.new("RGB", (320, 180), (10, 10, 10)).save(
         tmp_path / frame.filename)
@@ -154,7 +154,7 @@ def test_gate_clean_frame_passes_and_stamps_checksum(tmp_path):
 
 def test_gate_ocr_failure_withholds_frame_fail_closed(tmp_path):
     """تعذّر إعادة القراءة ليس تسريبًا مثبتًا: اللقطة وحدها تُحجب
-    fail-closed، والصرامة ترفع عند طلبها (PR #139)."""
+    (لقطة طُمس كل نصها تُقرأ فارغة)، والصرامة ترفع عند طلبها."""
     from core.exceptions import MaskingGateError
     from video.masking_gate import verify_final_frames
 

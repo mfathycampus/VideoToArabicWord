@@ -338,16 +338,19 @@ def _proven_scanned(frame) -> bool:
         and not getattr(frame, "ocr_inconclusive", False))
 
 
-@dataclass
-class GateResult:
-    """نتيجة البوابة: مفحوصة فعليًا، ومحجوبة لتعذّر إعادة قراءتها."""
+class GateResult(int):
+    """عدد المفحوصة (int للمنادين القائمين) + المحجوبة لتعذّر قراءتها."""
 
-    checked: int = 0
-    withheld: list = None  # type: ignore[assignment]
+    withheld: list
 
-    def __post_init__(self):
-        if self.withheld is None:
-            self.withheld = []
+    def __new__(cls, checked: int = 0, withheld=None):
+        obj = super().__new__(cls, checked)
+        obj.withheld = list(withheld or [])
+        return obj
+
+    @property
+    def checked(self) -> int:
+        return int(self)
 
 
 def verify_final_frames(frames: Sequence, images_dir: Path, *,
@@ -392,7 +395,8 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                 "بوابة التمويه: Tesseract غير مثبّت — اللقطات المثبتة "
                 "الفحص والتمويه تُفحص بنصها المحفوظ ولا تُختم، وغير "
                 "المثبتة تبقى ممنوعة.")
-    result = GateResult()
+    checked = 0
+    withheld: list = []
     for frame in frames:
         if cancel_check is not None:
             cancel_check()
@@ -426,22 +430,24 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
             text, words = getattr(frame, "ocr_text", "") or "", []
             stamp_gate = False   # لا ختم بلا قراءة صورة فعلية
         else:
-            read = reader(path)
-            if getattr(read, "failed", False):
+            result = reader(path)
+            if getattr(result, "failed", False):
                 if on_unreadable == "raise":
                     raise MaskingGateError(
-                        f"بوابة التمويه: {KIND_AR['ocr_failed']} — اللقطة "
-                        f"{path.name} عند {stamp_label}. مُنع خروج المخرج "
-                        "حتى يُتحقق منها؛ أعد المعالجة على الملف نفسه.")
+                        f"بوابة التمويه: {KIND_AR['ocr_failed']} — "
+                        f"اللقطة {path.name} عند {stamp_label}. مُنع "
+                        "خروج المخرج حتى يُتحقق منها؛ أعد المعالجة "
+                        "على الملف نفسه.")
+                # تعذّر القراءة ليس تسريبًا مثبتًا: اللقطة وحدها
+                # تُحجب fail-closed ولا يسقط المخرج كله (PR #139).
                 logger.warning(
-                    "بوابة التمويه: تعذّرت إعادة قراءة اللقطة %s عند %s "
-                    "— حُجبت وحدها عن المخرج fail-closed.",
-                    path.name, stamp_label)
-                result.withheld.append(frame)
+                    "بوابة التمويه: تعذّرت إعادة قراءة %s عند %s — "
+                    "حُجبت وحدها عن المخرج.", path.name, stamp_label)
+                withheld.append(frame)
                 continue
-            text, words = read
+            text, words = result
         hits = scan_final_text(str(text), words)
-        result.checked += 1
+        checked += 1
         if hits:
             reasons = "؛ ".join(hit.reason_ar for hit in hits)
             logger.warning(
@@ -455,4 +461,4 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                 "في المصدر أو أعد المعالجة بعد إصلاح التمويه.")
         if stamp_gate:
             frame.gate_checksum = digest
-    return result
+    return GateResult(checked, withheld)
