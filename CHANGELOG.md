@@ -1,3 +1,7 @@
+## 1.30.39 — إصدار تلقائي (2026-12-28)
+
+- دمج PR #146: إصلاح W32 ترجمة soft subs
+
 ## 1.30.38 — إصدار تلقائي (2026-12-28)
 
 - Merge pull request #144 from mfathycampus/fix/w38-square-keyframes-20261228
