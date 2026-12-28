@@ -315,8 +315,7 @@ class DocumentGenerator:
         if is_trial() and not mark_docx_object(document):
             raise DocumentGenerationError(
                 "تعذّر وضع العلامة المائية المطلوبة لباقتك على المستند، "
-                "فلن يُسلَّم بلا علامة. أعد المحاولة، وإن تكرّر الأمر "
-                "رقِّ باقتك من https://getmaeen.com.")
+                "فلن يُسلَّم بلا علامة. أعد المحاولة.")
 
         fd, tmp_name = tempfile.mkstemp(
             dir=str(output_path.parent), suffix=".docx.tmp")

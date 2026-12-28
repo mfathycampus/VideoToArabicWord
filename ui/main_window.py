@@ -2639,19 +2639,13 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             self._set_source(dialog.result_path, audio_only=False)
 
     def _show_upgrade(self, feature: str) -> None:
-        """رسالة ترقية تسمّي الميزة والباقة وتفتح صفحة الباقات."""
+        """رسالة توفر الميزة في البيتا، بلا دعوة شراء أو فتح موقع."""
         from licensing import app_gate
         box = QMessageBox(self)
-        box.setWindowTitle("ترقية الباقة")
+        box.setWindowTitle("غير متاحة في النسخة التجريبية")
         box.setText(app_gate.upgrade_message(feature))
-        open_site = box.addButton("فتح getmaeen.com",
-                                  QMessageBox.ButtonRole.AcceptRole)
         box.addButton("إغلاق", QMessageBox.ButtonRole.RejectRole)
         box.exec()
-        if box.clickedButton() is open_site:
-            from PyQt6.QtCore import QUrl
-            from PyQt6.QtGui import QDesktopServices
-            QDesktopServices.openUrl(QUrl("https://getmaeen.com"))
 
     def open_screen_guide(self) -> None:
         """«سجّلني — دليل خطوة بخطوة»: نافذة التسجيل والمراجعة."""
@@ -2804,7 +2798,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             return self._night_blocked(
                 manual,
                 "باقتك الحالية لا تفتح الدفعات، فلم تعمل الدفعة "
-                "الليلية تلقائيًا. رقِّ الباقة أو أوقف التفعيل من "
+                "الليلية تلقائيًا. أوقف التفعيل من "
                 "«الدفعات الليلية».")
         if manual:
             if not self._license_allows_processing():
@@ -2895,8 +2889,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                     return self._night_blocked(
                         manual,
                         "رصيد دقائق المعالجة بالذكاء الاصطناعي لا "
-                        f"يكفي هذه الدفعة، فلن تبدأ.{detail} اشحن أو "
-                        "قلّل الملفات أو اختر المعالجة "
+                        f"يكفي هذه الدفعة، فلن تبدأ.{detail} قلّل الملفات أو اختر المعالجة "
                         "المحلية/بمفتاحك إن كانت باقتك تسمح.",
                         title="رصيد الدقائق لا يكفي")
         self._shutdown_complete = False
@@ -3421,7 +3414,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 self, "رصيد الدقائق لا يكفي",
                 "رصيد دقائق المعالجة بالذكاء الاصطناعي في باقتك لا "
                 f"يكفي هذه المهمة، فلن تبدأ ثم تنقطع في المنتصف.{detail} "
-                "اشحن ساعة إضافية إن كانت باقتك تسمح، أو قصّر المقطع، "
+                "قصّر المقطع أو انتظر تجدد الدقائق، "
                 "أو اختر المعالجة المحلية/بمفتاحك إن كانت باقتك تسمح.")
             return
         model_name = self.model_combo.currentData()
@@ -3825,69 +3818,24 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         box.activateWindow()
 
     def _topup_target(self, error: str):
-        """(نصّ الزرّ، الرابط أو ``""``) إن كان الفشل نفاد رصيد — 1.22.1.
+        """زر مراجعة حساب مزوّد العميل وحده عند E5403.
 
-        ‏E5403 رصيد حساب المزوّد (مفتاح الجهة): صفحة فوترته. ‏E5402 رصيد باقة
-        «معين المُدار»: صفحة الشحن إن ضُبطت، وإلا رسالة جاهزة تُنسخ للمزوّد.
+        نفاد دقائق معين المُدارة في البيتا لا يعرض طلب شراء أو شحن؛
+        يبقى حوار الخطأ العادي برسالة التجدد/المعالجة المحلية.
         """
         if "[E5403]" in error:
             from ai.providers import billing_url
             url = billing_url(self.config.rewrite)
-            return ("شحن الرصيد", url) if url else None
-        if "[E5402]" in error:
-            from licensing.keys import TOPUP_URL, TOPUP_WHATSAPP
-            if TOPUP_WHATSAPP:
-                from urllib.parse import quote
-                number = "".join(ch for ch in TOPUP_WHATSAPP if ch.isdigit())
-                return ("طلب الشحن عبر واتساب",
-                        # الكود والبصمة لا يدخلان رابطًا يُسجَّل عند
-                        # wa.me وفي سجل المتصفح؛ رسالة عامة فقط،
-                        # والتفاصيل بزر النسخ.
-                        f"https://wa.me/{number}?text={quote('السلام عليكم، أرغب في شحن رصيد «معين المُدار».')}")
-            if TOPUP_URL:
-                return ("شحن الرصيد", TOPUP_URL)
-            return ("نسخ طلب الشحن", "")
+            return ("مراجعة حساب المزوّد", url) if url else None
         return None
 
-    @staticmethod
-    def _topup_request() -> str:
-        """رسالة طلب الشحن: ما يحتاجه المزوّد ليشحن الكود الصحيح بلا أسئلة."""
-        from licensing import app_gate
-        ent = app_gate.entitlements()
-        price = ent.get("extra_hour_price_sar") or 0
-        extra = (f" ساعة إضافية (60 دقيقة) بـ{price} ريالات"
-                 if price else " شحن رصيد")
-        priority = ("\nدعم أولوية: باقة التعليمية والفرق."
-                    if ent.get("priority_support") else "")
-        return (f"السلام عليكم، أرغب في{extra} لمعين.\n"
-                f"الكود: {app_gate.current_code() or '—'}\n"
-                f"بصمة الجهاز: {app_gate.device_id()}{priority}")
-
     def _open_topup(self, url: str) -> None:
-        if url:
-            from PyQt6.QtCore import QUrl
-            from PyQt6.QtGui import QDesktopServices
-            QDesktopServices.openUrl(QUrl(url))
-            self.append_log(f"فُتحت صفحة شحن الرصيد: {url}")
+        if not url:
             return
-        from PyQt6.QtWidgets import QApplication
-
-        QApplication.clipboard().setText(self._topup_request())
-        # غير modal كحوار الخطأ نفسه (T-36): تأكيد النسخ لا يحبس
-        # الواجهة خلف إقرار.
-        box = QMessageBox(
-            QMessageBox.Icon.Information, "نُسخ طلب الشحن",
-            "نُسخ طلب الشحن (الكود وبصمة الجهاز). أرسله إلى مزوّد البرنامج، "
-            "وبعد الشحن اضغط «ابدأ المعالجة» على الملف نفسه.",
-            parent=self)
-        # زر عربي صريح: بلا addButton يعرض Qt زر OK بلغة النظام (D-313).
-        box.addButton("حسنًا", QMessageBox.ButtonRole.AcceptRole)
-        box.setModal(False)
-        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self._completion_box = box
-        box.show()
-        box.raise_()
-        box.activateWindow()
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl(url))
+        self.append_log(f"فُتحت صفحة حساب المزوّد: {url}")
 
     def on_cancelled(self) -> None:
         self.progress.setValue(0)

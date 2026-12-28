@@ -938,8 +938,8 @@ class RewritePanelMixin:
         self._emit_job_usage(minutes)
         self._refresh_header_credit()
         if minutes <= 0:
-            text = ("دقائق الذكاء الاصطناعي المتبقية: نفدت ✗ — اشحن الرصيد (يظهر زرّ «شحن الرصيد» "
-                    "عند بدء معالجة بلا رصيد).")
+            text = ("دقائق الذكاء الاصطناعي المتبقية: نفدت ✗ — تتجدد "
+                    "الدقائق في موعدها، ويمكنك المتابعة بالمعالجة المحلية.")
         elif minutes < LOW_CREDIT_MINUTES:
             text = (f"دقائق الذكاء الاصطناعي المتبقية: {format_credit_minutes(minutes)} "
                     "دقيقة ⚠ توشك على النفاد.")

@@ -93,6 +93,6 @@ def test_old_codes_stay_full_until_expiry():
 def test_upgrade_message_screen_guide_and_url():
     msg = upgrade_message("screen_guide")
     assert "سجّلني" in msg and "الذكاء الاصطناعي" in msg
-    assert "https://getmaeen.com" in msg
+    assert "https://getmaeen.com" not in msg and "رقِّ" not in msg
     assert "الأساسية" in upgrade_message("batch")
     assert "الأساسية" in upgrade_message("translation")

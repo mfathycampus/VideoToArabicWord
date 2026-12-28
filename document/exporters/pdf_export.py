@@ -435,8 +435,7 @@ def generate_pdf_only(plan, metadata, images_dir: Path, target_docx: Path,
             "LibreOffice (مجاني: https://www.libreoffice.org/download) أو "
             "Microsoft Word على هذا الجهاز — ولم يُوجد أيٌّ منهما، فلن "
             "يُسلَّم مستند Word بديلًا. ثبّت Microsoft Word أو LibreOffice "
-            "ثم أعد المعالجة، "
-            "أو رقِّ باقتك من https://getmaeen.com.")
+            "ثم أعد المعالجة.")
     if generator is None:
         from document.word_generator import DocumentGenerator
 
@@ -461,7 +460,6 @@ def generate_pdf_only(plan, metadata, images_dir: Path, target_docx: Path,
         raise PdfOnlyError(
             "تعذّر تحويل المستند إلى PDF (LibreOffice/Word لم يُنتج ملفًا)، "
             "فلن يُسلَّم مستند Word بديلًا لأن باقتك مخرجها PDF فقط. "
-            "تحقّق من تثبيت Microsoft Word أو LibreOffice ثم أعد المعالجة، "
-            "أو رقِّ باقتك من https://getmaeen.com.")
+            "تحقّق من تثبيت Microsoft Word أو LibreOffice ثم أعد المعالجة.")
     logger.info(f"مخرج PDF فقط: {produced}")
     return Path(produced)

@@ -167,9 +167,6 @@ def license_details_text(lease) -> str:
     if minutes:
         lines.append("دقائق المعالجة بالذكاء الاصطناعي شهريًا: "
                      f"{minutes}")
-    price = ent.get("extra_hour_price_sar") or 0
-    if price:
-        lines.append(f"الساعة الإضافية: {price} ريالات بطلب واتساب")
     if ent.get("priority_support"):
         lines.append("دعم الأولوية: متاح")
     if getattr(lease, "expires_at", 0):

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ast
-import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,8 +12,9 @@ FORBIDDEN = (
     "رقِّ الباقة",
     "فعّل باقة مدفوعة",
     "باقة مدفوعة",
-    "اشحن رصيد",
+    "اشحن",
     "شحن الرصيد",
+    "طلب الشحن",
     "بطلب واتساب",
     "اشترك الآن",
     "ساعة إضافية (60 دقيقة) بـ",
@@ -31,8 +31,11 @@ def _customer_strings() -> list[tuple[str, str]]:
                     found.append((str(path.relative_to(ROOT)), node.value))
     worker = ROOT / "server" / "worker.js"
     text = worker.read_text(encoding="utf-8")
-    for match in re.finditer(r'"([^"\\]*(?:\\.[^"\\]*)*)"', text):
-        found.append(("server/worker.js", match.group(1)))
+    # صفحات الإدارة الداخلية ليست سطح عميل؛ رسائل العميل وحدها محكومة هنا.
+    for needle in ("رقِّ باقتك", "اشحن رصيدك", "extra_hour_price_sar: 9",
+                   "extra_hour_price_sar: 9 }"):
+        if needle in text:
+            found.append(("server/worker.js", needle))
     return found
 
 

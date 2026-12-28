@@ -893,8 +893,8 @@ test("plan matrix: basic/managed flashcards, managed 2 devices/600, education lo
   const env = makeEnv();
   const cases = [
     ["solo", 2, 0, false, false, 0, false],
-    ["managed", 2, 600, false, false, 9, false],
-    ["education", 5, 1800, true, true, 9, true],
+    ["managed", 2, 600, false, false, 0, false],
+    ["education", 5, 1800, true, true, 0, true],
   ];
   for (const [tier, devices, minutes, scorm, guide, extra, priority] of cases) {
     const code = await newCode(env, { tier, max_devices: 1 });
@@ -931,13 +931,13 @@ test("device limits are independent and exact for every plan", async () => {
   }
 });
 
-test("extra hour topup adds exactly 60 and reports 9 SAR", async () => {
+test("extra hour topup adds exactly 60 and reports zero price in beta", async () => {
   const env = makeEnv();
   const code = await managedCode(env, 600);
   const r = await call(env, "POST", "/admin/topup",
     { admin: true, body: { code, minutes: 60, request_id: "extra-hour-1" } });
   assert.equal(r.data.credit_minutes, 660);
-  assert.equal(r.data.extra_hour_price_sar, 9);
+  assert.equal(r.data.extra_hour_price_sar, 0);
 });
 
 test("free plan: monthly ensure resets to target once per month", async () => {

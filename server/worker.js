@@ -609,7 +609,7 @@ const PRIVACY_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="ut
 <li>الصور لا تُرسَل في أي إعداد؛ الذي قد يُرسَل بموافقتك هو النص وحده.</li>
 <li>تجنّب معالجة تسجيلات فيها بيانات شخصية حساسة لأطراف لم توافق على ذلك.</li></ul>
 <h2>التواصل</h2>
-<p>لأي طلب يخصّ بياناتك راسلنا عبر القناة التي اشتريت منها الكود.\${CONTACT}</p>
+<p>لأي طلب يخصّ بياناتك راسلنا عبر قناة الدعم الرسمية.\${CONTACT}</p>
 </body></html>`;
 
 const TERMS_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
@@ -621,8 +621,8 @@ const TERMS_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 <li>باقة «تجربة» تضيف علامة مائية على المخرجات، أيًّا كانت مدّتها.</li></ul>
 <h2>رصيد «المُدار»</h2>
 <ul><li>يُخصم الرصيد بحسب الاستهلاك الفعلي، ويُعرض لك داخل التطبيق وفي سجلّ الاستهلاك.</li>
-<li>الطلب الذي يرفضه المزوّد لا يُخصم؛ وإن انقطع الاتصال بعد إرسال الطلب فقد يُخصم بالتقدير لأن الاستهلاك قد يكون تمّ. ويُحفظ ما أُنجز من المعالجة لتكمله بعد شحن الرصيد.</li>
-<li>الرصيد صالح ما دام الكود ساريًا، ويُرحَّل مع تجديد الاشتراك، وينتهي بانتهائه.</li>
+<li>الطلب الذي يرفضه المزوّد لا يُخصم؛ وإن انقطع الاتصال بعد إرسال الطلب فقد يُخصم بالتقدير لأن الاستهلاك قد يكون تمّ. ويُحفظ ما أُنجز من المعالجة لتكمله بعد تجدد الدقائق.</li>
+<li>الرصيد صالح ما دام الكود ساريًا، ويتجدد بحسب موعد تجدد الدقائق، وينتهي بانتهاء الكود.</li>
 <li>الرصيد المستهلك لا يُسترد. ولا يُصرف نقدًا.</li></ul>
 <h2>الاستخدام المقبول</h2>
 <p>التزم بسياسة الاستخدام المقبول لدى مزوّد المعالجة، ولا تعالج محتوى غير قانوني أو تنتهك به
@@ -740,11 +740,11 @@ function entitlementsFor(tier, stored = {}) {
       batch: true, translation: true, screen_guide: false,
       screen_guide_trial_uses: 0, watermark: false, devices: 2, managed_minutes: 0 },
     managed: { exports: BASIC_EXPORTS, scorm: false, study: false, education: false,
-      flashcards: true, priority_support: false, extra_hour_price_sar: 9,
+      flashcards: true, priority_support: false, extra_hour_price_sar: 0,
       batch: true, translation: true, screen_guide: false,
       screen_guide_trial_uses: 0, watermark: false, devices: 2, managed_minutes: 600 },
     education: { exports: ALL_EXPORTS, scorm: true, study: true, education: true,
-      flashcards: true, priority_support: true, extra_hour_price_sar: 9,
+      flashcards: true, priority_support: true, extra_hour_price_sar: 0,
       batch: true, translation: true, screen_guide: true,
       screen_guide_trial_uses: 0, watermark: false, devices: 5, managed_minutes: 1800 },
     trial: { exports: ALL_EXPORTS, scorm: true, study: true, education: true,
@@ -1668,7 +1668,7 @@ async function managedAuth(request, env) {
   const matrix = planOf(stored);
   if (matrix ? !matrix.managed : !stored.managed) {
     return fail(403, "permission_error",
-      "هذا الكود لا يشمل معالجة بالذكاء الاصطناعي من معين. استخدم مفتاحك الخاص أو رقِّ باقتك.");
+      "هذا الكود لا يشمل معالجة بالذكاء الاصطناعي من معين. استخدم مفتاحك الخاص أو المعالجة المحلية.");
   }
   // 1.22.6: الإلغاء والأجهزة من كائن الكود لا من مرآة KV — كودٌ أُلغي للتوّ
   // لا يواصل الاستهلاك حتى تلحق المرآة.
@@ -1840,7 +1840,7 @@ async function managedMessages(request, env, ctx) {
         ? "نفدت دقائق الخطة المجانية هذا الشهر. تتجدد في "
           + new Date(nextResetEpoch() * 1000).toISOString().slice(0, 10)
           + "، ويمكنك المتابعة بالمعالجة المحلية الآن."
-        : "رصيد الدقائق لا يكفي هذا الطلب. اشحن رصيدك ثم أعد المحاولة.");
+        : "رصيد الدقائق لا يكفي هذا الطلب. انتظر تجدد الدقائق أو تابع بالمعالجة المحلية.");
   }
   outgoing.max_tokens = Math.min(outgoing.max_tokens, affordable);
   const hold = await wallet(env, code, {
@@ -1879,7 +1879,7 @@ async function managedMessages(request, env, ctx) {
             ? "نفدت دقائق الخطة المجانية هذا الشهر. تتجدد في "
               + new Date(nextResetEpoch() * 1000).toISOString().slice(0, 10)
               + "، ويمكنك المتابعة بالمعالجة المحلية الآن."
-            : "نفد رصيد الدقائق. اشحن رصيدك ثم أعد المحاولة.");
+            : "نفدت دقائق المعالجة. انتظر تجددها أو تابع بالمعالجة المحلية.");
   }
   const settle = (extra) =>
     wallet(env, code, { op: "settle", id: hold.id, take: hold.take, ...extra });
@@ -2384,7 +2384,7 @@ async function route(request, env, ctx) {
           + (result.duplicate ? " · مكرر لم يُنفَّذ" : ""));
         return json({ ok: true, credit_minutes: credit,
           ...(amount === 60 && ["managed", "education"].includes(stored.tier)
-            ? { extra_hour_price_sar: 9 } : {}),
+            ? { extra_hour_price_sar: 0 } : {}),
           ...(result.duplicate ? { duplicate: true } : {}),
           // شحن المجانية يسري حتى تجدد أول الشهر ثم يعود الرصيد
           // إلى 30 والمتبقي لا يُرحَّل — يُقال لا يُكتشف.

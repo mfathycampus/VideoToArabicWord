@@ -55,13 +55,13 @@ TIER_ENTITLEMENTS: dict[str, Entitlements] = {
              "watermark": False, "devices": 2, "managed_minutes": 0},
     "managed": {"exports": MANAGED_EXPORTS, "scorm": False, "study": True, "education": True,
                 "flashcards": True, "priority_support": False,
-                "extra_hour_price_sar": 9, "batch": True,
+                "extra_hour_price_sar": 0, "batch": True,
                 "translation": True, "screen_guide": True,
                 "screen_guide_trial_uses": 0, "watermark": False,
                 "devices": 2, "managed_minutes": 600},
     "education": {"exports": ALL_EXPORTS, "scorm": True, "study": True, "education": True,
                   "flashcards": True, "priority_support": True,
-                  "extra_hour_price_sar": 9, "batch": True,
+                  "extra_hour_price_sar": 0, "batch": True,
                   "translation": True, "screen_guide": True,
                   "screen_guide_trial_uses": 0, "watermark": False,
                   "devices": 5, "managed_minutes": 1800},
@@ -165,22 +165,18 @@ def upgrade_message(feature: str) -> str:
     free_note = ("(والمجانية كاملة الخصائص بسقف 30 دقيقة معالجة "
                  "بالذكاء الاصطناعي كل شهر وجهاز واحد)")
     if name == "priority_support":
-        return ("دعم الأولوية متاح في باقة «التعليمية والفرق» وحدها. "
-                "رقِّ باقتك من https://getmaeen.com لتفعيله.")
+        return ("دعم الأولوية متاح في باقة «التعليمية والفرق» وحدها، "
+                "وغير متاح في النسخة التجريبية المجانية الحالية.")
     if name == "scorm":
         return (f"{_FEATURE_AR[name]} متاحة في باقة «التعليمية والفرق» "
-                f"{free_note}. رقِّ باقتك من "
-                "https://getmaeen.com لتفعيلها.")
+                f"{free_note}، وغير متاحة في باقتك الحالية.")
     if name in ("study", "screen_guide", "education"):
         label = _FEATURE_AR.get(name, name)
         return (f"{label} متاحة في باقة «الذكاء الاصطناعي» فأعلى "
-                f"{free_note}. رقِّ باقتك من "
-                "https://getmaeen.com لتفعيلها.")
+                f"{free_note}، وغير متاحة في باقتك الحالية.")
     if name in _FEATURE_AR:
-        return (f"{_FEATURE_AR[name]} متاحة في باقة «الأساسية» فأعلى. "
-                "رقِّ باقتك من https://getmaeen.com لتفعيلها.")
-    return (f"تصدير «{feature}» غير متاح في باقتك الحالية؛ يفتحه "
-            "الاشتراك في «الأساسية» فأعلى من https://getmaeen.com. "
+        return (f"{_FEATURE_AR[name]} متاحة في باقة «الأساسية» فأعلى، "
+                "وغير متاحة في باقتك الحالية.")
+    return (f"تصدير «{feature}» غير متاح في باقتك الحالية. "
             "المجانية كاملة الخصائص بلا علامة مائية بسقف 30 دقيقة "
-            "معالجة بالذكاء الاصطناعي كل شهر وجهاز واحد، والترقية "
-            "ترفع الدقائق والأجهزة.")
+            "معالجة بالذكاء الاصطناعي كل شهر وجهاز واحد.")
