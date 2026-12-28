@@ -28,11 +28,10 @@ allowlist default-deny طبقة أولى + كاشفات فئات المشروع 
   IBAN منطوق)، وسطر شاشة يحمل توكنًا مصنّفًا يُطمس ولو كانت
   كل توكناته مسموحة. المعجم المعلن (قرار بشري) يعفي من فيتو
   اسم الشخص وحده، لا من فيتو القيمة الحساسة أبدًا.
-- الحبر: كل بكسل حبر (مختلف عن لون خلفية الإطار الغالب) خارج
-  صناديق سطور السماح حبر غير مفسَّر بسطر سماح فيُمحى إلى لون
-  الخلفية، قطريًا كان أو صليبًا أو بقايا حرف فاته OCR. لا
-  فحص لشكل المكوّن ولا عتبة حجم/سماكة/تباين. وعند تعارض
-  صندوق سماح مع صندوق طمس يفوز الطمس في منطقة التعارض.
+- الحبر: الطمس داخل صندوق السطر المطموس نفسه وحده؛ حبر
+  الجيران والرسم خارج صناديق الأسطر محمي لا يُمحى (خصم Q10:
+  شريط بعرض الإطار ومحو الحبر الشارد دمّرا إطارًا صوريًا).
+  وعند تعارض صندوق سماح مع صندوق طمس يفوز الطمس في التعارض.
 - إن لم يتغير أي بكسل تُرجع بايتات الإطار كما هي حرفيًا.
 
 مقايضات وحدود معلنة (اتجاه الخطأ آمن: طمس زائد لا تسريب):
@@ -285,11 +284,6 @@ def mask_frame_default_deny(
     pixels = np.asarray(image).copy()
     height, width = pixels.shape[:2]
 
-    # لون الخلفية الغالب: ما عداه حبر، بلا عتبة تباين.
-    colors, counts = np.unique(
-        pixels.reshape(-1, 3), axis=0, return_counts=True)
-    bg = colors[int(np.argmax(counts))]
-
     protected = np.zeros((height, width), dtype=bool)
     for line in kept:
         protected |= _rect_mask((height, width), line)
@@ -297,15 +291,15 @@ def mask_frame_default_deny(
         protected &= ~_rect_mask((height, width), line)
 
     out = pixels.copy()
-    stray_ink = np.any(pixels != bg, axis=2) & ~protected
-    out[stray_ink] = bg
+    # حماية حبر الكلمات والرسم (خصم Q10): الطمس داخل صندوق
+    # السطر المطموس نفسه وحده، لا شريطًا بعرض الإطار ولا محو
+    # حبر رسم/صورة خارج صناديق الأسطر؛ حبر داخل صندوق مطموس
+    # فاته OCR يُمحى، وحبر سطر سماح محمي بصندوقه.
     for line in masked:
-        y0, y1 = sorted((int(line.y0), int(line.y1)))
-        y0, y1 = max(y0, 0), min(y1, height - 1)
-        if y0 <= y1:
-            band = np.zeros((height, width), dtype=bool)
-            band[y0:y1 + 1, :] = True
-            out[band & ~protected] = (0, 0, 0)
+        # داخل صندوق السطر المطموس وحده: رسم/حبر نظيف في نفس
+        # الصف وبعيد عن السطر محمي (خصم Q10).
+        region = _rect_mask((height, width), line) & ~protected
+        out[region] = (0, 0, 0)
 
     if np.array_equal(out, pixels):
         return frame, kept, masked

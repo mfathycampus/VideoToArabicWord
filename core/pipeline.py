@@ -914,6 +914,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             short_staged_stem = projected > 240
             staged_target_name = (
                 f"m{target.suffix}" if short_staged_stem else target.name)
+            self._require_review_for_images(job_dir / "keyframes")
             generator = DocumentGenerator(self.config.document)
             main_staged = self._generate_document(
                 plan, metadata, job_dir / "keyframes",
@@ -1458,13 +1459,6 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         except Exception as exc:
             if not self.config.application.keep_temp_on_error:
                 self._cleanup_temp(getattr(job, "job_dir", None))
-            try:
-                from utils.heartbeat import recorder
-                stage = getattr(getattr(job, "state", None), "stage", None)
-                recorder().step_failed(
-                    getattr(stage, "value", "document"), exc)
-            except Exception:  # noqa: BLE001 — النبض لا يحجب الخطأ الأصلي
-                pass
             job.fail(f"{type(exc).__name__}: {exc}")
             logger.exception("فشل الـ pipeline")
             raise
@@ -1873,6 +1867,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             cancel_token=cancel_token)
 
         cancel_token.raise_if_cancelled()
+        self._require_review_for_images(images_dir, keyframes)
         emit(Stage.DOCUMENT, 0.5, "كتابة المستند…")
         output_docx = self._generate_document(
             plan, metadata, images_dir, output_docx)

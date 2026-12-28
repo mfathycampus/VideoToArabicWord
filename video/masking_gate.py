@@ -47,10 +47,10 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 #: رقم موسوم: «ID: 1000000000» / «رقم الهوية: …» / «الجوال …».
 #: ست خانات فأكثر بعد الوسم — رقم شعبة/مقرر قصير لا يُحجب.
 _LABELLED_ID = re.compile(
-    r"(?:\b(?:id|national\s*id|student\s*id|employee\s*id|iqama|"
-    r"phone|mobile|tel)\b|رقم\s*(?:الهوية|الجوال|الهاتف|الطالب|الموظف)?|"
+    r"(?:\b(?:id|national[ \t]*id|student[ \t]*id|employee[ \t]*id|iqama|"
+    r"phone|mobile|tel)\b|رقم[ \t]*(?:الهوية|الجوال|الهاتف|الطالب|الموظف)?|"
     r"الهوية|الجوال|الهاتف|الإقامة)"
-    r"\s*[:：#]?\s*\+?[\d][\d\s\-]{4,}\d", re.I)
+    r"[ \t]*[:：#]?[ \t]*\+?[\d][\d\s\-]{4,}\d", re.I)
 #: هاتف سعودي/دولي مفرّق بمسافات أو شرطات.
 _PHONE = re.compile(
     r"(?<!\d)(?:\+966|00966|0)?5\d(?:[ \-]?\d){7}(?!\d)"
@@ -66,14 +66,16 @@ _EN_NAME_LABELS = (
     "principal", "supervisor", "evaluator", "employee", "user name",
     "full name", "name", "owner", "reviewer", "approver", "observer",
     "submitted by", "signed by", "created by", "current user",
+    "facilitator", "mentor", "prepared by", "presented by",
+    "delivered by", "taught by", "led by", "moderator", "coach",
 )
 _EN_LABELLED_NAME = re.compile(
     r"\b(?:" + "|".join(
         re.escape(x) for x in sorted(_EN_NAME_LABELS, key=len,
                                      reverse=True)) + r")"
-    r"\s*(?P<colon>[:：])?\s+"
+    r"[ \t]*(?P<colon>[:：|\-])?[ \t]*"
     r"(?P<value>[A-Z][A-Za-z'\-]{1,}"
-    r"(?:\s+[A-Z][A-Za-z'\-]{1,}){0,3})", re.I)
+    r"(?:[ \t]+[A-Z][A-Za-z'\-]{1,}){0,3})", re.I)
 #: كلمات ليست اسمًا ولو جاءت بعد وسم («Name: Required» حقل نموذج).
 _NOT_NAME_VALUE = {
     "required", "optional", "none", "unknown", "not", "the", "this",
@@ -88,11 +90,12 @@ _NOT_NAME_VALUE = {
 #: وسوم دور عربية بنقطتين فقط — «المقدمة» وحدها عنوان درس شائع
 #: (مقدمة) فلا تُحجب بلا نقطتين؛ شريط الدور يلتقطه كاشف الأسماء.
 _AR_LABELLED_NAME = re.compile(
-    r"(?:المعلم|المعلمة|الطالب|الطالبة|المحاضر|المحاضرة|المتحدث|"
-    r"المتحدثة|المقدم|المشارك|المشاركة|المشرف|المشرفة|الموظف|"
-    r"الموظفة|المستخدم|الاسم|اسم\s+الطالب|اسم\s+المعلم|المدير|"
-    r"المديرة|ولي\s+الأمر)\s*[:：]\s*"
-    r"(?P<value>[؀-ۿ]{2,}(?:\s+[؀-ۿ]{2,}){0,3})")
+    r"(?:المعلّم|المعلم|المعلّمة|المعلمة|معلم|معلمة|الطالب|الطالبة|"
+    r"المحاضر|المحاضرة|المتحدث|المتحدثة|المقدم|المشارك|المشاركة|"
+    r"المشرف|المشرفة|الموظف|الموظفة|المستخدم|الاسم|الأستاذ|الأستاذة|"
+    r"المدرس|المدرسة|المدرب|المدربة|اسم[ \t]+الطالب|اسم[ \t]+المعلم|"
+    r"اسم[ \t]+الطالبة|المدير|المديرة|ولي[ \t]+الأمر)[ \t]*[:：][ \t]*"
+    r"(?P<value>[؀-ۿ]{2,}(?:[ \t]+[؀-ۿ]{2,}){0,3})")
 _AR_NOT_NAME_VALUE = {
     "مطلوب", "اختياري", "لا", "يوجد", "غير", "معروف", "الحقل",
     "هنا", "أدخل", "اختر", "ابحث", "الدرس", "الفصل", "المادة",
@@ -105,9 +108,9 @@ _SECRET_LABELLED = re.compile(
     r"(?:\b(?:password|passcode|api[-_ ]?key|access[-_ ]?token|"
     r"secret(?:[-_ ]?key)?|license[-_ ]?key|activation[-_ ]?code|"
     r"verification[-_ ]?code|one[- ]?time[-_ ]?(?:code|password)|otp)\b"
-    r"|كلمة\s*(?:المرور|السر)|كود\s*(?:التفعيل|التحقق|الدخول)|"
-    r"مفتاح\s*(?:الترخيص|التفعيل|الوصول)|رمز\s*(?:التحقق|الدخول))"
-    r"\s*[:：=]\s*(?P<value>[^\s]{4,})", re.I)
+    r"|كلمة[ \t]*(?:المرور|السر)|كود[ \t]*(?:التفعيل|التحقق|الدخول)|"
+    r"مفتاح[ \t]*(?:الترخيص|التفعيل|الوصول)|رمز[ \t]*(?:التحقق|الدخول))"
+    r"[ \t]*[:：=][ \t]*(?P<value>[^\s]{4,})", re.I)
 _NOT_SECRET_VALUE = {
     "required", "optional", "none", "unknown", "enter", "your",
     "here", "field", "mit", "apache", "gpl", "free", "trial",
@@ -122,8 +125,8 @@ _GROUPED_CODE = re.compile(
     r"[A-Z0-9]{4}(?:-[A-Z0-9]{4}){2,}\b")
 #: اسم مستخدم موسوم: قيمة واحدة ولو صغيرة الحروف/بها أرقام.
 _USERNAME_LABELLED = re.compile(
-    r"(?:\b(?:username|user[-_ ]?id|login[-_ ]?id)\b|اسم\s+المستخدم)"
-    r"\s*[:：=]\s*(?P<value>[\w.@-]{3,})", re.I)
+    r"(?:\b(?:username|user[-_ ]?id|login[-_ ]?id)\b|اسم[ \t]+المستخدم)"
+    r"[ \t]*[:：=][ \t]*(?P<value>[\w.@-]{3,})", re.I)
 _BIDI = re.compile(r"[‎‏‪-‮⁦-⁩﻿]")
 
 
@@ -191,8 +194,15 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
     body = _clean(text)
     word_text = ""
     if words:
-        word_text = " ".join(_clean(str(w.get("text", "")))
-                             for w in words)
+        # كلمات كل صف بصري سطر وحده: جمع الكل بمسافة كان يخترع
+        # «Instructor: Photosynthesis» من وسم صف وقيمة صف تالٍ
+        # بعد تمويه الاسم نفسه (Q10).
+        rows: dict = {}
+        for word in _rows_by_geometry(list(words)):
+            rows.setdefault(word.get("line"), []).append(word)
+        word_text = "\n".join(
+            " ".join(_clean(str(w.get("text", ""))) for w in row)
+            for row in rows.values())
     haystack = body + "\n" + word_text
 
     if _EMAIL.search(haystack):
@@ -236,6 +246,14 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         if value:
             add("labelled_name")
             break
+    if words and labelled_name_value_boxes(list(words)):
+        add("labelled_name")
+    # وسم دور وحده بسطر وقيمته كلمتان بالسطر التالي
+    if re.search(r"(?im)^[ \t]*(?:instructor|teacher|facilitator|"
+                 r"mentor|presenter|المعلم|المعلمة|الأستاذ|المدرس|"
+                 r"المدرب)[ \t]*[:：][ \t]*\n[ \t]*\S+[ \t]+\S+",
+                 haystack):
+        add("labelled_name")
     # أرقام هوية/مجموعات رقمية/أسرار بقواعد الحساس القائمة على
     # الكلمات بمواضعها — الروابط والمسارات خارج نطاق البوابة
     # (نطاق/مسار درس تعليمي لا بيان شخص)، فلا تُحجب بها مخرجات.
@@ -272,7 +290,7 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
 
         lines = body.splitlines()
         if word_text:
-            lines.append(word_text)
+            lines.extend(word_text.splitlines())
         if any(looks_like_person_name(line) for line in lines
                if line.strip()):
             add("person_name")
@@ -301,6 +319,160 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
                    and n not in role_labels for n in neighbours):
                 add("labelled_name")
     return hits
+
+
+def labelled_name_value_boxes(words) -> list:
+    """صناديق كلمات قيمة اسم موسوم بدور، بلا ابتلاع حبر الجيران.
+
+    إصلاح Q10: القيمة تُموَّه في اللقطة نفسها بدل حجب المخرج.
+    حد القيمة كلمتان EN وثلاث AR؛ أشكال الفاصل : - | وبلا مسافة
+    وقيمة بسطر تالٍ وRTL مركب («اسم الطالب») كلها ملتقطة،
+    وموحّدة مع كاشف البوابة حتى لا يحجب ما لا يُصلح.
+    """
+    import unicodedata
+
+    def norm(token):
+        text = unicodedata.normalize("NFD", str(token))
+        text = "".join(ch for ch in text
+                       if unicodedata.category(ch) != "Mn")
+        return unicodedata.normalize("NFC", text).strip(
+            ".,:;()[]|").casefold()
+
+    rows_map: dict = {}
+    for word in _rows_by_geometry(list(words or [])):
+        rows_map.setdefault(word.get("line"), []).append(word)
+    rows = [sorted(row, key=lambda w: float(w.get("left", 0)))
+            for row in rows_map.values()]
+    rows.sort(key=lambda r: min(float(w.get("top", 0)) for w in r))
+    en_labels = sorted((tuple(x.split()) for x in _EN_NAME_LABELS),
+                       key=len, reverse=True)
+    ar_single = {
+        "المعلم", "المعلمة", "معلم", "معلمة", "الطالب", "الطالبة",
+        "المحاضر", "المحاضرة", "المتحدث", "المتحدثة", "المقدم",
+        "المشارك", "المشاركة", "المشرف", "المشرفة", "الموظف",
+        "الموظفة", "المستخدم", "الاسم", "المدير", "المديرة",
+        "الأستاذ", "الأستاذة", "المدرس", "المدرسة", "المدرب",
+        "المدربة",
+    }
+    # مركّب عربي بترتيب بصري RTL: «اسم الطالب:» يظهر الطالب ثم اسم
+    ar_compound = [(norm(a), norm(b)) for a, b in
+                   [("الطالب", "اسم"), ("الطالبة", "اسم"),
+                    ("المعلم", "اسم"), ("الأمر", "ولي")]]
+    ar_single = {norm(x) for x in ar_single}
+    hard_stop = {"required", "optional", "none", "unknown", "enter",
+                 "select", "search", "مطلوب", "اختياري", "أدخل",
+                 "اختر", "ابحث"}
+    boxes: list = []
+
+    def take_value(pairs, limit, colon):
+        value = []
+        for word, token in pairs[:limit]:
+            clean = norm(token)
+            if not clean or clean in hard_stop or clean in ar_single:
+                break
+            if clean in _NOT_NAME_VALUE or clean in _AR_NOT_NAME_VALUE:
+                # «Guide Ahmed»: تخطَّ اللقب وخذ الاسم؛ «Test Guide»
+                # كلمتان بعد نقطتين تُطمس كلتاهما (Guide قد يكون لقبًا)
+                if not value and not colon:
+                    break
+                if not value:
+                    continue
+                value.append(word)
+                break
+            if clean[0].isascii() and not colon and \
+                    not str(token).strip()[:1].isupper():
+                break
+            value.append(word)
+        return value
+
+    for row_index, row in enumerate(rows):
+        tokens = [str(w.get("text", "")) for w in row]
+        norms = [norm(t) for t in tokens]
+        index = 0
+        while index < len(row):
+            label_len = 0
+            is_ar = False
+            raw = tokens[index]
+            colon = any(c in raw for c in ":：|-")
+            # «Instructor:Test» توكن واحد: الصندوق كله يُطمس
+            if ":" in raw and raw.rstrip(":：").casefold() not in (
+                    x for label in en_labels for x in [" ".join(label)]):
+                head = raw.split(":", 1)[0].casefold()
+                if any(" ".join(label) == head for label in en_labels) \
+                        and len(raw.split(":", 1)[1]) >= 2:
+                    boxes.append(row[index])
+                    index += 1
+                    continue
+            for label in en_labels:
+                if tuple(norms[index:index + len(label)]) == label:
+                    label_len = len(label)
+                    break
+            if not label_len:
+                for compound in ar_compound:
+                    if tuple(norms[index:index + 2]) == compound:
+                        label_len, is_ar = 2, True
+                        break
+            if not label_len and norms[index] in ar_single:
+                label_len, is_ar = 1, True
+            if not label_len:
+                index += 1
+                continue
+            colon = colon or any(
+                any(c in tokens[j] for c in ":：")
+                for j in range(index, index + label_len))
+            start = index + label_len
+            if start < len(row) and tokens[start].strip() in (
+                    ":", "：", "-", "|"):
+                colon = True
+                start += 1
+            limit = 3 if is_ar else 2
+            value = take_value(
+                list(zip(row[start:], tokens[start:])), limit, colon)
+            if not value and is_ar and colon:
+                # RTL: القيمة يسار الوسم بصريًا
+                before = list(zip(row[:index], tokens[:index]))
+                value = take_value(list(reversed(before)), limit, colon)
+            if not value and colon and row_index + 1 < len(rows):
+                # القيمة في السطر التالي تحت الوسم
+                nxt = rows[row_index + 1]
+                value = take_value(
+                    [(w, str(w.get("text", ""))) for w in nxt],
+                    limit, colon)
+                if len(value) < 2:
+                    value = []
+            if value and (colon or len(value) >= 2):
+                boxes.extend(value)
+            index = start + max(len(value), 1)
+    # إزالة تكرار بصندوق الموقع
+    seen, unique = set(), []
+    for box in boxes:
+        key = (str(box.get("text", "")), float(box.get("left", 0)),
+               float(box.get("top", 0)))
+        if key not in seen:
+            seen.add(key)
+            unique.append(box)
+    return unique
+
+
+
+def repair_labelled_names(path, words) -> list:
+    """يموّه قيمة الاسم الموسوم بدور في اللقطة نفسها ويرجع الباقي.
+
+    الطمس على صناديق كلمات القيمة وحدها بهامش blur_boxes المحدود،
+    فحبر الجيران والرسم خارجها باقٍ. بلا قيمة موسومة لا لمس للملف.
+    """
+    words = list(words or [])
+    boxes = labelled_name_value_boxes(words)
+    if not boxes:
+        return words
+    from video.redact import blur_boxes
+
+    blur_boxes(Path(path), [dict(box) for box in boxes])
+    boxed = {(str(box.get("text", "")), float(box.get("left", 0)),
+              float(box.get("top", 0))) for box in boxes}
+    return [word for word in words
+            if (str(word.get("text", "")), float(word.get("left", 0)),
+                float(word.get("top", 0))) not in boxed]
 
 
 def sanitize_ocr_text(text: str) -> str:
@@ -447,6 +619,36 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                 continue
             text, words = result
         hits = scan_final_text(str(text), words)
+        # Q10: الاسم الموسوم بدور يُموَّه في اللقطة نفسها ثم تُعاد
+        # قراءتها OCR، بدل حجب المخرج كله E8003؛ بقي مقروءًا بعد
+        # المحاولات = حجب fail-closed. أي نوع حساس آخر كما كان.
+        for _attempt in range(3):
+            if not (hits and words and {hit.kind for hit in hits} <= {
+                    "labelled_name", "person_name"} and
+                    labelled_name_value_boxes(list(words))):
+                break
+            remaining = repair_labelled_names(path, list(words))
+            if len(remaining) == len(list(words)):
+                break
+            digest = _stamp(path)
+            frame.checksum = digest
+            if known is not None and known[0] != digest and \
+                    ocr_fn is None and engine_unavailable:
+                hits = scan_final_text("", remaining)
+                break
+            result = reader(path)
+            if getattr(result, "failed", False):
+                # تعذّر التحقق بعد لمس الصورة: حجب اللقطة وحدها
+                # fail-closed، لا ختم نجاح على remaining المصنوع
+                logger.warning(
+                    "بوابة التمويه: تعذّرت إعادة قراءة %s بعد "
+                    "إصلاح اسم موسوم — حُجبت وحدها.", path.name)
+                withheld.append(frame)
+                hits = []
+                stamp_gate = False
+                break
+            text, words = result
+            hits = scan_final_text(str(text), words)
         checked += 1
         if hits:
             reasons = "؛ ".join(hit.reason_ar for hit in hits)

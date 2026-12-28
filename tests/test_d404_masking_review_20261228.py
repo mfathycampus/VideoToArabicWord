@@ -118,10 +118,13 @@ def test_review_receives_only_exportable_frames(tmp_path):
 
 
 def test_no_callback_declares_unreviewed_not_silent(tmp_path):
+    # default-deny Q10: بلا مراجعة بشرية لا يخرج مخرج أصلًا
     _frame(tmp_path, "a.png")
     obj = _mixin(None)
-    assert obj._require_masking_review([_kf("a.png")], tmp_path) is False
-    assert any("مراجعة بشرية" in note for note in obj._plan_notes)
+    from core.exceptions import MaskingGateError
+
+    with pytest.raises(MaskingGateError):
+        obj._require_masking_review([_kf("a.png")], tmp_path)
 
 
 def test_no_exportable_frames_needs_no_review(tmp_path):

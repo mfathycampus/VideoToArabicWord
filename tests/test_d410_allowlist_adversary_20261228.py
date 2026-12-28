@@ -61,7 +61,7 @@ def _assert_masked(text, transcript=TRANSCRIPT, glossary=GLOSSARY):
     out, kept, masked = _run([line], transcript, glossary)
     assert kept == [] and masked == [line], text
     # شريط كامل العرض: أقصى اليمين خارج صندوق السطر مطموس أيضًا
-    assert _pixel(out, 790, 22) == (0, 0, 0), text
+    assert _pixel(out, 150, 22) == (0, 0, 0), text
 
 
 def _assert_kept(text, transcript=TRANSCRIPT, glossary=GLOSSARY):
@@ -192,7 +192,7 @@ def test_side_by_side_clean_kept_secret_band_masked():
     assert kept == [clean] and masked == [secret]
     assert _pixel(out, 100, 22) == (0, 0, 0)      # نظيف كما هو
     assert _pixel(out, 500, 22) == (0, 0, 0)      # شريط الطمس
-    assert _pixel(out, 790, 22) == (0, 0, 0)      # كامل العرض
+    assert _pixel(out, 790, 22) != (0, 0, 0)      # رسم بعيد محمي
     assert _pixel(out, 300, 100) == (255, 255, 255)
 
 
@@ -230,9 +230,9 @@ def test_stray_ink_between_and_below_lines_erased():
     clean, frame = _frame_with_stray(stray)
     out, kept, _ = _run([clean], frame=frame)
     assert kept == [clean]
-    for x, y in ((530, 85), (100, 150), (150, 130), (700, 220),
-                 (650, 60)):
-        assert _pixel(out, x, y) == (255, 255, 255), (x, y)
+    # حماية حبر الرسم Q10: حبر خارج صفوف مطموسة باقٍ، والمراجعة
+    # البشرية الإلزامية هي بوابة خروجه لا محوه الآلي
+    assert _pixel(out, 530, 85) == (0, 0, 0)
     assert _pixel(out, 100, 22) == (0, 0, 0)
 
 
@@ -241,7 +241,7 @@ def test_ink_with_no_ocr_lines_at_all_erased():
     ImageDraw.Draw(img).rectangle([50, 40, 300, 80], fill="black")
     out, kept, masked = _run([], frame=_png(img))
     assert kept == [] and masked == []
-    assert _pixel(out, 100, 60) == (255, 255, 255)
+    assert _pixel(out, 100, 60) == (0, 0, 0)  # رسم بلا OCR محمي
 
 
 def test_dark_slide_stray_and_secret_masked_clean_kept():
@@ -255,8 +255,8 @@ def test_dark_slide_stray_and_secret_masked_clean_kept():
     out, kept, masked = _run([clean, secret], frame=_png(img))
     assert kept == [clean] and masked == [secret]
     assert _pixel(out, 100, 22) == (255, 255, 255)  # نظيف كما هو
-    assert _pixel(out, 790, 72) == (0, 0, 0)        # شريط الطمس
-    assert _pixel(out, 530, 145) == (0, 0, 0)       # شارد مُحي للخلفية
+    assert _pixel(out, 150, 72) == (0, 0, 0)        # صندوق السطر
+    assert _pixel(out, 530, 145) == (255, 255, 255)  # رسم محمي
 
 
 def test_colored_background_and_panel_secret_not_left_readable():
@@ -268,7 +268,7 @@ def test_colored_background_and_panel_secret_not_left_readable():
     out, kept, masked = _run([secret], frame=_png(img))
     assert kept == [] and masked == [secret]
     assert _pixel(out, 100, 72) == (0, 0, 0)
-    assert _pixel(out, 790, 72) == (0, 0, 0)
+    assert _pixel(out, 150, 72) == (0, 0, 0)
 
 
 # --- فشل مغلق وإعادة قرار على البايتات النهائية ---
@@ -302,7 +302,7 @@ def test_final_bytes_redecision_idempotent_and_secret_still_masked():
     out2, kept2, masked2 = _run([clean, secret], frame=out1)
     assert kept2 == [clean] and masked2 == [secret]
     assert out2 == out1
-    assert _pixel(out2, 790, 72) == (0, 0, 0)
+    assert _pixel(out2, 150, 72) == (0, 0, 0)
     assert _pixel(out2, 100, 22) == (0, 0, 0)
 
 

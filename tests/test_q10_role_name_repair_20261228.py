@@ -1,0 +1,101 @@
+"""قبول Q10 بعد v1.30.37: اسم موسوم بدور يُموَّه في اللقطة نفسها
+فيخرج المخرج، لا E8003 حجب كلي؛ حماية حبر الجيران؛ ولا خروج
+بلا مراجعة بشرية (دفعات ليلية)."""
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageDraw
+
+
+def _words():
+    # Instructor: Test Person عند 00:00:25 + كلمة جارة نظيفة
+    return [
+        {"text": "Instructor:", "left": 10, "top": 10, "width": 90,
+         "height": 20, "line": (0, 0, 0)},
+        {"text": "Test", "left": 110, "top": 10, "width": 40,
+         "height": 20, "line": (0, 0, 0)},
+        {"text": "Person", "left": 160, "top": 10, "width": 60,
+         "height": 20, "line": (0, 0, 0)},
+        {"text": "Photosynthesis", "left": 10, "top": 60, "width": 140,
+         "height": 20, "line": (0, 0, 1)},
+    ]
+
+
+def test_labelled_name_value_boxes_only():
+    from video.masking_gate import labelled_name_value_boxes
+
+    boxes = labelled_name_value_boxes(_words())
+    texts = [b["text"] for b in boxes]
+    assert texts == ["Test", "Person"]
+
+
+def test_repair_masks_name_in_frame_and_gate_passes(tmp_path):
+    from video.masking_gate import repair_labelled_names, scan_final_text
+
+    path = tmp_path / "0001_00-00-25-760.jpg"
+    img = Image.new("RGB", (320, 120), "white")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([110, 10, 220, 30], fill="black")   # حبر الاسم
+    draw.rectangle([10, 60, 150, 80], fill="black")    # حبر الجار
+    draw.rectangle([260, 60, 310, 110], outline="blue", width=3)
+    img.save(path)
+    remaining = repair_labelled_names(path, _words())
+    assert scan_final_text("", remaining) == []
+    out = Image.open(path).convert("RGB")
+    assert out.getpixel((130, 20)) == (255, 255, 255)  # حبر الاسم مُحي
+    # حبر الجار والرسم باقيان: الطمس على صناديق القيمة وحدها
+    assert out.getpixel((50, 70)) == (0, 0, 0)
+    assert out.getpixel((285, 60)) != (255, 255, 255)
+
+
+def test_no_review_no_output(tmp_path):
+    from core.exceptions import MaskingGateError
+    from core.pipeline_outputs import OutputsMixin
+
+    class _Obj(OutputsMixin):
+        def __init__(self):
+            self._plan_notes = []
+            self.masking_review_callback = None
+
+    class _Kf:
+        filename = "a.png"
+        sensitive = []
+        redaction_failed = False
+        ocr_inconclusive = False
+        redactions = {}
+
+    with pytest.raises(MaskingGateError):
+        _Obj()._require_masking_review([_Kf()], tmp_path)
+
+
+def test_adversary_shapes_and_roles():
+    from video.masking_gate import labelled_name_value_boxes, scan_final_text
+
+    def w(t, left, top=10):
+        return {"text": t, "left": left, "top": top, "width": 80,
+                "height": 20, "line": (0, 0, top)}
+
+    cases = [
+        [w("Facilitator:", 10), w("Zxq", 110), w("Wkv", 210)],
+        [w("Instructor:Test", 10), w("Person", 110)],
+        [w("Instructor", 10), w("-", 110), w("Test", 210),
+         w("Person", 310)],
+        [w("Instructor", 10), w(":", 110), w("Test", 210),
+         w("Person", 310)],
+        [w("Instructor:", 10), w("test", 110), w("person", 210)],
+        [w("Instructor:", 10, 10), w("Test", 10, 60),
+         w("Person", 110, 60)],
+        # RTL: اسم الطالب مركب، القيمة يسارًا
+        [w("وكف", 10), w("زخق", 110), w("الطالب", 210),
+         w("اسم:", 310)],
+        [w("محمد", 10), w("أحمد", 110), w("الأستاذ:", 210)],
+    ]
+    for words in cases:
+        assert labelled_name_value_boxes(words), words
+        text = " ".join(x["text"] for x in words)
+        assert scan_final_text(text, words), text
+    # حد القيمة لا يبتلع الجيران
+    greedy = [w("Instructor:", 10), w("Test", 110), w("Person", 210),
+              w("Photosynthesis", 310), w("Chapter", 410)]
+    assert [b["text"] for b in labelled_name_value_boxes(greedy)] == [
+        "Test", "Person"]

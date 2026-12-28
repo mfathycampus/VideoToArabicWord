@@ -969,20 +969,27 @@ class OutputsMixin:
         ليلي غير تفاعلي) لا ادعاء مراجعة: ملاحظة خطة صريحة
         وFalse، والتمويه الآلي وحده حدّ معلن لا ضمان.
         """
+        if getattr(self, "_masking_review_done", False):
+            return True
         exportable = [
             kf for kf in keyframes
             if not getattr(kf, "sensitive", None)
             and not getattr(kf, "redaction_failed", False)
             and not getattr(kf, "ocr_inconclusive", False)]
         if not exportable:
+            self._masking_review_done = True
             return True
         callback = getattr(self, "masking_review_callback", None)
         if callback is None:
-            self._plan_notes.append(
-                "masking_review: لم تتم مراجعة بشرية للقطات المموّهة "
-                "(تشغيل غير تفاعلي) — راجع اللقطات قبل مشاركة "
-                "المخرج؛ التمويه الآلي مساعدة لا ضمان كامل")
-            return False
+            # default-deny: دفعات ليلية/غير تفاعلي بلا مراجعة
+            # بشرية لا يخرج مخرجها؛ التمويه الآلي وحده لا يكفي
+            # للتصدير (وعد المراجعة الإلزامية قبل التصدير).
+            from core.exceptions import MaskingGateError
+
+            raise MaskingGateError(
+                "لم تتم مراجعة بشرية للقطات المموّهة (تشغيل غير "
+                "تفاعلي/دفعة ليلية)، فمُنع خروج المخرج. افتح "
+                "المهمة تفاعليًا وراجع اللقطات وأكّد للتصدير.")
         paths = [Path(images_dir) / kf.filename for kf in exportable]
         summary = {
             "masked_lines": sum(
@@ -1002,7 +1009,34 @@ class OutputsMixin:
             raise MaskingGateError(
                 "لم تُؤكَّد مراجعة اللقطات المموّهة، فمُنع خروج "
                 "المخرج. راجع اللقطات وأكّد صراحة للتصدير.")
+        self._masking_review_done = True
         return True
+
+    def _require_review_for_images(self, images_dir, keyframes=None):
+        """بوابة مراجعة عند التصدير: استئناف/إعادة بناء بلا بناء
+        خطة لا يخرجان بلا مراجعة بشرية (خصم Q10)."""
+        if getattr(self, "_masking_review_done", False):
+            return True
+        if not getattr(self.config.document, "anonymize_names", False):
+            return True
+        if getattr(getattr(self.config, "rewrite", None),
+                   "send_unredacted_images", False):
+            return True
+        frames = list(keyframes or [])
+        if not frames and images_dir:
+            from types import SimpleNamespace
+
+            frames = [SimpleNamespace(
+                filename=path.name, sensitive=[],
+                redaction_failed=False, ocr_inconclusive=False,
+                redactions={})
+                for path in sorted(Path(images_dir).glob("*.jpg"))]
+            frames += [SimpleNamespace(
+                filename=path.name, sensitive=[],
+                redaction_failed=False, ocr_inconclusive=False,
+                redactions={})
+                for path in sorted(Path(images_dir).glob("*.png"))]
+        return self._require_masking_review(frames, Path(images_dir))
 
     def _build_plan(self, transcript, keyframes, video_path, metadata, emit,
                     images_dir=None, cancel_token=None) -> DocumentPlan:

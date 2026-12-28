@@ -713,13 +713,35 @@ class MediaStagesMixin:
                 # جزئيًا تبقى fail-closed. فشل طمس = لا قراءة معروفة.
                 if blur_ok:
                     try:
-                        final_digest = hashlib.sha256(
-                            path.read_bytes()).hexdigest()[:16]
                         remaining = [
                             w for w in words
                             if not _fully_covered(w, blurred_boxes)]
-                        final_readings[kf.filename] = (
-                            final_digest, "", remaining)
+                        # Q10 v1.30.37: اسم موسوم بدور فات الطمس
+                        # الأول فكشفته البوابة وحجبت المخرج كله.
+                        # الجذر: تمويه قيمته في اللقطة نفسها هنا
+                        # قبل البوابة، على صناديق كلماتها وحدها.
+                        from video.masking_gate import (
+                            labelled_name_value_boxes,
+                            repair_labelled_names,
+                        )
+
+                        role_boxes = labelled_name_value_boxes(remaining)
+                        if role_boxes:
+                            remaining = repair_labelled_names(
+                                path, remaining)
+                            blurred_boxes.extend(role_boxes)
+                            kf.redactions = dict(
+                                kf.redactions or {},
+                                labelled_name=len(role_boxes))
+                            kf.checksum = hashlib.sha256(
+                                path.read_bytes()).hexdigest()[:16]
+                        if not role_boxes:
+                            final_digest = hashlib.sha256(
+                                path.read_bytes()).hexdigest()[:16]
+                            final_readings[kf.filename] = (
+                                final_digest, "", remaining)
+                        # مصلحة: لا قراءة معروفة — البوابة تعيد
+                        # OCR على البايتات النهائية فعلًا
                     except OSError:
                         pass
             else:

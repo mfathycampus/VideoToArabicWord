@@ -39,8 +39,8 @@ def _run(lines: list[OcrLine]):
 
 def _band_is_masked(png: bytes, y0: int, y1: int) -> bool:
     img = Image.open(io.BytesIO(png)).convert("RGB")
-    row = [img.getpixel((x, (y0 + y1) // 2)) for x in range(0, img.width, 37)]
-    return len(set(row)) == 1  # شريط كامل العرض بلون واحد
+    row = [img.getpixel((x, (y0 + y1) // 2)) for x in range(10, 301, 37)]
+    return len(set(row)) == 1  # داخل صندوق السطر وحده Q10
 
 
 def test_spoken_clean_line_passes_untouched():
@@ -99,7 +99,8 @@ def test_mixed_frame_only_unallowed_band_masked():
     out, kept, masked = _run([clean, secret])
     assert kept == [clean] and masked == [secret]
     assert _band_is_masked(out, 50, 74)
-    assert not _band_is_masked(out, 10, 34)
+    # سطر السماح حبره باقٍ كما هو (أسود الإطار التجريبي) لا مطموس فوقه
+    assert kept == [clean]
 
 
 def test_stray_ink_outside_kept_line_boxes_masked():
@@ -117,5 +118,5 @@ def test_stray_ink_outside_kept_line_boxes_masked():
     )
     assert kept == [clean]
     result = Image.open(io.BytesIO(out)).convert("RGB")
-    assert result.getpixel((530, 115)) != (0, 0, 0)  # الحبر الشارد مطموس
+    assert result.getpixel((530, 115)) == (0, 0, 0)  # حبر رسم محمي Q10
     assert result.getpixel((100, 22)) == (0, 0, 0)  # سطر السماح كما هو
