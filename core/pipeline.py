@@ -10,8 +10,9 @@ import os
 import shutil
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
+from audio.embedded_subtitles import EMBEDDED_SUBTITLES_ALGORITHM
 from audio.engines.base import ASREngine
 from audio.model_manager import ModelManager
 from config.profiles import apply_profile
@@ -171,6 +172,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             screen_text_titles=self.config.document.screen_text_titles)
         self.document_generator = document_generator or DocumentGenerator(self.config.document)
         self.model_manager = model_manager or ModelManager(self.config.whisper.download_root)
+        #: رد نداء مراجعة بشرية قبل التصدير (D-404) تضبطه الواجهة
+        #: التفاعلية؛ None في الدفعات/الليلي = لا ادعاء مراجعة.
+        self.masking_review_callback: Any = None
         self._autofilled_glossary: Optional[str] = None
         self._fingerprint_glossary: Optional[str] = None
         self._subject_glossary = ""
@@ -276,7 +280,13 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             Stage.AUDIO_EXTRACTION: {
                 "denoise_audio": app.denoise_audio,
                 "normalize_audio": getattr(app, "normalize_audio", True)},
-            Stage.TRANSCRIPTION: whisper,
+            Stage.TRANSCRIPTION: {
+                **whisper,
+                # H35: الترجمة المدمجة مصدر نص؛ رفع نسختها أو تبديل
+                # إخفاء الأسماء يبطل تفريغًا صامتًا محفوظًا قبلها.
+                "embedded_subtitles": EMBEDDED_SUBTITLES_ALGORITHM,
+                "anonymize_names": getattr(
+                    self.config.document, "anonymize_names", False)},
             Stage.SCENE_DETECTION:
                 self.config.scene_detection.model_dump(mode="json"),
             Stage.KEYFRAMES: {
@@ -348,7 +358,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 "المحفوظ ببصمته القديمة مرة واحدة ورُحّلت البصمة.")
             return True
         if stage is Stage.TRANSCRIPTION and key == "transcription":
-            if self._transcription_trusted(job, fingerprint, emit=emit):
+            if self._transcription_trusted(job, fingerprint, emit=emit,
+                                          video_path=video_path):
                 return True
         if job.state.artifacts.get(key) is not None:
             reason = (f"أُعيدت مرحلة "
@@ -361,7 +372,8 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         return False
 
 
-    def _transcription_trusted(self, job, fingerprint: str, emit=None) -> bool:
+    def _transcription_trusted(self, job, fingerprint: str, emit=None,
+                               video_path=None) -> bool:
         """تفريغ محفوظ يُقبل رغم اختلاف البصمة إن ثبت أنه لنفس العمل.
 
         العطل المقيس 2026-12-24: محاضرة فُرّغت في 5.6 ساعة على إصدار،
@@ -390,6 +402,20 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         if not data.get("segments") and engine.get("reason") not in (
                 "no_audio_stream", "silent_audio"):
             return False
+        if (not data.get("segments") and video_path is not None
+                and engine.get("name") != "embedded_subtitles"):
+            # H35: تفريغ «صامت» حُفظ قبل دعم الترجمة المدمجة لا يبقى
+            # حاكمًا على مصدر يحمل ترجمة نصية — يُعاد التفريغ فيلتقطها.
+            from audio.embedded_subtitles import extract_embedded_cues
+
+            cues, _info = extract_embedded_cues(
+                self.ffmpeg, video_path,
+                getattr(self.config.whisper, "language", ""))
+            if cues:
+                logger.info(
+                    "أُعيد التفريغ: المصدر يحمل ترجمة مدمجة لم يلتقطها "
+                    "التفريغ الصامت المحفوظ.")
+                return False
         whisper = self.config.whisper
         if engine.get("name") not in (None, "none", whisper.engine):
             return False
@@ -1921,7 +1947,49 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             logger.info("تخطي التفريغ — ناتج صالح موجود.")
             return TranscriptionResult(**job.load_artifact("transcription"))
 
+        clip = clip or ClipRange()
+
+        def _embedded_only(audio_reason: str, gaps=None):
+            """تفريغ من الترجمة المدمجة وحدها إن وُجدت — H35."""
+            from audio.embedded_subtitles import (
+                cues_to_transcript,
+                extract_embedded_cues,
+            )
+
+            cues, info = extract_embedded_cues(
+                self.ffmpeg, video_path,
+                getattr(self.config.whisper, "language", ""))
+            if not cues:
+                return None
+            built = cues_to_transcript(
+                cues, info, language=self.config.whisper.language,
+                anonymize=bool(getattr(
+                    self.config.document, "anonymize_names", False)),
+                clip_start=clip.start_seconds or 0.0,
+                clip_end=clip.end_seconds)
+            if built is None:
+                return None
+            built.engine["audio_reason"] = audio_reason
+            if gaps:
+                built.engine["gaps"] = gaps
+            logger.info(
+                f"استُخرجت ترجمة مدمجة ({info.get('codec')}) "
+                f"{len(built.segments)} مقطعًا بتوقيتاتها بدل إعلان "
+                "لا كلام.")
+            job.begin_stage(Stage.TRANSCRIPTION)
+            job.save_artifact("transcription", "transcription.json",
+                              built.model_dump_json(indent=2),
+                              processing_fingerprint=transcription_fp,
+                              fingerprint_config=self._stage_config(
+                                  Stage.TRANSCRIPTION))
+            job.complete_stage(Stage.AUDIO_EXTRACTION)
+            job.complete_stage(Stage.TRANSCRIPTION)
+            return built
+
         if not metadata.has_audio:
+            embedded = _embedded_only("no_audio_stream")
+            if embedded is not None:
+                return embedded
             logger.warning("لا يوجد مسار صوتي — سيُنتَج مستند بالصور فقط.")
             transcript = TranscriptionResult(
                 language=self.config.whisper.language,
@@ -1938,7 +2006,6 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
 
         # استخراج الصوت
         audio_path = temp_dir / "audio_16k.wav"
-        clip = clip or ClipRange()
         audio_fp = self._stage_fp(Stage.AUDIO_EXTRACTION, video_path, clip)
         peak_db: Optional[float] = None
         normalize = getattr(self.config.application, "normalize_audio", True)
@@ -1975,10 +2042,18 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             # مسار صوتيّ صامت: Whisper لن يجد كلامًا، وتشغيله يكلّف نصف
             # دقيقة إلى دقائق. التفريغ الفارغ بفجوة «صمت» واحدة يقول للبوابة
             # إن المستند من الشاشة عمدًا لا لأن الكلام ضاع.
-            job.begin_stage(Stage.TRANSCRIPTION)
             full = metadata.duration_seconds
             end = clip.end_seconds if clip.end_seconds is not None else full
             span = max(0.0, min(end, full) - clip.start_seconds)
+            embedded = _embedded_only(
+                "silent_audio",
+                gaps=[{"start": round(clip.start_seconds, 1),
+                       "end": round(clip.start_seconds + span, 1),
+                       "level_dbfs": round(peak_db, 1),
+                       "reason": "silent"}])
+            if embedded is not None:
+                return embedded
+            job.begin_stage(Stage.TRANSCRIPTION)
             transcript = TranscriptionResult(
                 language=self.config.whisper.language,
                 full_text_raw="", full_text_clean="", segments=[], words=[],
@@ -2055,6 +2130,21 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         # الصوت المستخرج يبدأ من الصفر؛ توقيتات المستند يجب أن تبقى
         # مطلقة بزمن المصدر الأصلي وإلا تعذّر الرجوع إلى الفيديو.
         transcript = _shift_transcript(transcript, clip.start_seconds)
+        from audio.embedded_subtitles import (
+            extract_embedded_cues,
+            merge_cues_into_speech,
+        )
+
+        _cues, _info = extract_embedded_cues(
+            self.ffmpeg, video_path,
+            getattr(self.config.whisper, "language", ""))
+        if _cues:
+            transcript = merge_cues_into_speech(
+                transcript, _cues, _info,
+                anonymize=bool(getattr(
+                    self.config.document, "anonymize_names", False)),
+                clip_start=clip.start_seconds or 0.0,
+                clip_end=clip.end_seconds)
         job.save_artifact("transcription", "transcription.json",
                           transcript.model_dump_json(indent=2),
                           processing_fingerprint=transcription_fp,

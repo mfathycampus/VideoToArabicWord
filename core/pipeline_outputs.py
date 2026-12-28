@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -16,6 +17,67 @@ from utils.format_labels import format_label
 from utils.heartbeat import heartbeat_action
 from utils.logger import logger
 from utils.timestamps import humanize_title
+
+
+def persist_masked_frame_manifest(images_dir: Path, frames) -> int:
+    """يحدّث ``keyframes.json`` ببصمات لقطات عدّلها تركيب C في مكانها.
+
+    تركيب C يكتب اللقطة المموّهة فوق ملفها، فبصمة البيان المحفوظة
+    قبل التمويه تصير بصمة بايتات لم تعد موجودة: بوابة التصدير
+    (``figure_is_safe``) تحجب اللقطة لعدم تطابق البصمة وتطهير
+    D-258 يحذف ملفها، بينما الخطة عدّتها شكلًا خارجًا — مستند
+    العميل ينقص لقطة مموهة سليمة وبوابة قبول
+    ``has_embedded_images`` تسقط (CI ubuntu 3.12 وحده يشغّلها،
+    PR #141). التحديث هنا بعد بوابة إعادة OCR النهائية فقط،
+    وبنفس نمط ``strip_referenced_images_in_place``: بصمة اليوم
+    وأعلام الفحص كما هي على كائن اللقطة. غياب البيان أو تلفه
+    لا يخترع إثباتًا — تبقى اللقطة محجوبة fail-closed.
+    يعيد عدد القيود المحدّثة.
+    """
+    frames = [kf for kf in frames
+              if not getattr(kf, "sensitive", None)
+              and not getattr(kf, "redaction_failed", False)]
+    if not frames:
+        return 0
+    manifest_path = Path(images_dir).parent / "keyframes.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        logger.warning(
+            "تركيب C: لا بيان لقطات لتحديث بصمات اللقطات المموّهة — "
+            "ستحجبها بوابة التصدير fail-closed.")
+        return 0
+    by_name = {Path(str(kf.filename)).name: kf for kf in frames}
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        updated = 0
+        for entry in payload.get("keyframes", []):
+            if not isinstance(entry, dict):
+                continue
+            kf = by_name.get(Path(str(entry.get("filename", ""))).name)
+            if kf is None:
+                continue
+            entry["checksum"] = str(getattr(kf, "checksum", "") or "")
+            entry["redactions"] = dict(getattr(kf, "redactions", {}) or {})
+            entry["privacy_scanned"] = bool(
+                getattr(kf, "privacy_scanned", False))
+            entry["redacted"] = bool(getattr(kf, "redacted", False))
+            entry["redaction_algorithm"] = str(
+                getattr(kf, "redaction_algorithm", "") or "")
+            entry["sensitive"] = list(getattr(kf, "sensitive", []) or [])
+            entry["redaction_failed"] = bool(
+                getattr(kf, "redaction_failed", False))
+            entry["ocr_inconclusive"] = bool(
+                getattr(kf, "ocr_inconclusive", False))
+            entry["purged_unproven"] = False
+            updated += 1
+        if updated:
+            atomic_write_text(manifest_path, json.dumps(
+                payload, ensure_ascii=False, indent=2))
+        return updated
+    except Exception as exc:                        # noqa: BLE001
+        logger.warning(
+            f"تركيب C: تعذّر تحديث بيان اللقطات المموّهة: {exc} — "
+            "ستحجبها بوابة التصدير fail-closed.")
+        return 0
 
 
 class OutputsMixin:
@@ -898,6 +960,50 @@ class OutputsMixin:
         logger.info(f"حُجبت {len(withheld)} لقطة حساسة: {stamps}")
         return [k for k in keyframes if not getattr(k, "sensitive", None)]
 
+    def _require_masking_review(self, keyframes, images_dir) -> bool:
+        """مراجعة بشرية للقطات المموّهة قبل أي مخرج (D-404).
+
+        True إن أكّد الإنسان صراحة أو لا لقطة قابلة للتصدير.
+        رفضه أو تعذر الحوار في المسار التفاعلي يرفع
+        ``MaskingGateError`` فلا يخرج مخرج. بلا ردّ نداء (دفعات/
+        ليلي غير تفاعلي) لا ادعاء مراجعة: ملاحظة خطة صريحة
+        وFalse، والتمويه الآلي وحده حدّ معلن لا ضمان.
+        """
+        exportable = [
+            kf for kf in keyframes
+            if not getattr(kf, "sensitive", None)
+            and not getattr(kf, "redaction_failed", False)
+            and not getattr(kf, "ocr_inconclusive", False)]
+        if not exportable:
+            return True
+        callback = getattr(self, "masking_review_callback", None)
+        if callback is None:
+            self._plan_notes.append(
+                "masking_review: لم تتم مراجعة بشرية للقطات المموّهة "
+                "(تشغيل غير تفاعلي) — راجع اللقطات قبل مشاركة "
+                "المخرج؛ التمويه الآلي مساعدة لا ضمان كامل")
+            return False
+        paths = [Path(images_dir) / kf.filename for kf in exportable]
+        summary = {
+            "masked_lines": sum(
+                int((getattr(kf, "redactions", None) or {}).get(
+                    "composite_c") or 0) for kf in exportable),
+            "withheld": len(keyframes) - len(exportable),
+        }
+        from core.exceptions import MaskingGateError
+
+        try:
+            approved = callback(paths, summary)
+        except Exception as exc:               # noqa: BLE001
+            raise MaskingGateError(
+                "تعذّرت مراجعة اللقطات المموّهة قبل التصدير، "
+                "فمُنع خروج المخرج. أعد المعالجة وراجع اللقطات.") from exc
+        if not approved:
+            raise MaskingGateError(
+                "لم تُؤكَّد مراجعة اللقطات المموّهة، فمُنع خروج "
+                "المخرج. راجع اللقطات وأكّد صراحة للتصدير.")
+        return True
+
     def _build_plan(self, transcript, keyframes, video_path, metadata, emit,
                     images_dir=None, cancel_token=None) -> DocumentPlan:
         """يبني بنية الوثيقة — مرئيًّا، أو بإعادة صياغة، وإلا زمنيًا.
@@ -961,6 +1067,100 @@ class OutputsMixin:
             for kf in keyframes:
                 if getattr(kf, "ocr_text", ""):
                     kf.ocr_text = sanitize_ocr_text(kf.ocr_text)
+            # تركيب C (إعادة معايرة D-410 2026-12-28): allowlist
+            # تفريغ محاذٍ + كاشفات فئات قائمة + fail-closed، هنا
+            # حيث التفريغ واللقطات والمعجم معًا قبل أي مخرج.
+            # بلا تفريغ منطوق لا طبقة allowlist (كاشفات+بوابة+
+            # مراجعة بشرية وحدها، حد معلن) حتى لا تُطمس الشاشة
+            # كلها؛ وفشل قراءة/تركيب لقطة يحجبها لا يمرّرها.
+            from video.ocr import is_available as _ocr_available
+
+            composite_modified: list = []
+            if has_text and _ocr_available():
+                from core.glossary_store import split_terms
+                from video.allowlist_masking import (
+                    apply_composite_c_to_file,
+                )
+                from video.ocr import extract_text_and_words
+
+                glossary = split_terms(
+                    getattr(self.config.whisper, "glossary", "") or "")
+                for kf in keyframes:
+                    if (getattr(kf, "sensitive", None)
+                            or getattr(kf, "redaction_failed", False)
+                            or getattr(kf, "ocr_inconclusive", False)):
+                        continue
+                    stamp = float(getattr(kf, "timestamp", 0.0) or 0.0)
+                    spoken = " ".join(
+                        (s.text_clean or s.text_raw or "")
+                        for s in transcript.segments
+                        if s.start <= stamp + 45 and s.end >= stamp - 45)
+                    if not spoken.strip():
+                        continue
+                    frame_path = Path(images_dir) / kf.filename
+                    before_digest = ""
+                    masked_lines = 0
+                    try:
+                        result = extract_text_and_words(frame_path)
+                        if getattr(result, "failed", False):
+                            raise RuntimeError("ocr_failed")
+                        if not list(result[1] or []):
+                            # صفر سطور مقروءة: لا قرار allowlist
+                            # ممكن، وبوابة التحقق النهائية التالية
+                            # هي الحكم fail-closed على البايتات.
+                            continue
+                        # فن المتاح: تركيب C طبقة إضافية عند وجود
+                        # إشارة حساسة فعلية (اسم/قيمة مصنفة أو
+                        # تمويه قائم)، لا طمس افتراضي لكل لقطة
+                        # نظيفة يكسر المنتج الشغال (CI Ubuntu:
+                        # 10 اختبارات pipeline). بلا إشارة: كاشفات
+                        # قائمة + بوابة نهائية + مراجعة بشرية.
+                        from video.sensitive import (
+                            detect_person_names,
+                            is_identifier,
+                            scrub_sensitive_text,
+                        )
+
+                        ocr_text = str(result[0] or "")
+                        sensitive_signal = bool(
+                            getattr(kf, "redactions", None)
+                            or detect_person_names(ocr_text)
+                            or scrub_sensitive_text(
+                                ocr_text, (), detect_names=False)
+                            != ocr_text
+                            or any(is_identifier(tok.strip(".,:;()[]"))
+                                   for tok in ocr_text.split()))
+                        if not sensitive_signal:
+                            continue
+                        before_digest = hashlib.sha256(
+                            frame_path.read_bytes()).hexdigest()[:16]
+                        _kept, masked_lines = apply_composite_c_to_file(
+                            frame_path, list(result[1] or []),
+                            transcript=spoken, glossary=glossary)
+                    except Exception:               # noqa: BLE001
+                        kf.redaction_failed = True
+                        if "masking_gate" not in kf.sensitive:
+                            kf.sensitive = list(kf.sensitive) + [
+                                "masking_gate"]
+                        logger.warning(
+                            "تركيب C: حُجبت لقطة %s لتعذر فحصها.",
+                            kf.filename)
+                        continue
+                    # أي تغيّر بايتات — سطور مطموسة أو محو حبر وحده —
+                    # يبطل بصمة البيان المحفوظة، فيُسجَّل للتحديث بعد
+                    # بوابة إعادة OCR (وإلا حُجبت اللقطة وحُذفت).
+                    try:
+                        after_digest = hashlib.sha256(
+                            frame_path.read_bytes()).hexdigest()[:16]
+                    except OSError:
+                        kf.redaction_failed = True
+                        after_digest = before_digest
+                    if after_digest != before_digest:
+                        kf.checksum = after_digest
+                        kf.redactions = dict(
+                            getattr(kf, "redactions", {}) or {},
+                            composite_c=masked_lines)
+                        composite_modified.append(kf)
             gate = verify_final_frames(keyframes, Path(images_dir),
                                        strict_missing=False,
                                        proven_ok_without_ocr=True)
@@ -971,6 +1171,17 @@ class OutputsMixin:
                 self._plan_notes.append(
                     f"privacy: بوابة التمويه حجبت {len(gate.withheld)} "
                     "لقطة تعذّرت إعادة قراءتها بعد التمويه عن المستند")
+            # بصمات اللقطات التي عدّلها تركيب C تُحفظ في البيان بعد
+            # نجاح إعادة OCR عليها، وإلا حجبتها بوابة التصدير لعدم
+            # تطابق البصمة وحذفها التطهير رغم سلامتها (PR #141).
+            surviving = {id(k) for k in keyframes}
+            persist_masked_frame_manifest(
+                Path(images_dir),
+                [k for k in composite_modified if id(k) in surviving])
+            # مراجعة بشرية قبل التصدير (تركيب C، D-404): اللقطات
+            # بعد كل الطبقات تُعرض على الإنسان ويؤكد صراحة؛ رفض
+            # أو تعذر في المسار التفاعلي = لا مخرج.
+            self._require_masking_review(keyframes, Path(images_dir))
         # بوابة Q5 (2026-12-28): واجهة «معين» نفسها في تسجيل شاشة
         # تلوث لا مشهد فعلي — لقطاتها تُحجب قبل أي تخطيط/إرسال/
         # نص شاشة، وتُسمى في ملاحظات الخطة؛ وكلها واجهة = منع.
@@ -1098,6 +1309,16 @@ class OutputsMixin:
             # كان هذا المسار حكرًا على المؤلّف المرئي السحابي قبل قرار
             # النص-فقط، ولا يجوز أن يضيع تسجيل الشاشة الصامت معه.
             rewrite_transcript = transcript
+            if (provider is not None and not has_text
+                    and not provider.info.is_local):
+                # Q9: صامت = صفر خصم. إعادة صياغة غير محلية (مُدارة أو
+                # بمفتاح سحابي) على مصدر بلا كلام تخصم/تكلّف بلا مقابل
+                # معلن — يُبنى من اللقطات محليًا ويُقال ذلك صراحة.
+                self._plan_notes.append(
+                    "silent_source: لا كلام مسموع — لم تُستعمل إعادة "
+                    "الصياغة غير المحلية حتى لا يُخصم عن مصدر صامت؛ "
+                    "المستند من اللقطات ونص الشاشة محليًا")
+                provider = None
             if provider is not None and not has_text:
                 # Q9: صامت = صفر خصم وإعلان صريح وخطوات مصدرها الشاشة،
                 # لا منع الصياغة النصية نفسها: قرار النص-فقط 2026-12-25

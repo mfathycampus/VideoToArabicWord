@@ -409,6 +409,18 @@ def main() -> int:
               f"حروف {acc['char_accuracy']:.2%}  ({acc['model']})")
     print(f"{'=' * 60}")
     print(f"التقرير: {args.output}")
+    if below:
+        # لوج Actions لا يُقرأ بلا تسجيل (PR #141 ubuntu 3.12): سبب
+        # فشل القبول يُنشر Annotation يظهر في صفحة الفحوص نفسها.
+        print("::error title=ACCEPTANCE FAILED::groups="
+              f"{report['totals']['groups']} minimums={GROUP_MIN} "
+              f"below={sorted(below)}")
+        for line in gates["failures"][:20]:
+            print(f"::error title=ACCEPTANCE GATE::{line}")
+        for row in matrix["rows"]:
+            if not row["ok"]:
+                print("::error title=ACCEPTANCE MATRIX::"
+                      f"{row['file']} {row.get('result')} {row.get('error', '')}")
     return 0 if not below else 1
 
 

@@ -37,6 +37,73 @@ from version import APP_VERSION
 
 AUDIT_FILENAME = "audit.jsonl"
 
+
+_AUDIT_ERROR_TYPES = {
+    "Exception", "RuntimeError", "ValueError", "TypeError", "KeyError",
+    "IndexError", "AttributeError", "OSError", "IOError",
+    "FileNotFoundError", "PermissionError", "TimeoutError",
+    "ConnectionError", "ImportError", "ModuleNotFoundError",
+    "NotImplementedError", "StopIteration", "KeyboardInterrupt",
+    "SystemExit", "MemoryError", "RecursionError", "UnicodeDecodeError",
+    "UnicodeEncodeError", "JSONDecodeError", "CalledProcessError",
+    "SubprocessError", "BrokenPipeError", "FileExistsError",
+    "IsADirectoryError", "NotADirectoryError", "BlockingIOError",
+    "InterruptedError", "ConnectionResetError", "ConnectionAbortedError",
+    "ConnectionRefusedError", "ChildProcessError", "ProcessLookupError",
+    "OverflowError", "ZeroDivisionError", "AssertionError", "LookupError",
+    "NameError", "SyntaxError",
+    "AnkiSetupError", "AppBaseException", "ArtifactMissingError",
+    "AuditLogUnavailableError", "CreditExhaustedError",
+    "DocumentGenerationError", "DuplicateChargeError", "EnvironmentError",
+    "FFmpegExecutionError", "FFprobeNotFoundError", "FatalProviderError",
+    "FeatureGateError", "GlossaryError", "GpuRuntimeError",
+    "InsufficientDiskSpaceError", "LedgerCorruptError", "MaskingGateError",
+    "MediaError", "MediaValidationError", "ModelError",
+    "ModelUnavailableError", "NetworkError", "PipelineCancelledError",
+    "ProviderBillingError", "QualityGateError", "RecordingControlError",
+    "RecordingToolDownloadError", "RecordingToolUnavailableError",
+    "ResourceAllocationError", "ResourceError", "ResponseTruncatedError",
+    "RewriteUnavailableError", "TranscriptEditError", "UpdateError",
+    "UserInputError",
+}
+#: رموز خطأ معروفة في الكود فقط؛ رمز مصنوع قناة أرقام.
+_AUDIT_ERROR_CODES = {"[E3001]", "[E4001]", "[E5402]", "[E5403]", "[E8003]"}
+
+
+def _mask_audit_error(error: str) -> str:
+    """رسالة خطأ السجل بلا نص حر إطلاقًا (H12، 2026-12-28).
+
+    حيًّا على v1.30.35: سطر قديم احتفظ بجزء من عنوان ملف اجتماع
+    داخل رسالة الخطأ رغم حذف المسار — تنقية الأنماط تطارد الحالات.
+    الجذر: السجل للامتثال لا للتشخيص، فلا يحمل إلا نوع الاستثناء
+    ورموزًا مسموحة صراحة ([E####] وErrno وegress_unknown)، وكل
+    نص حر آخر — عنوان ملف أو اسم أو محتوى — يسقط كله.
+    """
+    import re
+
+    text = str(error or "").strip()
+    if not text:
+        return ""
+    parts = []
+    head = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:", text)
+    if head and head.group(1) in _AUDIT_ERROR_TYPES:
+        parts.append(head.group(1) + ":")
+    # رموز مربوطة الموضع فقط: ذكرها داخل نص حر لا يرقّيها لحقيقة.
+    if re.match(r"^egress_unknown\s*:", text) or re.search(
+            r"\|\s*egress_unknown\s*:", text):
+        parts.append("egress_unknown:")
+    anchored = re.match(
+        r"^[A-Za-z_][A-Za-z0-9_]*:\s*(\[E[0-9]{3,5}\])", text)
+    codes = [anchored.group(1)] if anchored and \
+        anchored.group(1) in _AUDIT_ERROR_CODES else []
+    parts.extend(codes[:2])
+    errno = re.match(
+        r"^[A-Za-z_][A-Za-z0-9_]*:\s*\[Errno ([0-9]{1,3})\]", text)
+    if errno and int(errno.group(1)) <= 200:
+        parts.append(f"[Errno {errno.group(1)}]")
+    parts.append("[تفاصيل محذوفة]")
+    return " ".join(parts)
+
 #: مزوّدات تُخرج النصّ من الجهاز. ``ollama`` ليس منها — محلّي بالكامل.
 #: القائمة صريحة لا مشتقّة من ``is_local``: حقلٌ يقرأه مدقّق امتثال لا
 #: يجوز أن يعتمد على صفةٍ قد يغيّرها تعديلٌ في وحدة أخرى بلا انتباه.
@@ -56,6 +123,74 @@ def default_audit_dir() -> Path:
     if override:
         return Path(override)
     return Path.home() / ".config" / "video_ai_doc" / "audit"
+
+
+# --- تحقق لكل حقل (H12 خصم2): لا سطح في السجل يحمل نصًا حرًا ---
+_AUDIT_STAGES = {"validation", "metadata", "audio_extraction",
+                 "transcription", "scene_detection", "keyframes",
+                 "matching", "document"}
+_AUDIT_CATEGORIES = {"names", "emails", "numbers", "secrets", "paths", "otp"}
+_AUDIT_PROVIDERS = {"anthropic", "maeen_managed", "openai",
+                    "openai_compatible", "azure_openai", "cohere", "ollama"}
+
+
+def _audit_num(value, cap, *, integer=False):
+    import math
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if not math.isfinite(value) or value < 0 or value > cap:
+        return 0
+    return int(value) if integer else round(float(value), 2)
+
+
+def _audit_bool(value):
+    return value if isinstance(value, bool) else None
+
+
+def _audit_choice(value, allowed, default=""):
+    return value if isinstance(value, str) and value in allowed else default
+
+
+def _audit_hash(value, *, identity=False):
+    import re
+
+    text = str(value or "")
+    if identity:
+        # بصمة كلها أرقام قد تكون هاتفًا مزروعًا؛ اشترط حرفًا سداسيًا.
+        return text if re.fullmatch(
+            r"sha256:(?=[0-9a-f]*[a-f])[0-9a-f]{12}", text) else ""
+    return text if re.fullmatch(r"[0-9a-f]{64}", text) else ""
+
+
+def _audit_build(value):
+    import re
+    text = str(value or "")
+    return text if text == "unknown" or re.fullmatch(
+        r"(source:)?[0-9a-f]{7,40}", text) else "unknown"
+
+
+def _audit_os(value):
+    import re
+    text = str(value or "")
+    if re.search(r"[0-9]{7,}", text):
+        return ""
+    return text if re.fullmatch(
+        r"(Windows|Linux|Darwin) [0-9][0-9A-Za-z.\-]{0,30}", text) else ""
+
+
+def _audit_dict(value, allowed_keys, cap, *, integer=False):
+    if not isinstance(value, dict):
+        return {}
+    return {k: _audit_num(v, cap, integer=integer)
+            for k, v in value.items() if k in allowed_keys}
+
+
+def _audit_providers(value):
+    if not isinstance(value, list):
+        return []
+    return [v for v in dict.fromkeys(
+        v for v in value if isinstance(v, str)) if v in _AUDIT_PROVIDERS]
 
 
 @dataclass
@@ -112,41 +247,45 @@ class AuditRecord:
         return {
             "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "app_version": APP_VERSION,
-            "build": build_id(),
+            "build": _audit_build(build_id()),
             # هوية الجهاز بصمة لا اسمًا صريحًا في سجلّ يُشارك للامتثال.
             "user": _identity_hash(_current_user()),
             "host": _identity_hash(_hostname()),
-            "os": f"{platform.system()} {platform.release()}",
+            "os": _audit_os(f"{platform.system()} {platform.release()}"),
             # D-374: السطر الخام نفسه في مجلد المهمة يُقرأ كعميل،
             # فلا مسار ولا اسم ملف صريح فيه أصلًا — بصمة كما التصدير،
             # لا تنقية عند التصدير وحدها وتاريخ خام باقٍ على القرص.
             "source_name": (_identity_hash(self.source_name)
                             if self.source_name else ""),
-            "source_type": self.source_type,
-            "source_bytes": self.source_bytes,
-            "duration_seconds": round(self.duration_seconds, 2),
+            "source_type": _audit_choice(self.source_type, {"audio", "video"}),
+            "source_bytes": _audit_num(self.source_bytes, 200_000_000_000, integer=True),
+            "duration_seconds": round(_audit_num(self.duration_seconds, 604800), 2),
             "job_dir": (_identity_hash(self.job_dir)
                         if self.job_dir else ""),
-            "outputs": [_identity_hash(o) if o else ""
-                        for o in self.outputs],
+            "outputs": [_identity_hash(str(o)) if str(o or "") else ""
+                        for o in (self.outputs[:256]
+                                  if isinstance(self.outputs, list)
+                                  else [self.outputs]
+                                  if isinstance(self.outputs, (str, dict))
+                                  else [])],
             # B3 v1.30.32: اسم المحرك/النموذج الداخلي مكتوب في
             # audit مجلد المهمة الذي يقرأه العميل. الوصف العام يثبت
             # أن التفريغ محلي بلا تسمية مزوّد/نموذج.
             "engine": "محرك محلي" if self.engine else "",
             "model": "نموذج محلي" if self.model else "",
-            "text_left_device": self.text_left_device,
-            "cloud_providers": self.cloud_providers,
-            "permitted_providers": self.permitted_providers,
-            "attempted_no_egress": self.attempted_no_egress,
-            "images_left_device": self.images_left_device,
-            "egress_status": self.egress_status,
-            "egress_requests": self.egress_requests,
-            "egress_categories": self.egress_categories,
-            "egress_content_sha256": self.egress_content_sha256,
-            "status": self.status,
-            "error": clean(self.error[:300]),
-            "elapsed_seconds": round(self.elapsed_seconds, 1),
-            "stage_seconds": self.stage_seconds,
+            "text_left_device": _audit_bool(self.text_left_device),
+            "cloud_providers": _audit_providers(self.cloud_providers),
+            "permitted_providers": _audit_providers(self.permitted_providers),
+            "attempted_no_egress": bool(_audit_bool(self.attempted_no_egress)),
+            "images_left_device": _audit_num(self.images_left_device, 100000, integer=True),
+            "egress_status": _audit_choice(self.egress_status, {"sent", "not_sent", "unknown", "pending"}, "unknown"),
+            "egress_requests": _audit_num(self.egress_requests, 100000, integer=True),
+            "egress_categories": _audit_dict(self.egress_categories, _AUDIT_CATEGORIES, 100000, integer=True),
+            "egress_content_sha256": _audit_hash(self.egress_content_sha256),
+            "status": _audit_choice(self.status, {"started", "completed", "failed", "cancelled"}, "unknown"),
+            "error": _mask_audit_error(str(self.error or "")[:300]),
+            "elapsed_seconds": round(_audit_num(self.elapsed_seconds, 604800), 1),
+            "stage_seconds": _audit_dict(self.stage_seconds, _AUDIT_STAGES, 604800),
         }
 
 
@@ -216,9 +355,14 @@ def _last_line_hash(path: Path) -> str:
     """بصمة آخر سطر صالح — سلسلة سلامة تكشف حذف/تعديل سطر سابق."""
     try:
         size = path.stat().st_size
-        with open(path, "rb") as handle:
-            handle.seek(max(0, size - 65536))
-            tail = handle.read().decode("utf-8", "replace")
+        window = 65536
+        while True:
+            with open(path, "rb") as handle:
+                handle.seek(max(0, size - window))
+                tail = handle.read().decode("utf-8", "replace")
+            if window >= size or "\n" in tail.strip("\n"):
+                break
+            window *= 4
         for line in reversed(tail.splitlines()):
             try:
                 data = json.loads(line)
@@ -253,14 +397,14 @@ def _sanitize_history(path: Path) -> None:
             dirty = True
             continue
         clean = _sanitize_export_row(row)
-        # التصدير يعمّم أسماء المزوّدين؛ السجل الداخلي يبقيها للامتثال.
+        # التصدير يعمّم أسماء المزوّدين؛ السجل الداخلي يبقي المعروفة
+        # منها فقط للامتثال، لا أي نص مزروع في القائمة.
         for key in ("cloud_providers", "permitted_providers"):
             if key in row:
-                clean[key] = row[key]
-        if any(clean.get(k) != row.get(k) for k in
-               ("user", "host", "source_name", "job_dir", "outputs",
-                "error")):
-            dirty = True
+                clean[key] = _audit_providers(row[key])
+        # أي فرق في أي سطح، أو مفاتيح مكررة/هروب في السطر الخام:
+        # إعادة كتابة دائمة أبسط وأصدق من فحص قذر جزئي يفوّت سطحًا.
+        dirty = True
         rows.append(clean)
     if not dirty:
         return
@@ -278,8 +422,18 @@ def _sanitize_history(path: Path) -> None:
         prev = row["line_hash"]
         out.append(json.dumps(row, ensure_ascii=False))
     tmp = path.with_suffix(".jsonl.tmp")
+    if tmp.is_symlink():
+        tmp.unlink()
     tmp.write_text("\n".join(out) + ("\n" if out else ""), encoding="utf-8")
+    try:
+        tmp.chmod(0o600)
+    except OSError:
+        pass
     os.replace(tmp, path)
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
 
 
 def _append_line(directory: Path, payload: dict) -> Path:
@@ -291,8 +445,9 @@ def _append_line(directory: Path, payload: dict) -> Path:
     path = directory / AUDIT_FILENAME
     if path.is_file() and path.stat().st_size >= MAX_AUDIT_BYTES:
         os.replace(path, directory / "audit.1.jsonl")
+    if (directory / "audit.1.jsonl").is_file():
         _sanitize_history(directory / "audit.1.jsonl")
-    elif path.is_file():
+    if path.is_file():
         _sanitize_history(path)
     import hashlib
     body = dict(payload)
@@ -312,7 +467,11 @@ def _append_line(directory: Path, payload: dict) -> Path:
 
 def write(record: AuditRecord, *extra_dirs: Optional[Path]) -> List[Path]:
     """يُلحق السطر بالسجلّ المركزي وبكل مجلد إضافي. لا يرمي أبدًا."""
-    payload = record.as_line()
+    try:
+        payload = record.as_line()
+    except Exception:
+        logger.warning("تعذّرت كتابة سجلّ التدقيق: سطر غير صالح")
+        return []
     written: List[Path] = []
     seen = set()
     targets = [default_audit_dir(), *[Path(d) for d in extra_dirs if d]]
@@ -327,7 +486,9 @@ def write(record: AuditRecord, *extra_dirs: Optional[Path]) -> List[Path]:
         try:
             written.append(_append_line(Path(directory), payload))
         except Exception as exc:
-            logger.warning(f"تعذّرت كتابة سجلّ التدقيق في {directory}: {exc}")
+            kind = type(exc).__name__
+            logger.warning("تعذّرت كتابة سجلّ التدقيق: %s",
+                           kind if kind in _AUDIT_ERROR_TYPES else "خطأ")
     return written
 
 
@@ -335,6 +496,16 @@ def write(record: AuditRecord, *extra_dirs: Optional[Path]) -> List[Path]:
 _EXPORT_KEEP = {"at", "app_version", "build", "os", "source_type",
                 "egress_status", "status", "line_hash", "prev_hash",
                 "egress_content_sha256", "engine", "model"}
+
+_AUDIT_KNOWN_FIELDS = {
+    "at", "app_version", "build", "user", "host", "os", "source_name",
+    "source_type", "source_bytes", "duration_seconds", "job_dir",
+    "outputs", "engine", "model", "text_left_device", "cloud_providers",
+    "permitted_providers", "attempted_no_egress", "images_left_device",
+    "egress_status", "egress_requests", "egress_categories",
+    "egress_content_sha256", "status", "error", "elapsed_seconds",
+    "stage_seconds", "prev_hash", "line_hash",
+}
 
 
 def _sanitize_export_row(row: dict) -> dict:
@@ -373,27 +544,64 @@ def _sanitize_export_row(row: dict) -> dict:
     out: dict = {}
     for key, value in row.items():
         if key in ("user", "host", "source_name", "job_dir"):
-            # D-324: اسم المصدر ومجلد المهمة بصمة لا نص صريح في CSV
-            # يُشارك للامتثال — التمييز/العدّ يبقى والهوية لا تخرج.
-            # يشمل الصفوف القديمة الصريحة عند كل تصدير.
             text = str(value or "")
-            out[key] = text if text.startswith("sha256:") or not text \
-                else _identity_hash(text)
+            out[key] = _audit_hash(text, identity=True) or (
+                _identity_hash(text) if text else "")
         elif key == "outputs":
-            # أسماء المخرجات تحمل عنوان المصدر نفسه غالبًا.
-            values = value if isinstance(value, list) else [value]
-            out[key] = [_identity_hash(str(v)) if str(v or "") else ""
-                        for v in values]
+            values = value[:256] if isinstance(value, list) else [value]
+            out[key] = [_audit_hash(str(v or ""), identity=True) or (
+                _identity_hash(str(v)) if str(v or "") else "")
+                for v in values]
         elif key in ("cloud_providers", "permitted_providers"):
-            # لا اسم مزوّد صريح في ملف يُشارك (قاعدة محمد)؛ العدد
-            # والفرق مسموح/مستعمل يبقيان بلا هوية المزوّد. بصمة اسم
-            # معروف قابلة للتخمين، فالوصف العام أصدق أمنًا.
-            values = value if isinstance(value, list) else [value]
-            out[key] = ["مزود سحابي" for v in values if str(v or "")]
-        elif key in _EXPORT_KEEP:
-            out[key] = value
-        else:
-            out[key] = clean(value, path_field=key in ("job_dir", "outputs"))
+            out[key] = ["مزود سحابي" for _ in _audit_providers(value)]
+        elif key == "error":
+            out[key] = _mask_audit_error(str(value or ""))
+        elif key in ("engine", "model"):
+            out[key] = ("محرك محلي" if key == "engine" else "نموذج محلي") \
+                if str(value or "") else ""
+        elif key == "status":
+            out[key] = _audit_choice(
+                value, {"started", "completed", "failed", "cancelled"},
+                "unknown")
+        elif key == "source_type":
+            out[key] = _audit_choice(value, {"audio", "video"})
+        elif key == "egress_status":
+            out[key] = _audit_choice(
+                value, {"sent", "not_sent", "unknown", "pending"}, "unknown")
+        elif key == "at":
+            out[key] = ""
+            if isinstance(value, str):
+                try:
+                    import datetime
+                    parsed = datetime.datetime.strptime(
+                        value, "%Y-%m-%dT%H:%M:%S%z")
+                    if 2020 <= parsed.year <= 2100:
+                        out[key] = value
+                except ValueError:
+                    pass
+        elif key == "app_version":
+            out[key] = value if isinstance(value, str) and re.fullmatch(
+                r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", value) else ""
+        elif key == "build":
+            out[key] = _audit_build(value)
+        elif key == "os":
+            out[key] = _audit_os(value)
+        elif key in ("line_hash", "prev_hash", "egress_content_sha256"):
+            out[key] = _audit_hash(value)
+        elif key == "source_bytes":
+            out[key] = _audit_num(value, 200_000_000_000, integer=True)
+        elif key in ("duration_seconds", "elapsed_seconds"):
+            out[key] = _audit_num(value, 604800)
+        elif key in ("images_left_device", "egress_requests"):
+            out[key] = _audit_num(value, 100000, integer=True)
+        elif key in ("text_left_device", "attempted_no_egress"):
+            out[key] = _audit_bool(value)
+        elif key == "stage_seconds":
+            out[key] = _audit_dict(value, _AUDIT_STAGES, 604800)
+        elif key == "egress_categories":
+            out[key] = _audit_dict(
+                value, _AUDIT_CATEGORIES, 100000, integer=True)
+        # حقل مجهول: المفتاح نفسه نص حر محتمل، فيسقط كله.
     return out
 
 
@@ -414,9 +622,11 @@ def export_csv(directory: Optional[Path] = None) -> Optional[Path]:
             continue
         rows.append(_sanitize_export_row(row))
         for key in row:
-            if key not in fields:
+            if key in _AUDIT_KNOWN_FIELDS and key not in fields:
                 fields.append(key)
     target = source.with_name("audit.csv")
+    if target.is_symlink():
+        target.unlink()
     with open(target, "w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()

@@ -122,6 +122,7 @@ def _shrinkable(label: QLabel) -> QLabel:
 
 
 class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
+    _open_missing_result: tuple = (None, None)
     def __init__(self, config: Optional[AppConfig] = None,
                  config_path: Optional[Path] = None) -> None:
         super().__init__()
@@ -157,6 +158,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._build_ui()
         self._refresh_entitlement_locks()
         self._apply_accessibility()
+        # H20: آخر مستند مكتمل من جلسات سابقة يُستعاد عند الفتح،
+        # أو يظهر سبب التعطيل — لا زر معطّل صامت رغم اكتمالات قديمة.
+        self._refresh_open_button()
         self._refresh_profile_notice()
         self._warn_if_config_failed_to_load()
         # إبلاغٌ دوريّ مقيَّد بالوقت (مرّة كل 6 ساعات على الأكثر) — انظر
@@ -1034,8 +1038,15 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.open_button = QPushButton("فتح المستند")
         self.open_button.clicked.connect(self.open_result)
         self.open_button.setEnabled(False)
+        # H20: تعطيل صامت بلا تفسير كان العيب — التسمية بجانب الزر
+        # تسمّي المستند المقصود أو سبب التعطيل ظاهرًا دائمًا.
+        self.open_hint_label = QLabel("")
+        _shrinkable(self.open_hint_label)
+        self.open_hint_label.setStyleSheet(
+            f"color: {theme.MUTED}; font-size: 12px;")
         actions.addWidget(self.start_button)
         actions.addWidget(self.open_button)
+        actions.addWidget(self.open_hint_label, 1)
         actions.addStretch(1)
         for btn in (self.pause_button, self.cancel_button, self.rebuild_button):
             btn.setProperty("ghost", "true")
@@ -1772,6 +1783,13 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.update_check_button.clicked.connect(
             lambda: self._auto_update_check(manual=True))
         column.addWidget(self.update_check_button)
+        # مساعدة/دعم/حول: مدخل ظاهر دائمًا (كان غائبًا تمامًا).
+        self.help_button = QPushButton("المساعدة والدعم\nوحول معين")
+        self.help_button.setAccessibleName("المساعدة والدعم وحول معين")
+        self.help_button.setToolTip(
+            "إصدار معين وعناوين الدعم الرسمية والموقع")
+        self.help_button.clicked.connect(self.show_help_dialog)
+        column.addWidget(self.help_button)
         version = QLabel(f"الإصدار {APP_VERSION}")
         version.setObjectName("sidebarFoot")
         column.addWidget(version)
@@ -1856,9 +1874,15 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         box = QGroupBox("الترخيص")
         column = QVBoxLayout(box)
         column.setSpacing(12)
+        # H30: اسم الباقة سطر بارز وحده — كان مدفونًا أول سطر في نص
+        # متعدد الأسطر واسمه المقروء عنوانًا عامًا يحجب النص كله.
+        self.license_plan_label = QLabel("")
+        self.license_plan_label.setWordWrap(True)
+        self.license_plan_label.setStyleSheet(
+            "font-weight: 700; font-size: 15px;")
+        column.addWidget(self.license_plan_label)
         self.license_details_label = QLabel("")
         self.license_details_label.setWordWrap(True)
-        self.license_details_label.setAccessibleName("تفاصيل الباقة والترخيص")
         column.addWidget(self.license_details_label)
         self._refresh_license_details()
         self.license_copy_button = QPushButton("نسخ كود التفعيل")
@@ -1872,6 +1896,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         column.addWidget(hint)
+        # التحديث الأول جرى قبل وجود زر النسخ فبقي مفعّلًا بلا عقد؛
+        # إعادة أخيرة بعد اكتمال العناصر تضبط حالته من العقد نفسه.
+        self._refresh_license_details()
         return box
 
     def _refresh_license_details(self) -> None:
@@ -1885,11 +1912,29 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             lease = app_gate.current_lease()
         except Exception:                              # noqa: BLE001
             lease = None
-        label.setText(app_gate.license_details_text(lease))
+        details = app_gate.license_details_text(lease)
+        label.setText(details)
+        # الاسم المقروء هو النص الفعلي — عنوان عام كان يحجب التفاصيل
+        # كلها عن قارئ الشاشة/UIA فلا اسم باقة يصل (H30).
+        label.setAccessibleName(details)
+        plan_label = getattr(self, "license_plan_label", None)
+        if plan_label is not None:
+            plan = app_gate.plan_label(lease)
+            text = f"الباقة: {plan}" if plan else "الباقة: لا كود مفعّل بعد"
+            plan_label.setText(text)
+            plan_label.setAccessibleName(text)
         button = getattr(self, "license_copy_button", None)
         if button is not None:
             button.setText("نسخ كود التفعيل")
-            button.setEnabled(bool(lease and getattr(lease, "code", "")))
+            has_code = bool(lease and getattr(lease, "code", ""))
+            button.setEnabled(has_code)
+            button.setToolTip("" if has_code else "لا كود مفعّل على هذا الجهاز لنسخه.")
+
+    def show_help_dialog(self) -> None:
+        """«المساعدة والدعم وحول معين»: إصدار وعناوين رسمية، بلا إرسال."""
+        from ui.help_dialog import HelpDialog
+
+        HelpDialog(self).exec()
 
     def _copy_license_code(self) -> None:
         """نسخ صريح بضغطة العميل وحده؛ العرض يبقى مقنّعًا."""
@@ -2035,6 +2080,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 text = f"الترخيص: حتى {expiry} — {days_label(max(0, days))}"
             else:
                 text = "الترخيص: فعّال"
+            # H30: اسم الباقة ظاهر في الشارة نفسها لا في الإعدادات فقط.
+            from licensing import app_gate as _app_gate
+
+            plan = _app_gate.plan_label(lease)
+            if plan:
+                text = f"باقة {plan} · {text}"
             from licensing.client import format_credit_minutes, valid_credit_minutes
 
             credit = valid_credit_minutes(
@@ -2061,6 +2112,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             color = theme.ON_INK
 
         badge.setText(text)
+        badge.setAccessibleName(text)
         badge.setStyleSheet(f"color: {color}; font-size: 12px;")
         badge.setToolTip(verdict.message)
         badge.setVisible(True)
@@ -2547,6 +2599,15 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             self.output_label.setText(path)
             self.append_log(f"مجلد الحفظ: {path}")
             self._save_config()
+            # H20: مستند المجلد السابق لا يبقى مقصودًا بالزر؛
+            # يُبحث عن آخر مكتمل في المجلد الجديد أو يُفسَّر الغياب.
+            if self.result_path is not None:
+                try:
+                    self.result_path.resolve().relative_to(
+                        Path(path).resolve())
+                except (OSError, ValueError):
+                    self.result_path = None
+            self._refresh_open_button()
 
     def append_log(self, message: str) -> None:
         self.log.append(message)
@@ -2892,7 +2953,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.append_log(f"انتهت الدفعة الليلية: {summary.message()}")
         if summary.succeeded:
             self.result_path = self.config.application.output_dir
-            self.open_button.setEnabled(True)
+            self._refresh_open_button()
 
     def _on_night_failed(self, message: str) -> None:
         self.progress.setRange(0, 100)
@@ -3456,6 +3517,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.worker.progress.connect(self.on_progress)
         self._job_warnings: list[str] = []
         self.worker.warned.connect(self.on_warned)
+        self.worker.masking_review_requested.connect(
+            self.on_masking_review_requested)
         self.worker.completed.connect(self.on_completed)
         self.worker.failed.connect(self.on_failed)
         self.worker.cancelled.connect(self.on_cancelled)
@@ -3519,12 +3582,85 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.cancel_button.setVisible(running)
         self.progress.setVisible(running or self.progress.value() > 0)
         if running:
-            self.open_button.setEnabled(False)
+            self._refresh_open_button()
             self.rebuild_button.setEnabled(False)
             self.progress.setValue(0)
 
+    def _refresh_open_button(self) -> None:
+        """حالة «فتح المستند» الوحيدة: مفعّل لآخر مكتمل فعليًا أو مفسَّر.
+
+        H20 (2026-12-28): كان الزر يُفعَّل داخل الجلسة فقط، فبعد
+        إعادة الفتح — أو بدء مهمة جديدة فشلت — بقي معطّلًا بلا أي
+        تفسير رغم اكتمالات قديمة. الآن: نتيجة الجلسة الموجودة أولًا،
+        وإلا آخر مستند مكتمل في مجلد الحفظ (``latest_completed_document``)،
+        وإلا تعطيل بتفسير ظاهر بجانب الزر وتلميح. أثناء المعالجة
+        تعطيل مفسَّر أيضًا، ويعود بعده تلقائيًا عبر ``_reset_buttons``.
+        """
+        if not hasattr(self, "open_button"):
+            return
+        shortcut = "\n(Ctrl+Shift+O)"
+        if getattr(self, "_processing", False):
+            reason = ("المعالجة جارية — يُفتح آخر مستند مكتمل "
+                      "بعد انتهائها.")
+            self.open_button.setEnabled(False)
+            self.open_button.setToolTip(reason + shortcut)
+            self.open_hint_label.setText(reason)
+            return
+        # مستند سقط لبديل أقدم عند غيابه ثم عاد لمكانه يستعيد الزر؛
+        # أي نتيجة جلسة أحدث من الخارج تلغي هذا التتبّع.
+        missing, fallback_used = getattr(
+            self, "_open_missing_result", (None, None))
+        if missing is not None:
+            if self.result_path not in (missing, fallback_used):
+                self._open_missing_result = (None, None)
+            elif (missing.is_file() and missing.stat().st_size > 0):
+                self.result_path = missing
+                self._open_missing_result = (None, None)
+        result = self.result_path
+        if result is not None and (not result.exists()
+                                   or (result.is_file()
+                                       and result.stat().st_size <= 0)):
+            # حُذف/نُقل بعد اكتماله: بديل أقدم صالح أو تفسير صريح.
+            from core.job_registry import latest_completed_document
+
+            fallback = latest_completed_document(
+                self.config.application.output_dir)
+            if fallback is None:
+                # يُبقى المسار: إن عاد الملف لمكانه (قرص شبكة/نقل
+                # مؤقت) يعاد التفعيل عند التحديث التالي بلا فقد.
+                reason = (f"المستند الأخير «{result.name}» لم يعد "
+                          "موجودًا في مكانه، ولا مستند مكتمل آخر في "
+                          "مجلد الحفظ — عالج ملفًا أو افتح «المهام "
+                          "السابقة».")
+                self.open_button.setEnabled(False)
+                self.open_button.setToolTip(reason + shortcut)
+                self.open_hint_label.setText(reason)
+                return
+            self._open_missing_result = (result, fallback)
+            self.result_path = result = fallback
+        if result is None:
+            from core.job_registry import latest_completed_document
+
+            result = latest_completed_document(
+                self.config.application.output_dir)
+            self.result_path = result
+        if result is None:
+            reason = ("لا مستند مكتمل بعد في مجلد الحفظ — عالج "
+                      "ملفًا أولًا، أو غيّر مجلد الحفظ إن كانت "
+                      "مستنداتك في مكان آخر.")
+            self.open_button.setEnabled(False)
+            self.open_button.setToolTip(reason + shortcut)
+            self.open_hint_label.setText(reason)
+            return
+        label = (f"آخر مستند مكتمل: {result.name}"
+                 if result.is_file() else f"مجلد المخرجات: {result}")
+        self.open_button.setEnabled(True)
+        self.open_button.setToolTip(f"يفتح: {result}" + shortcut)
+        self.open_hint_label.setText(label)
+
     def _reset_buttons(self) -> None:
         self._set_running(False)
+        self._refresh_open_button()
         self._refresh_estimate()
         self.start_button.setEnabled(self.video_path is not None)
         self.pause_button.setText("إيقاف مؤقت")
@@ -3570,6 +3706,23 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         else:
             self.status_label.setText(message)
 
+    def on_masking_review_requested(self, paths: list, summary: dict,
+                                    holder: dict) -> None:
+        """مراجعة بشرية للقطات المموّهة قبل التصدير (D-404).
+
+        العامل الخلفي منتظر القرار؛ أي تعذر هنا رفض لا تصدير.
+        """
+        try:
+            from ui.masking_review_dialog import confirm_masked_frames
+
+            holder["approved"] = confirm_masked_frames(
+                self, [Path(p) for p in paths], summary)
+        except Exception:                       # noqa: BLE001
+            self.append_log("تعذّر حوار مراجعة التمويه — لم يُصدَّر شيء.")
+            holder["approved"] = False
+        finally:
+            holder["event"].set()
+
     def on_warned(self, notes: list) -> None:
         self._job_warnings = [str(n).split(": ", 1)[-1] for n in notes]
         for text in self._job_warnings:
@@ -3584,7 +3737,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.status_label.setText(
             "اكتملت المعالجة مع تنبيهات — راجعها قبل الاعتماد."
             if warnings_now else "اكتملت المعالجة بنجاح.")
-        self.open_button.setEnabled(True)
+        self._refresh_open_button()
         self.append_log(f"تم إنشاء المستند: {path}")
         self.report_job_usage()
         self._after_job()

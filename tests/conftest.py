@@ -128,3 +128,30 @@ def pytest_runtest_logstart(nodeid, location):
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(f"RUNNING: {nodeid}\n")
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    """فشل جلسة بلا اختبار فاشل (تغطية تحت الحد مثلًا) يظهر Annotation.
+
+    PR #141 (2026-12-28): جوب ubuntu Python 3.12 وحده فشل بـ exit 1
+    وAnnotation وحيدة «Process completed»، بلا FAILED TEST — لأن
+    الفشل كان في بوابة الجلسة (تغطية/قبول) لا في اختبار، ولوج
+    Actions لا يُقرأ بلا تسجيل. هنا يُنشر سبب الجلسة نفسه.
+    """
+    import os
+
+    if not exitstatus or os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    stats = {key: len(value) for key, value in
+             terminalreporter.stats.items() if value}
+    cov_total = None
+    cov_plugin = config.pluginmanager.get_plugin("_cov")
+    if cov_plugin is not None:
+        cov_total = getattr(cov_plugin, "cov_total", None)
+    import sys
+
+    sys.__stdout__.write(
+        f"\n::error title=PYTEST SESSION FAILED::exitstatus={exitstatus} "
+        f"stats={stats} cov_total={cov_total}\n")
+    sys.__stdout__.flush()
