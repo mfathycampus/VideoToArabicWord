@@ -197,17 +197,31 @@ class KeyframeSelector:
                            | {float(f) for f in np.linspace(0.45, 0.92, count)})
         return [scene.start + span * f for f in fractions]
 
+    #: حارس محتوى حقيقي لمرشّح رُفض «فارغًا»: شريحة نصية بسيطة على
+    #: لوحة كبيرة (مربع 1080×1080، W38) كثافتها النسبية دون العتبة
+    #: ولونها الغالب فوقها، لكن حوافّها وحدّتها وتباينها حقيقية
+    #: (مقيس: كثافة 0.0017–0.0022، حدّة 127–161، تباين ~20) بينما
+    #: صندوق تحميل وحيد (كثافة 0.0005، حدّة 6، تباين 3) وإطار منتظم
+    #: (صفر كلها) لا يجتازان. لا يُستخدم إلا إن خرج الفيديو كله
+    #: بلا لقطة واحدة — انظر شبكة الأمان في ``extract``.
+    RESCUE_MIN_DENSITY = 0.0008
+    RESCUE_MIN_SHARPNESS = 40.0
+    RESCUE_MIN_CONTRAST = 8.0
+
     def _evaluate(self, cap, timestamp: float, fps: float,
                   rotation_plan: RotationPlan, scene_end: float,
                   video_path: Optional[Path] = None, ffmpeg=None,
                   temp_dir: Optional[Path] = None,
-                  scene_reference: Optional[np.ndarray] = None
+                  scene_reference: Optional[np.ndarray] = None,
+                  blank_pool: Optional[list] = None
                   ) -> Optional[tuple[float, np.ndarray, FrameQuality, float]]:
         """يعيد (درجة, إطار, جودة) أو None إن كان الإطار غير صالح.
 
         ``scene_reference``: إطار الحالة المستقرة قرب نهاية المشهد. يُقرأ
         **مرة واحدة لكل مشهد** في ``extract`` بدل مرة لكل مرشّح — فهو
         نفسه لكل مرشّحي المشهد، وقراءته خمس مرات كانت هدرًا خالصًا.
+        ``blank_pool``: إن مُرّرت، تُجمع فيها المرشّحات المرفوضة
+        «فارغة» ذات المحتوى الحقيقي لشبكة أمان صفر-لقطات.
         """
         settle_probe = min(timestamp + self.config.settle_probe_seconds,
                            scene_end - 0.4)
@@ -220,6 +234,12 @@ class KeyframeSelector:
         quality = measure(frame)
         if quality.is_blank(self.config.min_content_density,
                             self.config.max_dominant_color_ratio):
+            if (blank_pool is not None
+                    and quality.content_density >= self.RESCUE_MIN_DENSITY
+                    and quality.sharpness >= self.RESCUE_MIN_SHARPNESS
+                    and quality.contrast >= self.RESCUE_MIN_CONTRAST):
+                blank_pool.append(
+                    (quality.score(), frame, timestamp, 0.0, quality))
             return None
         if quality.brightness < self.config.min_brightness \
                 and quality.content_density < 0.01:
@@ -343,6 +363,9 @@ class KeyframeSelector:
             # نحتفظ بالبصمة والدرجة فقط، لا بالإطارات: 150 إطارًا بدقة
             # كاملة تتجاوز جيجابايت من الذاكرة.
             candidates: list[dict] = []
+            # أفضل مرفوض «فارغ» ذي محتوى حقيقي من كل مشهد — شبكة
+            # أمان إن رُفضت كل المشاهد (شريحة بسيطة على لوحة كبيرة).
+            rescue_candidates: list[dict] = []
             last_time = -1e9
             total_scenes = max(1, len(scenes))
             last_emit = -1.0
@@ -369,15 +392,33 @@ class KeyframeSelector:
                         video_path, ffmpeg, temp_dir)
 
                 evaluated_all = []
+                blank_pool: list = []
                 for timestamp in self._candidate_times(scene):
                     evaluated = self._evaluate(cap, timestamp, fps,
                                                rotation_plan, scene.end,
                                                video_path, ffmpeg, temp_dir,
-                                               scene_reference=scene_reference)
+                                               scene_reference=scene_reference,
+                                               blank_pool=blank_pool)
                     if evaluated is not None:
                         evaluated_all.append(
                             (evaluated[0], evaluated[1], timestamp,
                              evaluated[3], evaluated[2]))
+                if blank_pool:
+                    r_score, r_frame, r_time, _r_inst, r_quality = max(
+                        blank_pool, key=lambda e: (round(e[0], 1), e[2]))
+                    rescue_candidates.append({
+                        "score": r_score, "timestamp": r_time,
+                        "scene": scene,
+                        "signature": dhash(r_frame),
+                        "unstable": False, "rescued": True,
+                        "thumb": cv2.resize(
+                            cv2.cvtColor(r_frame, cv2.COLOR_BGR2GRAY),
+                            (64, 36), interpolation=cv2.INTER_AREA),
+                        "brightness": r_quality.brightness,
+                        "content_density": r_quality.content_density,
+                        "dominant_color_ratio":
+                            r_quality.dominant_color_ratio,
+                    })
                 # المستقرّ يهزم المتحرك الغني متى وُجد مستقرّ.
                 stable = [e for e in evaluated_all
                           if e[3] <= self.config.max_instability]
@@ -428,6 +469,22 @@ class KeyframeSelector:
                 filtered = [max(candidates, key=lambda c: c["score"])]
             rejected["blank"] += before - len(filtered)
             candidates = filtered
+
+            # شبكة أمان صفر-لقطات (W38): كل المشاهد رُفضت «فارغة»
+            # رغم محتوى حقيقي — شريحة نصية بسيطة على لوحة مربعة
+            # كبيرة تُخفّض كثافتها النسبية ويرفع لونها الغالب فوق
+            # العتبتين معًا. مستند بلا صور أسوأ من لقطة شريحة بسيطة،
+            # بنفس مبدأ شبكة الشواذ أعلاه. لا تعمل إن وُجدت لقطة
+            # واحدة سليمة، ولا تنقذ فارغًا/تحميلًا حقيقيًا (حارس
+            # المحتوى في ``_evaluate``). المُنقَذ يمرّ بمنع التكرار
+            # أدناه وبفحص الخصوصية بعده كأي لقطة.
+            if not candidates and rescue_candidates:
+                candidates = rescue_candidates
+                rejected["blank"] = max(
+                    0, rejected["blank"] - len(candidates))
+                logger.info(
+                    f"شبكة أمان: أُنقذت {len(candidates)} لقطة شريحة "
+                    "بسيطة كانت ستخرج بلا صور إطلاقًا.")
 
             unique: list[dict] = []
             for candidate in candidates:
@@ -492,7 +549,9 @@ class KeyframeSelector:
                     scene_id=scene.scene_id,
                     change_score=scene.change_score,
                     width=image_width, height=image_height,
-                    selection_reason=("unstable_frame"
+                    selection_reason=("sparse_slide_rescue"
+                                      if candidate.get("rescued") else
+                                      "unstable_frame"
                                       if candidate.get("unstable") else
                                       "stable_frame_major" if scene.is_major
                                       else "stable_frame"),
