@@ -85,6 +85,7 @@ def _seed_empty_cache(tmp_path, pipe, source):
     job.complete_stage(Stage.KEYFRAMES)
     job.save_artifact("plan", "plan.json", "{}")
     job.complete_stage(Stage.MATCHING)
+    job.complete_stage(Stage.DOCUMENT)
     return job_dir
 
 
@@ -119,6 +120,7 @@ def test_stale_empty_cache_does_not_bypass_square_rescue(tmp_path):
     # نفسه بلا لقطات رغم إعادة الاستخراج (بصمة الخطة لا تتغير).
     resumed = JobManager.create_or_resume(job_dir, source)
     assert not resumed.is_stage_complete(Stage.MATCHING)
+    assert not resumed.is_stage_complete(Stage.DOCUMENT)
 
 
 def test_genuinely_blank_empty_is_stamped_no_reextract_loop(tmp_path):
@@ -167,3 +169,28 @@ def test_nonempty_cache_reused_without_reextract(tmp_path):
 
     out = _run_stage(pipe, job_dir, source, [])
     assert [k.filename for k in out] == ["0001.jpg"]
+
+
+def test_corrupt_manifest_structure_reextracts_not_crashes(tmp_path):
+    """بيان JSON صالح تالف البنية (keyframes: null بختم حالي) كان
+    يرمي بدل إعادة الاستخراج — خصم مستقل 2026-12-29."""
+    from video.keyframe_selector import KEYFRAME_SELECTION_ALGORITHM
+
+    frames = [frame for text in SLIDES for frame in [_slide(text)] * 50]
+    source = _write_video(tmp_path / "w38-square.mp4", frames)
+    selector = _CountingSelector(KeyframeSelector())
+    pipe = _pipeline(tmp_path, selector)
+    job_dir = tmp_path / "job"
+    (job_dir / "keyframes").mkdir(parents=True)
+    job = JobManager.create_or_resume(job_dir, source)
+    fingerprint = pipe._stage_fp(Stage.KEYFRAMES, source, ClipRange(), None)
+    job.save_artifact("keyframes", "keyframes.json", json.dumps(
+        {"schema_version": "1.3", "keyframes": None,
+         "selection_algorithm": KEYFRAME_SELECTION_ALGORITHM},
+        ensure_ascii=False), processing_fingerprint=fingerprint)
+    job.complete_stage(Stage.KEYFRAMES)
+    scenes = SceneDetector().detect(source)
+
+    out = _run_stage(pipe, job_dir, source, scenes)
+    assert selector.calls == 1
+    assert out

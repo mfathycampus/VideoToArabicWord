@@ -381,7 +381,12 @@ class MediaStagesMixin:
             logger.warning(
                 "بيان اللقطات المحفوظ غير مقروء — إعادة الاستخراج.")
             return True
-        if raw.get("keyframes"):
+        if not isinstance(raw, dict) \
+                or not isinstance(raw.get("keyframes"), list):
+            logger.warning(
+                "بيان اللقطات المحفوظ تالف البنية — إعادة الاستخراج.")
+            return True
+        if raw["keyframes"]:
             return False
         if raw.get("selection_algorithm") == KEYFRAME_SELECTION_ALGORITHM:
             return False
