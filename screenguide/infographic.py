@@ -663,8 +663,13 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
                     num_px -= 1
                 p.setFont(font(num_px, 800))
                 p.setPen(QColor("#ffffff"))
+                p.save()
+                disc_path = QPainterPath()
+                disc_path.addEllipse(QRectF(disc_x, ry + 22, 54, 54))
+                p.setClipPath(disc_path)
                 p.drawText(QRectF(disc_x, ry + 22, 54, 54), Qt.AlignmentFlag.AlignCenter,
                            str(step.number))
+                p.restore()
                 text_x = x + 24 if ar else x + 24 + 54 + 16
                 ty = ry + 22 + 8
                 draw_doc(p, head, text_x, ty)

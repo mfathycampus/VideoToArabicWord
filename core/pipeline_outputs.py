@@ -1008,7 +1008,9 @@ class OutputsMixin:
             # بلا تفريغ منطوق لا طبقة allowlist (كاشفات+بوابة+
             # مراجعة بشرية وحدها، حد معلن) حتى لا تُطمس الشاشة
             # كلها؛ وفشل قراءة/تركيب لقطة يحجبها لا يمرّرها.
-            if has_text:
+            from video.ocr import is_available as _ocr_available
+
+            if has_text and _ocr_available():
                 from core.glossary_store import split_terms
                 from video.allowlist_masking import (
                     apply_composite_c_to_file,
