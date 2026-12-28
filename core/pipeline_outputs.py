@@ -1065,7 +1065,7 @@ class OutputsMixin:
                     q for q in Path(images_dir).rglob("*")
                     if q.is_file() and not (q.name == "keyframes.json"
                         and q.parent == Path(images_dir))):
-                    entry = manifest.get(path.name, {})
+                    entry = manifest.get(str(path.relative_to(Path(images_dir))), manifest.get(path.name, {}))
                     frames.append(SimpleNamespace(
                         filename=str(path.relative_to(Path(images_dir))),
                         sensitive=entry.get("sensitive") or [],
