@@ -980,6 +980,18 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                     "تعذّرت إعادة البناء ولم تُمسّ المخرجات القائمة — "
                     + "؛ ".join(dict.fromkeys(problems)))
 
+            # بوابة Q8 (2026-12-28): حضور محتوى الخطة كاملًا في
+            # البدائل المجهّزة بلا فقد/تكرار قبل استبدال أي أصل —
+            # وجود الملف وحجمه لا يكفيان دليل محتوى.
+            from core.feature_gates import verify_rebuilt_content
+
+            content_problems = verify_rebuilt_content(plan, staged_files)
+            if content_problems:
+                raise DocumentGenerationError(
+                    "بوابة إعادة البناء: محتوى البدائل المجهّزة غير "
+                    "مكتمل ولم تُمسّ المخرجات القائمة — "
+                    + "؛ ".join(dict.fromkeys(content_problems)))
+
             # ---- الاستبدال مع تراجع كامل عند أي فشل ----
             committed = self._commit_rebuilt_outputs(
                 staging, staged_files, dest_dir,
@@ -1048,9 +1060,11 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         backup_dir.mkdir(exist_ok=True)
         backed_up: List = []          # (dest, backup) بترتيب النقل
         committed: Dict[str, Path] = {}
+        current_dest: Optional[Path] = None   # لتسمية الملف المقفول Q8
         try:
             for index, staged in enumerate(staged_files):
                 dest = dest_dir / dest_name(staged)
+                current_dest = dest
                 if dest.exists():
                     if not dest.is_file() or dest.is_symlink():
                         raise DocumentGenerationError(
@@ -1062,6 +1076,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             for staged in staged_files:
                 name = dest_name(staged)
                 dest = dest_dir / name
+                current_dest = dest
                 staged.replace(dest)
                 committed[name] = dest
         except BaseException as exc:
@@ -1076,11 +1091,13 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             # نظيفة بلا اسم استثناء ولا مسار داخلي مؤقّت.
             logger.warning("فشل استبدال مخرجات إعادة البناء: %r", exc)
             if isinstance(exc, PermissionError):
+                locked = (f"«{current_dest.name}» " if current_dest
+                          else "أحد ملفاتها ")
                 raise DocumentGenerationError(
-                    "تعذّر استبدال المخرجات لأن أحد ملفاتها مفتوح في "
-                    "برنامج آخر — أُعيدت المخرجات القائمة كما كانت. "
-                    "أغلق الملف في Word أو أي برنامج يفتحه ثم أعد "
-                    "البناء.") from exc
+                    f"تعذّر استبدال المخرجات لأن {locked}مقفول/مفتوح "
+                    "في برنامج آخر — أُعيدت المخرجات القائمة كما "
+                    "كانت. أغلق هذا الملف في Word أو أي برنامج "
+                    "يفتحه ثم أعد البناء.") from exc
             raise DocumentGenerationError(
                 "تعذّر استبدال المخرجات بالنسخ الجديدة — أُعيدت "
                 "المخرجات القائمة كما كانت. تحقّق أن مجلد الحفظ "
@@ -1195,12 +1212,17 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
 
     def merge_documents(self, job_dirs: List[Path], output_path: Path,
                         title: str = "") -> Path:
-        """يدمج مهامًّا منتهية في مستند واحد بفهرس وترقيم أشكال متصلين."""
+        """يدمج مهامًّا منتهية في مستند واحد بفهرس وترقيم أشكال متصلين.
+
+        بوابة Q7 (2026-12-28): الاختيار والترتيب مقصودان من
+        المستدعي (الواجهة تعرض اختيارًا وترتيبًا صريحين)؛ هنا
+        يُتحقق قبل أي كتابة: مهمتان فأكثر، صفر تكرار/خلط، وكل
+        مختارة بخطة محفوظة. الدمج بلا خصم دقائق أصلًا.
+        """
+        from core.feature_gates import validate_merge_selection
         from document.merge import collect_images, load_part, merge_plans
 
-        job_dirs = [Path(d) for d in job_dirs]
-        if len(job_dirs) < 2:
-            raise ValueError("الدمج يحتاج مهمّتين على الأقل.")
+        job_dirs = validate_merge_selection(job_dirs)
         validate_output_path(Path(output_path).parent,
                              Path(output_path).stem)
 
@@ -1306,7 +1328,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         # بدل فشل حفظ متأخر (مراجعة D-198).
         validate_output_path(job_dir)
         job = JobManager.create_or_resume(job_dir, video_path)
-        emit = self._make_emitter(progress_callback)
+        emit = self._make_emitter(progress_callback, cancel_token)
 
         # سجلّ حفظ دفعات الذكاء الاصطناعي لهذه المهمة: مفتاح منع
         # تكرار حتمي من هوية المهمة الثابتة عبر الاستئناف (بصمة
@@ -1471,15 +1493,19 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             logger.warning(f"تعذّر استكمال سطر التدقيق: {exc}")
 
     # ------------------------------------------------------------------
-    def _make_emitter(self, progress_callback: Optional[ProgressFn]):
+    def _make_emitter(self, progress_callback: Optional[ProgressFn],
+                      cancel_token=None):
+        from core.feature_gates import ProgressGate
         from core.job_state import STAGE_PROGRESS
 
+        # Q11/Q12: التقدّم ثابت أثناء الإيقاف ولا يرجع للخلف عند
+        # الاستئناف — بوابة واحدة لكل مراحل المهمة.
+        gate = ProgressGate(progress_callback, cancel_token)
+
         def emit(stage: Stage, fraction: float, message: str) -> None:
-            if progress_callback is None:
-                return
             low, high = STAGE_PROGRESS[stage]
             pct = low + max(0.0, min(1.0, fraction)) * (high - low)
-            progress_callback(pct, message)
+            gate.emit(pct, message)
 
         return emit
 
@@ -1784,6 +1810,28 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 self.config.document, "show_screen_text", False)))
         transcript = scrub_transcript(transcript, anonymize=_anonymize)
         metadata = scrub_metadata(metadata, anonymize=_anonymize)
+        # بوابات Q1/Q6/Q9 الصارمة قبل أي تصيير أو حزمة: مخرج مخالف
+        # (تغطية/عناوين مكررة/لقطة بلا تعليق/فجوة صامتة/اختراع صامت)
+        # يُمنع هنا بسبب مسمّى، ولو جاءت الخطة مستأنفة من تشغيل سابق.
+        from core.feature_gates import assert_plan_gate, has_meaningful_speech
+
+        if metadata.has_video and not has_meaningful_speech(transcript):
+            declaration = ("تنبيه: لا كلام مسموع في هذا المصدر — "
+                           "المستند مبني على الشاشة وحدها.")
+            if declaration not in (plan.abstract or ""):
+                plan.abstract = (declaration + " "
+                                 + (plan.abstract or "")).strip()
+        _gate_start = clip.start_seconds or 0.0
+        _gate_end = min(clip.end_seconds or metadata.duration_seconds,
+                        metadata.duration_seconds)
+        assert_plan_gate(
+            plan, transcript, keyframes,
+            duration_seconds=max(0.0, _gate_end - _gate_start),
+            start_offset=_gate_start,
+            has_video=bool(metadata.has_video),
+            privacy_guarded=bool(_anonymize or _withhold),
+            notes=(list(getattr(self, "last_notes", []) or [])
+                   + list(plan.quality_warnings or [])))
         study_pack = self._build_study_pack(
             plan, transcript, keyframes, job, emit,
             cancel_token=cancel_token)
@@ -1792,6 +1840,11 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         emit(Stage.DOCUMENT, 0.5, "كتابة المستند…")
         output_docx = self._generate_document(
             plan, metadata, images_dir, output_docx)
+        # ركيزة Word/PDF: الملف نفسه يحمل عناوين الخطة وخطواتها ونصها،
+        # لا بنية سليمة بمحتوى فارغ (عطل PDF v1.30.32).
+        from core.feature_gates import assert_document_gate
+
+        assert_document_gate(output_docx, plan)
         # التجريد داخل _generate_document أعاد كتابة keyframes.json:
         # حدّث بصمة سجلّها وإلا أُعيدت اللقطات والخطة في كل استئناف.
         job.refresh_artifact_checksum("keyframes")
@@ -1817,7 +1870,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                 "إن كان فيه كلام فعلًا، تحقق من مستوى الصوت وأعد المحاولة.")
             emit(Stage.DOCUMENT, 0.93, "لا كلام مكتشف — مستند إعلان فقط.")
         elif output_docx.suffix.lower() == ".docx":
-            # مخرج إضافي لا شرط نجاح: فشله لا يُفشل المهمة
+            # Q13: بقايا صيغة عُطّلت في الإعدادات تُزال قبل الكتابة،
+            # وبعدها بوابة حضور/غياب قبل إعلان الاكتمال.
+            self._purge_disabled_outputs(output_docx)
             emit(Stage.DOCUMENT, 0.85, "كتابة ملفات الترجمة…")
             self._write_subtitles(transcript, output_docx, job,
                                   cancel_token=cancel_token)
@@ -1835,6 +1890,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                                 docx_path=output_docx, transcript=transcript,
                                 source_media=video_path, study_pack=study_pack,
                                 cancel_token=cancel_token)
+            self._assert_output_formats(output_docx, transcript)
         else:
             # مستند رئيسي غير Word: لا ترجمات ولا صيغ إضافية بجوارها.
             emit(Stage.DOCUMENT, 0.93, "كُتب PDF…")
@@ -2066,6 +2122,16 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             logger.info("نقطة حفظ التفريغ بقيم غير صالحة — تُتجاهَل.")
             path.unlink(missing_ok=True)
             return None
+        # Q11/Q12: استئناف من الموضع بلا تكرار مقاطع ولا حدّ كاذب —
+        # نقطة مخالفة تُرفض بسبب مسمّى ويبدأ التفريغ نظيفًا بدل
+        # محتوى/خصم مضاعف صامت.
+        from core.feature_gates import checkpoint_violations
+
+        violations = checkpoint_violations(checkpoint)
+        if violations:
+            logger.info("نقطة حفظ التفريغ مرفوضة: " + "؛ ".join(violations))
+            path.unlink(missing_ok=True)
+            return None
         return checkpoint
 
     def _checkpoint_writer(self, job, fingerprint: str, audio_seconds: float):
@@ -2078,8 +2144,17 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             return None
 
         path = self._checkpoint_path(job)
+        last_resume = [0.0]
 
         def write(segments, words, resume_at: float) -> None:
+            # Q11/Q12: موضع الاستئناف لا يرجع للخلف أبدًا — كتابة
+            # متراجعة تعني إعادة تفريغ/خصم ما أُنجز.
+            if resume_at < last_resume[0]:
+                logger.debug(
+                    f"نقطة حفظ متراجعة ({resume_at} < {last_resume[0]}) "
+                    "— تُتجاهَل.")
+                return
+            last_resume[0] = resume_at
             checkpoint = TranscriptionCheckpoint(
                 processing_fingerprint=fingerprint,
                 audio_seconds=audio_seconds,

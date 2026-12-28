@@ -10,10 +10,10 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, List, Optional
 
 from config.settings import AppConfig, NightBatchConfig
 from core.watcher import (
@@ -151,6 +151,10 @@ class NightRunSummary:
     retried: int = 0          # فاشلة أُعيد فتحها بطلب صريح
     blocked: str = ""         # منع قبل البدء (قفل/سجل تالف/مجلد)
     cancelled: bool = False
+    #: تقرير كل ملف باسمه (بوابة Q3): سطر نهائي لكل صالح/فاسد/
+    #: مكرر/غير مدعوم/مؤجل، يبقى في الملخص المحفوظ لا في السجل
+    #: العابر وحده.
+    lines: List[str] = field(default_factory=list)
 
     @property
     def total_seen(self) -> int:
@@ -172,6 +176,8 @@ class NightRunSummary:
             base += f" أُعيد فتح {self.retried} ملفًا فاشلًا للمحاولة."
         if self.cancelled:
             base += " وأُلغي الباقي بطلبك؛ غير المنجز يُعاد لاحقًا."
+        if self.lines:
+            base += "\n" + "\n".join(self.lines)
         return base
 
 
@@ -228,17 +234,26 @@ def run_night_batch(
         def collect(message: str) -> None:
             if message.startswith("✓ "):
                 summary.succeeded += 1
+                summary.lines.append(message)
             elif message.startswith("⏭ "):
                 summary.skipped += 1
+                summary.lines.append(message)
             elif message.startswith("⏸ "):
                 summary.deferred += 1
+                summary.lines.append(message)
             elif message.startswith("✗ "):
                 if "غير مدعوم" in message:
                     summary.unsupported += 1
                 else:
                     summary.failed += 1
+                summary.lines.append(message)
             elif "ما زال يُنسخ" in message:
                 summary.deferred += 1
+                summary.lines.append(f"⏸ {message}")
+            elif "تغيّر أثناء المعالجة" in message:
+                # نسخة جديدة تُعاد لاحقًا: مؤجل مسمّى لا صامت.
+                summary.deferred += 1
+                summary.lines.append(f"⏸ {message}")
             if on_event:
                 on_event(message)
 

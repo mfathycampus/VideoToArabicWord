@@ -370,6 +370,9 @@ class ScreenGuideDialog(QDialog):
                 if result.get("replaced") else "")
         if recording.warnings:
             note += " · تحذير: " + " ".join(recording.warnings)
+        if self.outputs is not None and self.outputs.incomplete:
+            note += (" · الدليل غير مكتمل: "
+                     + "؛ ".join(self.outputs.incomplete))
         self._show_review(
             f"سُجّلت {len(recording.steps)} خطوة · الدليل يضم "
             f"{self.outputs.procedures if self.outputs else 0} إجراء{note}")
@@ -625,8 +628,12 @@ class ScreenGuideDialog(QDialog):
         self.outputs = outputs
         names = "، ".join(p.name for p in outputs.all if p.suffix != ".html"
                          or p.parent == self.guide.folder)
+        incomplete_note = (
+            " · الدليل غير مكتمل: " + "؛ ".join(outputs.incomplete)
+            if outputs.incomplete else "")
         self.review_note.setText(f"حُفظت التعديلات · {outputs.steps} خطوة في "
-                                 f"{outputs.procedures} إجراء · {names}")
+                                 f"{outputs.procedures} إجراء · {names}"
+                                 f"{incomplete_note}")
         row = self.journey_list.currentRow()
         self._show_review(self.review_note.text())
         if 0 <= row < self.journey_list.count():

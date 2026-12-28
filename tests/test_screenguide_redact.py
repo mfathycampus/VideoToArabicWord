@@ -75,6 +75,9 @@ def redactor(word_sets, *, faces=(), languages=None, qr=()):
 
     return ShotRedactor(
         ocr=ocr,
+        # بوابة التمويه تعيد قراءة البايتات المموّهة: المطموس لا
+        # يُقرأ، فتبقى كلمات الواجهة النظيفة وحدها.
+        final_ocr=lambda _p: ("File Save Open", ui_words()),
         face_detector=(faces if callable(faces) else lambda _p: list(faces)),
         qr_detector=lambda _p: list(qr),
         languages=languages)

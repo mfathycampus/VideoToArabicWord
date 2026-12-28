@@ -114,12 +114,16 @@ _TRUNCATED_NAME = re.compile(
 #: قد يكون خارج قائمة الأسماء الأولى، والوسم وحده دليلٌ كافٍ.
 _INLINE_NAME_LABELS = re.compile(
     r"^(?:by|(?:user|employee|evaluator|supervisor|teacher|name|observer|"
-    r"reviewer|approver|owner|signature):)$", re.I)
+    r"reviewer|approver|owner|signature|instructor|student|presenter|"
+    r"lecturer|speaker|host|participant|author|trainer|tutor|principal):)$",
+    re.I)
 _LINE_NAME_LABELS = re.compile(
     r"^(?:current user|submitted by|signed by|created by|modified by|"
     r"approved by|assigned to|assigned by|evaluator|supervisor|observer|"
     r"employee|employee name|teacher|teacher name|staff name|full name|"
-    r"user name|name|reviewer|approver)\s*:?$", re.I)
+    r"user name|name|reviewer|approver|instructor|student|presenter|"
+    r"lecturer|speaker|host|participant|author|trainer|tutor|principal|"
+    r"instructor name|student name)\s*:?$", re.I)
 #: بادئات الأنساب: Alsubaie، AlOtaibi، Elashry، Abunayyan، Bin، Abdel….
 _SURNAME = re.compile(r"^(?:al|el|abu|bin|abd|ibn)[a-z]{3,}$", re.I)
 
@@ -2683,11 +2687,14 @@ def scrub_text(text: str, names: Iterable[str]) -> str:
 
 
 def redact_keyframe(image_path: Path, words: list[dict], text: str, *,
-                    strict: bool = False) -> tuple[str, list[str]]:
+                    strict: bool = False,
+                    boxes_out: list | None = None) -> tuple[str, list[str]]:
     """يموّه الأسماء في اللقطة ويعيد (النصّ منقّى، الأسماء).
 
     ``strict``: فشل التمويه يُرمى بدل أن يُسجَّل ويُبتلع — فحص الخصوصية
     (‏``core/pipeline_media``) لا يجوز أن يَسِم صورةً «مموّهة» لم تُموَّه.
+    ``boxes_out`` إن مُرّرت تُملأ بصناديق الطمس الفعلية (أسماء وطبقة
+    بكسل) لتعرف بوابة التمويه أي كلمات غُطّيت فلا تعيد OCR اللقطة.
     """
     boxes, names = find_name_boxes(words)
     # طبقة البكسل: قطعة عنابية علوية تُغطّى ولو لم يقرأ OCR أي كلمة
@@ -2779,6 +2786,8 @@ def redact_keyframe(image_path: Path, words: list[dict], text: str, *,
                         "left": start if direction > 0 else start - reach,
                         "top": top, "width": reach, "height": side})
         boxes = boxes + avatars
+        if boxes_out is not None:
+            boxes_out.extend(boxes)
         try:
             blur_boxes(image_path, boxes)
         except Exception as exc:                     # noqa: BLE001

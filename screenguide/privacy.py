@@ -83,6 +83,8 @@ REASON_AR = {
     "sensitive_blur_failed": "تعذّر طمس معلومة حساسة مكتشفة",
     "face_blur_failed": "تعذّر طمس وجه مكتشف",
     "redact_failed": "تعذّر فحص الخصوصية محليًا",
+    "masking_gate": ("بوابة التمويه: بيان حساس ما زال مقروءًا "
+                     "في اللقطة بعد التمويه فحُجبت صورتها"),
 }
 
 
@@ -100,6 +102,10 @@ class ShotRedactor:
     """
 
     ocr: Optional[Callable[[Path], Tuple[str, List[dict]]]] = None
+    #: قراءة بوابة التمويه الأخيرة بعد الطمس؛ افتراضيًا OCR نفسه
+    #: على البايتات النهائية. منفصلة للحقن لأنها قراءة ثانية
+    #: لبايتات تغيّرت، لا تكرار للقراءة الأولى.
+    final_ocr: Optional[Callable[[Path], Tuple[str, List[dict]]]] = None
     face_detector: Optional[Callable[[Path], Optional[List[dict]]]] = None
     qr_detector: Optional[Callable[[Path], List[dict]]] = None
     languages: Optional[Callable[[], Sequence[str]]] = None
@@ -189,6 +195,13 @@ class ShotRedactor:
     # ------------------------------------------------------------ التسلسل
     def _sequence(self, path: Path, text: str, words: List[dict],
                   names: List[str]) -> ShotOutcome:
+        import hashlib
+
+        try:
+            read_digest = hashlib.sha256(
+                path.read_bytes()).hexdigest()
+        except OSError:
+            read_digest = ""
         from video.faces import (
             expand_face_boxes,
             expand_initials_boxes,
@@ -277,6 +290,31 @@ class ShotRedactor:
         names.extend(guard.get("name_tokens") or [])
         if guard.get("withhold"):
             raise _Withhold("student_table_unproven")
+
+        # 6) بوابة التمويه الصلبة (2026-12-28): إعادة قراءة اللقطة
+        # النهائية بعد كل طمس؛ اسم/رقم/بريد/هاتف ما زال مقروءًا =
+        # حجب الصورة كلها بسبب مسمى، لا نشرها كما هي.
+        from video.masking_gate import scan_final_text
+
+        if self.final_ocr is not None:
+            result = self.final_ocr(path)
+            if getattr(result, "failed", False):
+                raise _Withhold("ocr_failed")
+            final_text, final_words = str(result[0]), list(result[1] or [])
+        elif read_digest and hashlib.sha256(
+                path.read_bytes()).hexdigest() == read_digest:
+            # لا طمس غيّر البايتات: قراءة OCR الأولى هي قراءة اللقطة
+            # النهائية نفسها؛ فحصها بالكاشف لا يحتاج OCR ثانيًا على
+            # البايتات عينها (حاسبة نظيفة حُجبت في CI ‏PR #140).
+            final_text, final_words = str(text), list(words)
+        else:
+            final_text, final_words = self._run_ocr(path)
+        hits = scan_final_text(final_text, final_words)
+        if hits:
+            logger.warning(
+                "سجّلني: بوابة التمويه حجبت لقطة (%s).",
+                ", ".join(hit.kind for hit in hits))
+            raise _Withhold("masking_gate")
 
         if names or sensitive or face_count:
             logger.info(

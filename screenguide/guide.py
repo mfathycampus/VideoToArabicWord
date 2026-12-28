@@ -111,6 +111,11 @@ class GuideStep:
     edited: bool = False
     #: الصورة فُحصت ومُوّهت قبل حفظها؛ غيرها يُفحص عند التصدير أو يُحجب.
     redacted: bool = False
+    #: بوابة Q2: صورة متوقعة لهذه الخطوة الباقية (حذف المستخدم
+    #: صورتها صراحةً وحده يعفيها)؛ غيابها نقص مسمى لا صامت.
+    picture_expected: bool = True
+    #: سبب غياب الصورة المتوقعة إن عُرف عند بناء الخطوات.
+    picture_missing_reason: str = ""
     #: ثواني الخطوة منذ بدء التسجيل — تصل كتلتي step/figure توقيتًا
     #: حقيقيًا (T-16: كانت تُسقط فيخرج كل بديل 00:00:00).
     at_seconds: float = 0.0
@@ -316,11 +321,17 @@ class Guide:
             if edit.deleted:
                 continue
             picture = None
+            missing_reason = ""
             if step.shot and not edit.no_picture:
                 base = journey.folder.resolve()
                 candidate = (base / step.shot).resolve()
                 if candidate.is_relative_to(base) and candidate.is_file():
                     picture = candidate
+                else:
+                    missing_reason = "ملف صورة الخطوة مفقود من مجلد الرحلة"
+            elif not step.shot and not edit.no_picture:
+                missing_reason = ("حُجبت صورة الخطوة عند التسجيل "
+                                  "لسبب خصوصية/فحص")
             out.append(GuideStep(
                 number=len(out) + 1, original_index=step.index,
                 text=edit.text.strip() or text, generated=text,
@@ -328,6 +339,8 @@ class Guide:
                 box=step.box, group=self.system_name(step.app),
                 edited=bool(edit.text.strip()),
                 redacted=bool(getattr(step, "redacted", False)),
+                picture_expected=not edit.no_picture,
+                picture_missing_reason=missing_reason,
                 at_seconds=float(getattr(step, "at_seconds", 0.0) or 0.0)))
         return out
 
@@ -344,6 +357,13 @@ class GuideOutputs:
     infographics: List[Path] = field(default_factory=list)
     procedures: int = 0
     steps: int = 0
+    #: بوابة Q2: نواقص مسماة (صورة خطوة/نتيجة محجوبة أو مفقودة).
+    #: وجودها يعني المخرج لا يُقدَّم كمكتمل، وسببها داخل المستند.
+    incomplete: List[str] = field(default_factory=list)
+
+    @property
+    def complete(self) -> bool:
+        return not self.incomplete
 
     @property
     def all(self) -> List[Path]:
@@ -428,10 +448,28 @@ def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None,
     sections: List[DocumentSection] = []
     image_id = 0
     total_steps = 0
+    # بوابة Q2 (2026-12-28): صورة لكل خطوة باقية + نتيجة نظيفة،
+    # ترقيم بلا فجوة، صفر تلوث/بيانات ترخيص. نقص الصورة لا يمر
+    # صامتًا: ملاحظة داخل المستند تسمي الخطوة وسببها، والمخرج
+    # يُعلَّم غير مكتمل؛ والتلوث الباقي بعد التنقية يوقف الخروج.
+    incomplete: List[str] = []
+
+    def _incomplete(blocks, message: str) -> None:
+        incomplete.append(message)
+        blocks.append(DocumentBlock(kind="note", text=message))
+        if log:
+            log(f"تحذير: {message}")
     for number, journey in enumerate(guide.journeys(), start=1):
         steps = guide.steps(journey)
         if not steps:
             continue
+        if [s.number for s in steps] != list(range(1, len(steps) + 1)):
+            from core.exceptions import FeatureGateError
+
+            raise FeatureGateError(
+                "بوابة سجّلني: ترقيم خطوات «"
+                f"{journey.recording.title}» فيه فجوة — مُنع خروج "
+                "دليل مرقّم خطأً؛ أعد فتح الدليل ثم صدّره.")
         recording = journey.recording
         blocks: List[DocumentBlock] = []
         remaining = {s.original_index for s in steps}
@@ -449,15 +487,32 @@ def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None,
             blocks.append(DocumentBlock(kind="step", text=text,
                                         timestamp=step.at_seconds))
             if step.picture is None:
+                if step.picture_expected:
+                    reason = step.picture_missing_reason or "لا صورة محفوظة"
+                    _incomplete(blocks, (
+                        f"صورة الخطوة {step.number} غير موجودة في هذا "
+                        f"الدليل: {reason} — الدليل غير مكتمل حتى "
+                        "تُستعاد الصورة أو تُحذف صورتها صراحةً من "
+                        "المراجعة." if ar else
+                        f"Step {step.number} has no picture in this "
+                        f"guide: {reason} — the guide is incomplete "
+                        "until the picture is restored or explicitly "
+                        "removed in review."))
                 continue
             name = f"j{number:02d}-s{step.number:03d}.png"
             picture = _gated_picture(
                 step.picture, redacted=step.redacted, anonymize=anonymize,
                 redactor=redactor, names=names)
             if picture is None:
-                if log:
-                    log(f"تحذير: حُجبت صورة الخطوة {step.number} لتعذّر "
-                        "فحص الخصوصية محليًّا — الخطوة باقية بنصها ورقمها.")
+                _incomplete(blocks, (
+                    f"حُجبت صورة الخطوة {step.number} لتعذّر فحص "
+                    "الخصوصية محليًّا أو لبقاء بيان حساس بعد التمويه "
+                    "— الخطوة باقية بنصها ورقمها والدليل غير مكتمل "
+                    "بصورتها." if ar else
+                    f"Step {step.number} picture was withheld: local "
+                    "privacy check failed or sensitive data remained "
+                    "after masking — the guide is incomplete "
+                    "without it."))
                 continue
             if picture != step.picture:
                 # رحلة قديمة خام: النسخة المموّهة تحل محل الأصل وتُعلَّم،
@@ -478,8 +533,11 @@ def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None,
                 annotate(picture, step.box, step.number, images_dir / name)
             except Exception:
                 logger.exception("screen guide: corrupt shot %s", step.picture)
-                if log:
-                    log(f"تحذير: صورة الخطوة {step.number} تالفة — كُتبت بلا صورة.")
+                _incomplete(blocks, (
+                    f"صورة الخطوة {step.number} تالفة فلم تدخل الدليل "
+                    "— الدليل غير مكتمل بصورتها." if ar else
+                    f"Step {step.number} picture is corrupt and was "
+                    "left out — the guide is incomplete without it."))
                 continue
             image_id += 1
             # التعليق رقم الخطوة وحده: نصّها فوق الصورة مباشرةً، وتكراره تحتها
@@ -497,15 +555,33 @@ def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None,
             candidate = (base / recording.final_shot).resolve()
             if candidate.is_relative_to(base) and candidate.is_file():
                 final = candidate
+            else:
+                _incomplete(blocks, (
+                    "صورة النتيجة مفقودة من مجلد الرحلة — الدليل غير "
+                    "مكتمل بنتيجته المصورة." if ar else
+                    "The result picture is missing from the journey "
+                    "folder — the guide is incomplete without it."))
+        elif last_kept:
+            _incomplete(blocks, (
+                "لا صورة نتيجة نظيفة لهذا الإجراء (حُجبت أو تعذّر "
+                "حفظها عند التسجيل) — الدليل غير مكتمل بنتيجته "
+                "المصورة." if ar else
+                "No clean result picture for this procedure (withheld "
+                "or unsaved at recording time) — the guide is "
+                "incomplete without it."))
         if final is not None:
             name = f"j{number:02d}-result.png"
             gated = _gated_picture(
                 final, redacted=bool(getattr(recording, "final_redacted", False)),
                 anonymize=anonymize, redactor=redactor, names=names)
             if gated is None:
-                if log:
-                    log("تحذير: حُجبت صورة النتيجة لتعذّر فحص الخصوصية "
-                        "محليًّا — الدليل باقٍ بخطواته.")
+                _incomplete(blocks, (
+                    "حُجبت صورة النتيجة لتعذّر فحص الخصوصية محليًّا "
+                    "أو لبقاء بيان حساس بعد التمويه — الدليل غير "
+                    "مكتمل بنتيجته المصورة." if ar else
+                    "The result picture was withheld: local privacy "
+                    "check failed or sensitive data remained after "
+                    "masking — the guide is incomplete without it."))
                 final = None
             else:
                 if gated != final:
@@ -522,8 +598,11 @@ def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None,
                     annotate(final, None, None, images_dir / name)
                 except Exception:
                     logger.exception("screen guide: corrupt final shot")
-                    if log:
-                        log("تحذير: صورة النتيجة تالفة — حُذفت من الدليل.")
+                    _incomplete(blocks, (
+                        "صورة النتيجة تالفة فلم تدخل الدليل — الدليل "
+                        "غير مكتمل بنتيجته المصورة." if ar else
+                        "The result picture is corrupt and was left "
+                        "out — the guide is incomplete without it."))
                     final = None
                 else:
                     image_id += 1
@@ -576,6 +655,31 @@ def build_plan(guide: Guide, images_dir: Path, log: Optional[Log] = None,
             block.bullets = [clean(v) for v in block.bullets]
             block.caption = clean(block.caption)
             block.ocr_text = clean(block.ocr_text)
+    # بوابة Q2: تلوث باقٍ بعد التنقية (بيانات ترخيص/سر دائمًا،
+    # وأي بيان حساس عند إخفاء الأسماء) يوقف خروج الدليل مسميًا
+    # النوع والقسم دون إعادة نشر القيمة.
+    from video.masking_gate import KIND_AR, scan_final_text
+
+    for section in plan.sections:
+        texts = [section.title, section.summary]
+        for block in section.blocks:
+            texts.extend([block.text, block.caption, *block.bullets])
+        for text in texts:
+            if not text:
+                continue
+            hits = [hit for hit in scan_final_text(text)
+                    if anonymize or hit.kind == "secret"]
+            if hits:
+                from core.exceptions import FeatureGateError
+
+                raise FeatureGateError(
+                    "بوابة سجّلني: "
+                    + "؛ ".join(KIND_AR.get(h.kind, h.kind) for h in hits)
+                    + f" في نص إجراء «{section.title}» بعد التنقية — "
+                    "مُنع خروج الدليل حتى لا يصل بيان حساس/ترخيص "
+                    "إلى العميل؛ راجع نص الخطوة في المراجعة.")
+    plan.quality_warnings.extend(
+        f"gate_q2: {message}" for message in incomplete)
     return plan, total_steps
 
 
@@ -602,7 +706,14 @@ def write_guide(guide: Guide, config, *, formats: Optional[List[str]] = None,
                              "anonymize_names", True))
     plan, steps = build_plan(guide, images_dir, log=say,
                              anonymize=anonymize, redactor=redactor)
-    outputs = GuideOutputs(procedures=len(plan.sections), steps=steps)
+    outputs = GuideOutputs(
+        procedures=len(plan.sections), steps=steps,
+        incomplete=[w.removeprefix("gate_q2: ")
+                    for w in plan.quality_warnings
+                    if w.startswith("gate_q2: ")])
+    if outputs.incomplete:
+        say("الدليل غير مكتمل بصورته الكاملة: "
+            + "؛ ".join(outputs.incomplete))
     if not plan.sections:
         stem = safe_name(guide.title)
         for ext in (".docx", ".pdf", ".html"):

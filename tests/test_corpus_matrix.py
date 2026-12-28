@@ -35,14 +35,28 @@ class StubTranscriber:
     def transcribe(self, audio_path, cancel_token=None, progress_callback=None):
         if progress_callback:
             progress_callback(1.0, "تفريغ اختباري")
+        # محرّك حقيقي لا يفرّغ كلامًا بعد نهاية الصوت: المقاطع مصممة
+        # لمصدر 20 ثانية، فتُقيَّس تناسبيًا على مدة الصوت الفعلية
+        # للمصادر الأقصر (tiny/static/vfr/uhd/audio) بدل تجاوزها —
+        # بوابة Q1 تمنع ترجمة خارج المدة بحق.
+        scale = 1.0
+        try:
+            import wave
+
+            with wave.open(str(audio_path), "rb") as handle:
+                duration = handle.getnframes() / handle.getframerate()
+            if 0 < duration < 20.0:
+                scale = duration / 20.0
+        except Exception:  # noqa: BLE001 — صوت غير WAV: التوقيت الأصلي
+            pass
         segments = [
-            AudioSegment(id=1, start=0.5, end=4.0,
+            AudioSegment(id=1, start=0.5 * scale, end=4.0 * scale,
                          text_raw="مقدمة قبل أول شريحة",
                          text_clean="مقدمة قبل أول شريحة"),
-            AudioSegment(id=2, start=5.0, end=13.0,
+            AudioSegment(id=2, start=5.0 * scale, end=13.0 * scale,
                          text_raw="جملة تعبر حد شريحتين",
                          text_clean="جملة تعبر حد شريحتين"),
-            AudioSegment(id=3, start=14.0, end=17.5,
+            AudioSegment(id=3, start=14.0 * scale, end=17.5 * scale,
                          text_raw="شرح الشريحة الثالثة",
                          text_clean="شرح الشريحة الثالثة"),
         ]

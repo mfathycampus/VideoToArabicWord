@@ -81,7 +81,7 @@ class FakePipeline:
     def rebuild_document(self, job_dir):
         return self._answer("rebuild", job_dir)
 
-    def merge_documents(self, job_dirs, target):
+    def merge_documents(self, job_dirs, target, title=""):
         return self._answer("merge", list(job_dirs), target)
 
     def job_dir_for(self, video_path, clip=None):
@@ -278,30 +278,54 @@ def test_merge_needs_two_finished_jobs(window, dialogs, pipeline, monkeypatch, t
     assert pipeline.calls == []
 
 
+def _fake_merge_dialog(monkeypatch, *, accepted=True, chosen=None,
+                       title="مستند"):
+    """حوار اختيار/ترتيب Q7 بديل: اختيار صريح لا دمج الكل صامتًا."""
+    from PyQt6.QtWidgets import QDialog
+
+    class FakeDialog:
+        def __init__(self, parent, jobs):
+            self.jobs = jobs
+
+        def exec(self):
+            return (QDialog.DialogCode.Accepted if accepted
+                    else QDialog.DialogCode.Rejected)
+
+        def selected_jobs(self):
+            return list(chosen if chosen is not None else self.jobs[:2])
+
+        def title(self):
+            return title
+
+    monkeypatch.setattr(jobs_panel, "MergeSelectionDialog", FakeDialog)
+
+
 def test_merge_cancelled(window, dialogs, pipeline, monkeypatch, tmp_path):
     _jobs(monkeypatch, tmp_path, 3)
-    dialogs.item = ("مستند", False)
+    _fake_merge_dialog(monkeypatch, accepted=False)
     window.merge_jobs()
     assert pipeline.calls == []
 
 
-def test_merge_writes_one_document_of_finished_jobs(
+def test_merge_writes_one_document_of_chosen_jobs_in_order(
         window, dialogs, pipeline, monkeypatch, tmp_path):
-    jobs = _jobs(monkeypatch, tmp_path, 2)
-    dialogs.item = ("فصل 1/2", True)
+    jobs = _jobs(monkeypatch, tmp_path, 3)
+    # اختيار مهمتين من ثلاث بترتيب معكوس مقصود: الثالثة لا تُدمج.
+    _fake_merge_dialog(monkeypatch, chosen=[jobs[1], jobs[0]],
+                       title="فصل 1/2")
     result = window.config.application.output_dir / "فصل 1-2.docx"
     result.write_bytes(b"0")
     pipeline.outcome = result
     window.merge_jobs()
     kind, dirs, target = pipeline.calls[0]
-    assert dirs == [jobs[0].job_dir, jobs[1].job_dir]   # المنتهية وحدها
+    assert dirs == [jobs[1].job_dir, jobs[0].job_dir]   # المختار بترتيبه
     assert target.name == "فصل 1-2.docx"                # «/» لا تصنع مجلدًا
     assert window.result_path == result and window.open_button.isEnabled()
 
 
 def test_merge_failure_warns(window, dialogs, pipeline, monkeypatch, tmp_path):
     _jobs(monkeypatch, tmp_path, 2)
-    dialogs.item = ("مستند", True)
+    _fake_merge_dialog(monkeypatch)
     pipeline.outcome = RuntimeError("خطة تالفة")
     window.open_button.setEnabled(False)
     window.merge_jobs()
