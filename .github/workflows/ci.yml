@@ -87,11 +87,14 @@ jobs:
         # 6 ديسمبر: 80.8% — اختبارات الشرائح كانت تُتخطّى هنا (python-pptx
         # لم تكن في requirements-dev)، واختبارات للعمّال ولوحة المهام. الحدّ 80.
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
-        run: >
-          python -m pytest tests/ -q
-          --cov --cov-report=term:skip-covered --cov-report=xml
-          --junitxml=pytest-results.xml
-          --cov-fail-under=80
+        run: |
+          set -o pipefail
+          if ! python -m pytest tests/ -q --cov --cov-report=term:skip-covered --cov-report=xml --junitxml=pytest-results.xml --cov-fail-under=80 2>&1 | tee pytest-cov.log; then
+            tail -n 30 pytest-cov.log | while IFS= read -r line; do
+              echo "::error::pytest-cov: $line"
+            done
+            exit 1
+          fi
 
       - name: حفظ تقرير التغطية
         if: always() && matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
@@ -107,7 +110,56 @@ jobs:
         # التغطية أعلاه بدل إعادتها (1.26.1: سبع دقائق مكرّرة). المصفوفة
         # تُعالَج هنا مرة أخرى عمدًا: بوابات جودة المستند تفحص ما تنتجه.
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
-        run: python tools/run_acceptance.py --pytest-junit pytest-results.xml
+        run: |
+          if ! python tools/run_acceptance.py --pytest-junit pytest-results.xml; then
+            if [ -f acceptance_report.json ]; then
+              python - <<'PY'
+          import json
+
+          with open("acceptance_report.json", encoding="utf-8") as fh:
+              report = json.load(fh)
+
+          def emit(label, value):
+              if isinstance(value, str):
+                  text = value
+              else:
+                  text = json.dumps(value, ensure_ascii=False, default=str)
+              for line in text.splitlines() or [""]:
+                  print("::error::acceptance " + label + ": " + line)
+
+          if not isinstance(report, dict):
+              report = {"value": report}
+          totals = report.get("totals")
+          emit("totals.groups", totals.get("groups") if isinstance(totals, dict) else None)
+          emit("group_minimums", report.get("group_minimums"))
+          gates = report.get("output_gates")
+          failures = gates.get("failures", []) if isinstance(gates, dict) else []
+          if not isinstance(failures, list):
+              failures = [failures]
+          for failure in failures[:20]:
+              emit("output_gates.failures", failure)
+          matrix = report.get("compatibility_matrix", [])
+          if isinstance(matrix, dict):
+              rows = matrix.get("rows", [])
+          else:
+              rows = matrix
+          if not isinstance(rows, list):
+              rows = [rows]
+          for row in rows:
+              if isinstance(row, dict):
+                  status = str(row.get("status", "")).lower()
+                  bad = row.get("ok") is False or row.get("passed") is False
+                  bad = bad or status not in ("", "ok", "pass", "passed", "success")
+              else:
+                  bad = True
+              if bad:
+                  emit("compatibility_matrix", row)
+          PY
+            else
+              echo "::error::acceptance failed before report was written"
+            fi
+            exit 1
+          fi
 
       - name: حفظ تقرير القبول
         if: always() && matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
