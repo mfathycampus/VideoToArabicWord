@@ -569,9 +569,12 @@ class _StubModels:
 def _pipeline(out_dir: Path, config=None):
     from core.pipeline import VideoToDocPipeline
 
-    return VideoToDocPipeline(out_dir, config or AppConfig(),
-                              transcriber=_StubTranscriber(),
-                              model_manager=_StubModels())
+    pipeline = VideoToDocPipeline(out_dir, config or AppConfig(),
+                                  transcriber=_StubTranscriber(),
+                                  model_manager=_StubModels())
+    # محاكاة مستخدم تفاعلي يؤكد مراجعة اللقطات المموهة قبل التصدير
+    pipeline.masking_review_callback = lambda *a, **k: True
+    return pipeline
 
 
 @pytest.mark.skipif(not (CORPUS / "h264_mp4.mp4").exists(),

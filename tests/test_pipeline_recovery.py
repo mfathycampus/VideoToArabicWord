@@ -19,9 +19,12 @@ VIDEO = CORPUS / "h264_mp4.mp4"
 
 
 def make(out: Path, transcriber=None) -> VideoToDocPipeline:
-    return VideoToDocPipeline(out, AppConfig(),
-                              transcriber=transcriber or StubTranscriber(),
-                              model_manager=StubModelManager())
+    pipeline = VideoToDocPipeline(out, AppConfig(),
+                                  transcriber=transcriber or StubTranscriber(),
+                                  model_manager=StubModelManager())
+    # محاكاة مستخدم تفاعلي يؤكد مراجعة اللقطات المموهة قبل التصدير
+    pipeline.masking_review_callback = lambda *a, **k: True
+    return pipeline
 
 
 def test_second_run_reuses_artifacts(tmp_path):

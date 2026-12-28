@@ -431,6 +431,8 @@ def pipeline_factory(tmp_path):
                                       transcriber=transcriber or StubTranscriber(),
                                       model_manager=StubModelManager())
         pipeline.diarization_runner = runner
+        # محاكاة مستخدم تفاعلي يؤكد مراجعة اللقطات المموهة قبل التصدير
+        pipeline.masking_review_callback = lambda *a, **k: True
         return pipeline
 
     make.calls = calls
