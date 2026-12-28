@@ -73,7 +73,7 @@ SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG, SPACE_XL = 4, 8, 12, 16, 24
 MOTION_MS = 200
 MIN_TARGET_HEIGHT = 32
 #: شارة ما خارج الباقة — نصّ يشرح، لا قفل وحده.
-PLAN_BADGE = "باقة مدفوعة"
+PLAN_BADGE = "غير متاحة في البيتا"
 
 
 def shadow(widget, blur=28, dy=6, alpha=36) -> None:

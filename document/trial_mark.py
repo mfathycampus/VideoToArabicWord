@@ -20,11 +20,11 @@ from typing import Optional
 from utils.logger import logger
 
 MARK_LATIN = "MAEEN · TRIAL"
-MARK_ARABIC = "نسخة تجريبية من «معين» — فعّل باقة مدفوعة لمستند بلا علامة مائية"
+MARK_ARABIC = "نسخة تجريبية مجانية من «معين»"
 # الخطة المجانية ليست «تجربة 7 أيام»: صياغتها باسمها حتى لا يلتبس الأمر
 # على مستخدمها، والترقية هي الطريق لمستند بلا علامة.
 MARK_LATIN_FREE = "MAEEN · FREE"
-MARK_ARABIC_FREE = "الخطة المجانية من «معين» — رقِّ باقتك لمستند بلا علامة مائية"
+MARK_ARABIC_FREE = "الخطة المجانية من «معين»"
 
 
 def mark_texts() -> tuple[str, str]:

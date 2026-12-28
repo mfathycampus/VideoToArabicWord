@@ -1,4 +1,4 @@
-"""1.22.1: «الرصيد لا يكفي» يعرض زرّ «شحن الرصيد» إلى الصفحة الصحيحة."""
+"""P-06: نفاد دقائق معين بلا CTA شراء؛ حساب مزوّد العميل وحده له زر مراجعة."""
 import os
 
 import pytest
@@ -50,27 +50,20 @@ def test_provider_billing_error_opens_its_billing_page(qapp, monkeypatch, tmp_pa
     opened = []
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
     window.on_failed(format_error_for_user(ProviderBillingError("نفد رصيد حساب Anthropic")))
-    shown = _click(window, "شحن الرصيد")
-    assert "شحن الرصيد" in shown["buttons"]
+    shown = _click(window, "مراجعة حساب المزوّد")
+    assert "مراجعة حساب المزوّد" in shown["buttons"]
     assert opened == ["https://console.anthropic.com/settings/billing"]
     window.close()
 
 
-def test_managed_without_topup_page_copies_a_request(qapp, monkeypatch, tmp_path):
-    from PyQt6.QtWidgets import QApplication
-
+def test_managed_credit_exhausted_has_no_purchase_cta(qapp, monkeypatch, tmp_path):
     from ai.providers import CreditExhaustedError
-    from licensing import app_gate
 
-    monkeypatch.setattr("licensing.keys.TOPUP_URL", "")
-    monkeypatch.setattr("licensing.keys.TOPUP_WHATSAPP", "")
-    monkeypatch.setattr(app_gate, "current_code", lambda: "VTAW-M")
-    monkeypatch.setattr(app_gate, "device_id", lambda: "DEV")
     window = _window(tmp_path)
     window.on_failed(format_error_for_user(CreditExhaustedError()))
-    _click(window, "نسخ طلب الشحن")
-    copied = QApplication.clipboard().text()
-    assert "VTAW-M" in copied and "DEV" in copied
+    box = window._completion_box
+    assert [b.text() for b in box.buttons()] == ["حسنًا"]
+    assert "اشحن" not in box.text() and "ريال" not in box.text()
     window.close()
 
 
@@ -84,27 +77,15 @@ def test_other_errors_keep_the_plain_dialog(qapp, monkeypatch, tmp_path):
     window.close()
 
 
-def test_managed_with_whatsapp_opens_a_ready_request(qapp, monkeypatch, tmp_path):
-    """الأسهل للعميل: محادثة واتساب فيها طلب الشحن جاهزًا — يضغط «إرسال» فقط."""
-    from urllib.parse import unquote
-
+def test_managed_credit_exhausted_never_opens_whatsapp(qapp, monkeypatch, tmp_path):
     from PyQt6.QtGui import QDesktopServices
 
     from ai.providers import CreditExhaustedError
-    from licensing import app_gate
 
-    monkeypatch.setattr("licensing.keys.TOPUP_WHATSAPP", "+966 5 0000 0000")
-    monkeypatch.setattr(app_gate, "current_code", lambda: "VTAW-M")
-    monkeypatch.setattr(app_gate, "device_id", lambda: "DEV")
     opened = []
-    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString(
-        url.ComponentFormattingOption.FullyDecoded)))
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
     window = _window(tmp_path)
     window.on_failed(format_error_for_user(CreditExhaustedError()))
-    shown = _click(window, "طلب الشحن عبر واتساب")
-    assert "طلب الشحن عبر واتساب" in shown["buttons"]
-    assert opened and opened[0].startswith("https://wa.me/966500000000?text=")
-    # اليوم السابع: الكود وبصمة الجهاز لا يسافران في رابط واتساب.
-    assert "VTAW-M" not in unquote(opened[0])
-    assert "DEV" not in unquote(opened[0])
+    assert opened == []
+    assert [b.text() for b in window._completion_box.buttons()] == ["حسنًا"]
     window.close()

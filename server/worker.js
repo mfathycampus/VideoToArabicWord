@@ -117,11 +117,11 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:14px}
       <label for="tier">الباقة</label>
       <select id="tier" onchange="tierChanged()">
         <option value="trial|1">تجربة</option>
-        <option value="solo|2" selected>الأساسية 70 – جهازان وبطاقات</option>
+        <option value="solo|2" selected>الأساسية – جهازان وبطاقات</option>
         <option value="team|5">مفتاحك – فريق</option>
-        <option value="managed|2">الذكاء الاصطناعي 99 – جهازان و600 دقيقة</option>
+        <option value="managed|2">الذكاء الاصطناعي – جهازان و600 دقيقة</option>
         <option value="free|1">مجاني – كل الخصائص و30 دقيقة شهريًا وجهاز</option>
-        <option value="education|5">التعليمية والفرق 199 – SCORM وسجّلني و1800 دقيقة و5 أجهزة</option>
+        <option value="education|5">التعليمية والفرق – SCORM وسجّلني و1800 دقيقة و5 أجهزة</option>
       </select>
     </div>
     <div>
@@ -161,19 +161,19 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:14px}
   <div class="row">
     <div><label for="cfgUpm">نقطة لكل دقيقة</label>
       <input id="cfgUpm" type="number" min="1"></div>
-    <div><label for="cfgIn">سعر الدخل ($ لكل مليون رمز)</label>
+    <div><label for="cfgIn">معامل الدخل (لكل مليون رمز)</label>
       <input id="cfgIn" type="number" step="0.01" min="0.01"></div>
-    <div><label for="cfgOut">سعر الخرج ($ لكل مليون رمز)</label>
+    <div><label for="cfgOut">معامل الخرج (لكل مليون رمز)</label>
       <input id="cfgOut" type="number" step="0.01" min="0.01"></div>
-    <div><label for="cfgFx">الدولار بالريال</label>
+    <div><label for="cfgFx">معامل التحويل</label>
       <input id="cfgFx" type="number" step="0.01" min="0.01"></div>
   </div>
   <div class="row" style="margin-top:10px">
-    <div><label for="cfgCap">سقف الإنفاق الشهري ($، 0 = بلا سقف)</label>
+    <div><label for="cfgCap">السقف الشهري (0 = بلا سقف)</label>
       <input id="cfgCap" type="number" step="1" min="0"></div>
-    <div><label for="cfgAlert">نبّهني حين يبلغ رصيد المعالجة ($)</label>
+    <div><label for="cfgAlert">نبّهني حين يبلغ رصيد المعالجة</label>
       <input id="cfgAlert" type="number" step="0.5" min="0"></div>
-    <div><label for="cfgBal">رصيد المعالجة الآن ($) — حدّثه عند الشحن</label>
+    <div><label for="cfgBal">رصيد المعالجة الآن</label>
       <input id="cfgBal" type="number" step="0.01" min="0" placeholder="اتركه فارغًا لعدم التتبّع"></div>
     <div><label for="cfgAnom">استهلاك شاذّ (دقائق/ساعة لكود)</label>
       <input id="cfgAnom" type="number" step="1" min="0"></div>
@@ -196,7 +196,7 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:14px}
 
 <div class="card" id="logCard" style="display:none">
   <h2 style="font-size:17px;margin:0 0 6px">سجلّ العمليات</h2>
-  <p class="sub" style="margin:0 0 12px">آخر ما نُفّذ من هذه الصفحة: إصدار، شحن، تصفير، إلغاء، تسعير.</p>
+  <p class="sub" style="margin:0 0 12px">آخر ما نُفّذ من هذه الصفحة: إصدار، إضافة دقائق، تصفير، إلغاء، إعدادات.</p>
   <div style="overflow-x:auto"><table><thead><tr>
     <th>الوقت</th><th>العملية</th><th>الكود</th><th>التفصيل</th>
   </tr></thead><tbody id="logRows"></tbody></table></div>
@@ -402,14 +402,14 @@ async function loadCodes() {
         <td><span class="pill \${css}">\${label}</span></td>
         <td>\${deviceList(row).length}/\${esc(row.max_devices || 1)}</td>
         <td>\${row.managed ? (esc(row.credit_minutes ?? "؟") + " د") : "—"}</td>
-        <td>\${row.managed ? (esc(row.calls || 0) + " نداء · " + esc(row.cost_sar || 0) + " ر.س") : "—"}</td>
+        <td>\${row.managed ? (esc(row.calls || 0) + " نداء · " + esc(row.cost_sar || 0) + " وحدة") : "—"}</td>
         <td>\${esc(fmt(row.activated_at))}</td>
         <td>\${esc(ends)}</td>
         <td>\${esc(row.note || "")}</td>
         <td>
           <button class="ghost" data-act="copy" data-code="\${code}">نسخ</button>
           \${row.managed ?
-            \`<button class="ghost" data-act="topup" data-code="\${code}">شحن</button>
+            \`<button class="ghost" data-act="topup" data-code="\${code}">إضافة دقائق</button>
              <button class="ghost" data-act="calibrate" data-code="\${code}"
                data-units="\${esc(+row.units_used || 0)}" data-cost="\${esc(+row.cost_sar || 0)}">معايرة</button>\` : ""}
           \${deviceList(row).length ?
@@ -427,15 +427,12 @@ async function loadCodes() {
         ? (totals.cost_sar / totals.minutes_used).toFixed(3) : null;
       document.getElementById("costSummary").textContent =
         "المستهلك: " + (totals.calls || 0) + " نداء · " + (totals.in_tokens || 0) +
-        " رمز دخل · " + (totals.out_tokens || 0) + " رمز خرج ≈ تكلفة " +
-        (totals.cost_sar || 0) + " ر.س" +
-        (perMinute ? " · التكلفة لكل دقيقة مستهلكة ≈ " + perMinute + " ر.س" : "") +
+        " رمز دخل · " + (totals.out_tokens || 0) + " رمز خرج" +
         " · أرصدة العملاء المتبقية: " + (totals.balance_minutes || 0) + " دقيقة";
       const spend = data.spend || {};
       document.getElementById("costSummary").textContent +=
-        " · إنفاق هذا الشهر ≈ $" + (spend.month_usd || 0).toFixed(2) +
         (spend.balance_usd === null || spend.balance_usd === undefined ? ""
-          : " · رصيد المعالجة المتبقي ≈ $" + spend.balance_usd.toFixed(2)) +
+          : " · رصيد المعالجة المتبقي ≈ " + spend.balance_usd.toFixed(2)) +
         (data.alerts_configured ? " · التنبيهات: مفعّلة" : " · التنبيهات: غير مضبوطة");
       const balInput = document.getElementById("cfgBal");
       if (document.activeElement !== balInput) {
@@ -466,8 +463,8 @@ async function loadCodes() {
   }
 }
 
-const ACTIONS = {"codes": "إصدار", "topup": "شحن", "revoke": "إلغاء",
-  "reset-device": "تصفير", "delete": "حذف", "config": "تسعير", "managed-switch": "تشغيل/إيقاف"};
+const ACTIONS = {"codes": "إصدار", "topup": "إضافة دقائق", "revoke": "إلغاء",
+  "reset-device": "تصفير", "delete": "حذف", "config": "إعدادات", "managed-switch": "تشغيل/إيقاف"};
 
 async function loadLog() {
   try {
@@ -517,9 +514,9 @@ async function calibrate(code, unitsUsed, cost) {
   if (!minutes || minutes <= 0) return;
   const upm = Math.ceil(unitsUsed / minutes);
   if (!confirm("استُهلك " + unitsUsed + " نقطة لـ" + minutes + " دقيقة، أي " + upm +
-               " نقطة للدقيقة.\\nتكلفتك الفعلية ≈ " + (cost / minutes).toFixed(3) +
-               " ر.س لكل دقيقة فيديو.\\nتطبيق " + upm + " نقطة للدقيقة؟ " +
-               "(عايِر قبل البيع: أرصدة العملاء الحالية ستُعرض بالوحدة الجديدة)")) return;
+               " نقطة للدقيقة.\\nمؤشر الاستهلاك ≈ " + (cost / minutes).toFixed(3) +
+               " وحدة لكل دقيقة فيديو.\\nتطبيق " + upm + " نقطة للدقيقة؟ " +
+               "(تنبيه: أرصدة العملاء الحالية ستُعرض بالوحدة الجديدة)")) return;
   try { await api("/admin/config", {units_per_minute: upm}); }
   catch (err) { alert(err.message); }
   loadCodes();
@@ -580,6 +577,43 @@ if (token()) loadCodes();
 
 
 // صفحات للعميل: النص مسودّة عملية وتحتاج مراجعة قانونية قبل الاعتماد.
+
+// هيكل دخول فقط: لا يحوي صفحة الإدارة ولا بياناتها. بعد إدخال الرمز
+// تُجلب الصفحة الكاملة من /admin/page باعتماد Bearer، فلا تصل أي
+// تفاصيل داخلية لزائر بلا رمز.
+const ADMIN_SHELL = `<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>إدارة معين</title><style>
+body{font-family:system-ui,"Segoe UI",Tahoma,sans-serif;max-width:520px;
+margin:48px auto;padding:0 18px;color:#14231f;background:#fafaf7}
+.card{background:#fff;border:1px solid #dde5e1;border-radius:12px;padding:20px}
+input{width:100%;box-sizing:border-box;padding:10px;margin:8px 0}
+button{padding:10px 18px}.msg{margin-top:10px;color:#8a3324}
+</style></head><body><div class="card"><h1>إدارة معين</h1>
+<label for="token">رمز الإدارة</label>
+<input id="token" type="password" autocomplete="current-password">
+<button onclick="enterAdmin()">دخول</button><div class="msg" id="msg"></div></div>
+<script>
+async function enterAdmin() {
+  const input = document.getElementById("token");
+  const value = input.value.trim() || localStorage.getItem("vtaw_admin") || "";
+  const msg = document.getElementById("msg");
+  if (!value) { msg.textContent = "أدخل رمز الإدارة."; return; }
+  msg.textContent = "جارٍ التحقق…";
+  try {
+    const response = await fetch("/admin/page", {
+      headers: {"authorization": "Bearer " + value},
+    });
+    if (!response.ok) throw new Error("رمز الإدارة غير صحيح.");
+    localStorage.setItem("vtaw_admin", value);
+    const html = await response.text();
+    document.open(); document.write(html); document.close();
+  } catch (err) { msg.textContent = err.message; }
+}
+if (localStorage.getItem("vtaw_admin")) enterAdmin();
+</script></body></html>`;
+
 const PAGE_STYLE = `body{font-family:system-ui,"Segoe UI",Tahoma,sans-serif;max-width:760px;
 margin:32px auto;padding:0 18px;line-height:1.9;color:#14231f;background:#fafaf7}
 h1{font-size:24px}h2{font-size:18px;margin-top:28px}li{margin:4px 0}
@@ -609,7 +643,7 @@ const PRIVACY_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="ut
 <li>الصور لا تُرسَل في أي إعداد؛ الذي قد يُرسَل بموافقتك هو النص وحده.</li>
 <li>تجنّب معالجة تسجيلات فيها بيانات شخصية حساسة لأطراف لم توافق على ذلك.</li></ul>
 <h2>التواصل</h2>
-<p>لأي طلب يخصّ بياناتك راسلنا عبر القناة التي اشتريت منها الكود.\${CONTACT}</p>
+<p>لأي طلب يخصّ بياناتك راسلنا عبر قناة الدعم الرسمية.\${CONTACT}</p>
 </body></html>`;
 
 const TERMS_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
@@ -617,19 +651,19 @@ const TERMS_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 <title>شروط الاستخدام — معين</title><style>${PAGE_STYLE}</style><body>
 <h1>شروط الاستخدام</h1>
 <h2>الترخيص</h2>
-<ul><li>الكود شخصي ومرتبط بعدد محدد من الأجهزة بحسب باقتك، ولا يجوز مشاركته أو بيعه.</li>
+<ul><li>الكود شخصي ومرتبط بعدد محدد من الأجهزة بحسب باقتك، ولا يجوز مشاركته أو نقله لغيرك.</li>
 <li>باقة «تجربة» تضيف علامة مائية على المخرجات، أيًّا كانت مدّتها.</li></ul>
 <h2>رصيد «المُدار»</h2>
 <ul><li>يُخصم الرصيد بحسب الاستهلاك الفعلي، ويُعرض لك داخل التطبيق وفي سجلّ الاستهلاك.</li>
-<li>الطلب الذي يرفضه المزوّد لا يُخصم؛ وإن انقطع الاتصال بعد إرسال الطلب فقد يُخصم بالتقدير لأن الاستهلاك قد يكون تمّ. ويُحفظ ما أُنجز من المعالجة لتكمله بعد شحن الرصيد.</li>
-<li>الرصيد صالح ما دام الكود ساريًا، ويُرحَّل مع تجديد الاشتراك، وينتهي بانتهائه.</li>
-<li>الرصيد المستهلك لا يُسترد. ولا يُصرف نقدًا.</li></ul>
+<li>الطلب الذي يرفضه المزوّد لا يُخصم؛ وإن انقطع الاتصال بعد إرسال الطلب فقد يُخصم بالتقدير لأن الاستهلاك قد يكون تمّ. ويُحفظ ما أُنجز من المعالجة لتكمله بعد تجدد الدقائق.</li>
+<li>الرصيد صالح ما دام الكود ساريًا، ويتجدد بحسب موعد تجدد الدقائق، وينتهي بانتهاء الكود.</li>
+<li>الرصيد المستهلك لا يُسترد. ولا يُحوَّل إلى مقابل آخر.</li></ul>
 <h2>الاستخدام المقبول</h2>
 <p>التزم بسياسة الاستخدام المقبول لدى مزوّد المعالجة، ولا تعالج محتوى غير قانوني أو تنتهك به
 خصوصية الآخرين. لك أن تتحقق من موافقة المشاركين في تسجيلاتك.</p>
 <h2>التوفّر والمسؤولية</h2>
 <p>نبذل جهدنا لاستمرار الخدمة لكنها تُقدَّم كما هي ودون ضمان دقة الصياغة؛ راجع
-المستند قبل اعتماده. قد تتوقف الخدمة المُدارة مؤقتًا للصيانة أو لحدود الإنفاق.</p>
+المستند قبل اعتماده. قد تتوقف الخدمة المُدارة مؤقتًا للصيانة أو لحدود تشغيلية.</p>
 </body></html>`;
 
 // 1.22.4: لا إطارات ولا صور ولا سكربتات خارجية ولا تضمين في موقع آخر. حتى إن
@@ -740,11 +774,11 @@ function entitlementsFor(tier, stored = {}) {
       batch: true, translation: true, screen_guide: false,
       screen_guide_trial_uses: 0, watermark: false, devices: 2, managed_minutes: 0 },
     managed: { exports: BASIC_EXPORTS, scorm: false, study: false, education: false,
-      flashcards: true, priority_support: false, extra_hour_price_sar: 9,
+      flashcards: true, priority_support: false, extra_hour_price_sar: 0,
       batch: true, translation: true, screen_guide: false,
       screen_guide_trial_uses: 0, watermark: false, devices: 2, managed_minutes: 600 },
     education: { exports: ALL_EXPORTS, scorm: true, study: true, education: true,
-      flashcards: true, priority_support: true, extra_hour_price_sar: 9,
+      flashcards: true, priority_support: true, extra_hour_price_sar: 0,
       batch: true, translation: true, screen_guide: true,
       screen_guide_trial_uses: 0, watermark: false, devices: 5, managed_minutes: 1800 },
     trial: { exports: ALL_EXPORTS, scorm: true, study: true, education: true,
@@ -1668,7 +1702,7 @@ async function managedAuth(request, env) {
   const matrix = planOf(stored);
   if (matrix ? !matrix.managed : !stored.managed) {
     return fail(403, "permission_error",
-      "هذا الكود لا يشمل معالجة بالذكاء الاصطناعي من معين. استخدم مفتاحك الخاص أو رقِّ باقتك.");
+      "هذا الكود لا يشمل معالجة بالذكاء الاصطناعي من معين. استخدم مفتاحك الخاص أو المعالجة المحلية.");
   }
   // 1.22.6: الإلغاء والأجهزة من كائن الكود لا من مرآة KV — كودٌ أُلغي للتوّ
   // لا يواصل الاستهلاك حتى تلحق المرآة.
@@ -1840,7 +1874,7 @@ async function managedMessages(request, env, ctx) {
         ? "نفدت دقائق الخطة المجانية هذا الشهر. تتجدد في "
           + new Date(nextResetEpoch() * 1000).toISOString().slice(0, 10)
           + "، ويمكنك المتابعة بالمعالجة المحلية الآن."
-        : "رصيد الدقائق لا يكفي هذا الطلب. اشحن رصيدك ثم أعد المحاولة.");
+        : "رصيد الدقائق لا يكفي هذا الطلب. انتظر تجدد الدقائق أو تابع بالمعالجة المحلية.");
   }
   outgoing.max_tokens = Math.min(outgoing.max_tokens, affordable);
   const hold = await wallet(env, code, {
@@ -1879,7 +1913,7 @@ async function managedMessages(request, env, ctx) {
             ? "نفدت دقائق الخطة المجانية هذا الشهر. تتجدد في "
               + new Date(nextResetEpoch() * 1000).toISOString().slice(0, 10)
               + "، ويمكنك المتابعة بالمعالجة المحلية الآن."
-            : "نفد رصيد الدقائق. اشحن رصيدك ثم أعد المحاولة.");
+            : "نفدت دقائق المعالجة. انتظر تجددها أو تابع بالمعالجة المحلية.");
   }
   const settle = (extra) =>
     wallet(env, code, { op: "settle", id: hold.id, take: hold.take, ...extra });
@@ -2143,10 +2177,10 @@ async function route(request, env, ctx) {
       return page(TERMS_PAGE, env);
     }
 
-    // صفحة الإدارة: تُخدَم بلا رمز (لا تحوي شيئًا)، والرمز يُطلب داخلها
-    // ويُرسَل مع كل نداء. فصلها عن الـAPI يجعل فتحها من الجوال ممكنًا.
+    // صفحة الإدارة الكاملة لا تُسلَّم بلا رمز؛ /admin هيكل دخول فقط،
+    // والهيكل يجلب /admin/page باعتماد Bearer بعد إدخال الرمز.
     if (request.method === "GET" && path === "/admin") {
-      return new Response(ADMIN_PAGE, {
+      return new Response(ADMIN_SHELL, {
         headers: { ...HTML_HEADERS, "cache-control": "no-store" },
       });
     }
@@ -2180,6 +2214,12 @@ async function route(request, env, ctx) {
             ? "رمز الإدارة غير صحيح."
             : "لم يُضبط ADMIN_TOKEN على الخادم بعد.",
         }, 401);
+      }
+
+      if (request.method === "GET" && path === "/admin/page") {
+        return new Response(ADMIN_PAGE, {
+          headers: { ...HTML_HEADERS, "cache-control": "no-store" },
+        });
       }
 
       if (request.method === "POST" && path === "/admin/codes") {
@@ -2384,7 +2424,7 @@ async function route(request, env, ctx) {
           + (result.duplicate ? " · مكرر لم يُنفَّذ" : ""));
         return json({ ok: true, credit_minutes: credit,
           ...(amount === 60 && ["managed", "education"].includes(stored.tier)
-            ? { extra_hour_price_sar: 9 } : {}),
+            ? { extra_hour_price_sar: 0 } : {}),
           ...(result.duplicate ? { duplicate: true } : {}),
           // شحن المجانية يسري حتى تجدد أول الشهر ثم يعود الرصيد
           // إلى 30 والمتبقي لا يُرحَّل — يُقال لا يُكتشف.

@@ -70,8 +70,9 @@ class CreditExhaustedError(FatalProviderError):
     category = "NETWORK_ERROR"
 
     def __init__(self, detail: str = "") -> None:
-        message = ("نفد رصيد باقتك أثناء المعالجة. التفريغ محفوظ — اشحن "
-                   "الرصيد ثم أعد المعالجة لتكمل من حيث توقّفت.")
+        message = ("نفدت دقائق باقتك أثناء المعالجة. التفريغ محفوظ — "
+                   "أعد المعالجة بعد تجدد الدقائق أو بالمعالجة المحلية "
+                   "لتكمل من حيث توقّفت.")
         if detail:
             message += f"\n({detail})"
         super().__init__(message)
@@ -81,14 +82,14 @@ class ProviderBillingError(FatalProviderError):
     """رصيد حساب المزوّد (مفتاح الجهة أو المستخدم) نفد — 1.22.1.
 
     غير ``CreditExhaustedError`` (باقة معين المُدار): هنا الشحن عند المزوّد
-    نفسه. الواجهة تعرض زر «شحن الرصيد» إلى صفحة الفوترة (‏``billing_url``).
+    نفسه. الواجهة تعرض زر «مراجعة حساب المزوّد» إلى صفحة حسابه (‏``billing_url``).
     """
 
     error_code = "E5403"
     category = "NETWORK_ERROR"
 
 
-#: صفحات الفوترة حيث يُشحن الرصيد — زر «شحن الرصيد» في رسالة الفشل.
+#: صفحات حساب المزوّد — زر «مراجعة حساب المزوّد» في رسالة الفشل.
 BILLING_URLS = {
     "anthropic": "https://console.anthropic.com/settings/billing",
     "openai": "https://platform.openai.com/settings/organization/billing",
@@ -102,7 +103,7 @@ BILLING_URLS = {
 
 
 def billing_url(settings) -> str:
-    """صفحة شحن رصيد المزوّد المختار في الإعداد، أو ``""``."""
+    """صفحة حساب المزوّد المختار في الإعداد، أو ``""``."""
     provider = getattr(settings, "provider", "")
     if provider == "openai_compatible":
         return BILLING_URLS.get(getattr(settings, "preset", "") or "openai", "")
@@ -1060,7 +1061,7 @@ class OpenAICompatibleProvider(LLMProvider):
                     or "credit balance" in low or "billing" in low):
                 raise ProviderBillingError(
                     f"نفد رصيد حساب «{self.info.label_ar}» ({exc.code}): "
-                    f"{detail[:200]}\n\nاشحن الرصيد ثم اضغط «ابدأ المعالجة» على "
+                    f"{detail[:200]}\n\nراجع حساب المزوّد ثم اضغط «ابدأ المعالجة» على "
                     "الملف نفسه: يُستأنف من الصياغة.") from exc
             if exc.code == 401:
                 # مفتاح مرفوض: كل دفعة تالية ستُرفض كذلك.
@@ -1394,7 +1395,7 @@ class AnthropicProvider(LLMProvider):
                 # والتفريغ واللقطات محفوظة للاستئناف بعد الشحن.
                 raise ProviderBillingError(
                     "نفد رصيد حساب المعالجة بالذكاء الاصطناعي.\n\n"
-                    "اشحن رصيد حسابك لدى مزوّد المعالجة، ثم "
+                    "راجع حسابك لدى مزوّد المعالجة، ثم "
                     "اضغط «ابدأ المعالجة» على الملف نفسه: يُستأنف من الصياغة "
                     "ويُستعمل التفريغ واللقطات المحفوظة.") from exc
             if exc.code == 401:
