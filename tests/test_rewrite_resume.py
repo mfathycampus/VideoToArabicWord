@@ -54,8 +54,11 @@ def make(out: Path, rewrite: bool) -> FakeRewritePipeline:
     config = AppConfig()
     config.rewrite.enabled = rewrite
     config.rewrite.provider = "anthropic"
-    return FakeRewritePipeline(out, config, transcriber=StubTranscriber(),
-                               model_manager=StubModelManager())
+    pipeline = FakeRewritePipeline(
+        out, config, transcriber=StubTranscriber(),
+        model_manager=StubModelManager())
+    pipeline.masking_review_callback = lambda *a, **k: True
+    return pipeline
 
 
 def read_plan(job_dir: Path) -> dict:

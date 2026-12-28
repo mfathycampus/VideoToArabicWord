@@ -168,6 +168,7 @@ def test_correction_reaches_the_document_without_re_transcribing(tmp_path):
     pipeline = VideoToDocPipeline(tmp_path / "out", config,
                                   transcriber=CountingTranscriber(),
                                   model_manager=StubModelManager())
+    pipeline.masking_review_callback = lambda *a, **k: True
     pipeline.run(VIDEO)
     job_dir = pipeline.job_dir_for(VIDEO)
     assert calls == [1]
