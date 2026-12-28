@@ -250,7 +250,8 @@ def test_history_rewrite_must_not_loosen_permissions(tmp_path):
                     encoding="utf-8")
     path.chmod(0o600)
     _sanitize_history(path)
-    assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
+    if os.name != 'nt':  # Windows: ACL لا بتات POSIX
+        assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
 
 
 def test_rotation_rewrite_must_not_loosen_permissions(tmp_path, monkeypatch):
@@ -264,7 +265,8 @@ def test_rotation_rewrite_must_not_loosen_permissions(tmp_path, monkeypatch):
     rotated = tmp_path / "audit.1.jsonl"
     assert rotated.is_file()
     assert stat.S_IMODE(rotated.stat().st_mode) & 0o077 == 0
-    assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
+    if os.name != 'nt':  # Windows: ACL لا بتات POSIX
+        assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
 
 
 # ------------------------------------------------------------ symlinks

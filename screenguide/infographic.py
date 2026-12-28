@@ -425,8 +425,12 @@ def render_png(poster: Poster, path: Path, *, anonymize: bool = True) -> Path:
         return d
 
     def draw_doc(p: QPainter, d: QTextDocument, x: float, y: float) -> None:
+        # قصّ على مستطيل المستند: حبر خطوط المنصة (إيموجي/CJK على
+        # Windows) لا يفيض خارج البطاقة بنيويًا (فن المتاح).
         p.save()
         p.translate(x, y)
+        size = d.size()
+        p.setClipRect(QRectF(0, 0, size.width(), size.height()))
         d.drawContents(p)
         p.restore()
 
