@@ -1847,6 +1847,22 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         note.setWordWrap(True)
         note.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         column.addWidget(note)
+        self.share_diagnostics_check = QCheckBox(
+            "إرسال تقارير أعطال تقنية تلقائيًا لتحسين معين")
+        self.share_diagnostics_check.setChecked(
+            bool(getattr(self.config.application, "share_diagnostics", False)))
+        self.share_diagnostics_check.toggled.connect(
+            self._on_share_diagnostics_toggled)
+        column.addWidget(self.share_diagnostics_check)
+        diag_note = QLabel(
+            "عند عطل أو تهنيجة يُرسل فقط: الخطوة، نوع الخطأ أو رمزه، "
+            "إصدار معين ونظام التشغيل ومدة تقريبية. لا يُرسل محتوى ولا "
+            "أسماء أو مسارات ملفات ولا صور ولا تسجيلات ولا نصوص. "
+            "النبض يُسجل محليًا على جهازك دائمًا، ويمكنك إيقاف الإرسال "
+            "من هنا في أي وقت.")
+        diag_note.setWordWrap(True)
+        diag_note.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
+        column.addWidget(diag_note)
         return box
 
     def _build_license_box(self) -> QGroupBox:
@@ -1963,6 +1979,11 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
     def _on_share_stats_toggled(self, checked: bool) -> None:
         self.config.application.share_usage_stats = bool(checked)
         self.config.application.usage_stats_asked = True   # قرارٌ صريح
+        self._save_config()
+
+    def _on_share_diagnostics_toggled(self, checked: bool) -> None:
+        self.config.application.share_diagnostics = bool(checked)
+        self.config.application.diagnostics_asked = True   # قرارٌ صريح
         self._save_config()
 
     def _ask_usage_stats_then_report(self) -> None:

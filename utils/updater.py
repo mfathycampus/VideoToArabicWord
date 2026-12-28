@@ -34,6 +34,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from utils.heartbeat import heartbeat_action
 from utils.logger import logger
 from version import APP_VERSION
 
@@ -103,6 +104,7 @@ class UpdateCheck:
         return f"أنت على أحدث إصدار ({self.current})."
 
 
+@heartbeat_action('update')
 def check_for_update(current: str = APP_VERSION,
                      timeout: float = DEFAULT_TIMEOUT,
                      opener=None) -> UpdateCheck:

@@ -14,6 +14,7 @@ from config.schemas import (
 )
 from core.job_state import Stage, atomic_write_text
 from utils.format_labels import format_label
+from utils.heartbeat import heartbeat_action
 from utils.logger import logger
 from utils.timestamps import humanize_title
 
@@ -501,6 +502,7 @@ class OutputsMixin:
             plan, transcript, keyframes, progress=report,
             cancel_token=cancel_token)
 
+    @heartbeat_action('translation')
     def _write_translations(self, transcript, output_docx: Path, job,
                             cancel_token=None, progress=None) -> None:
         """يترجم ملفّات الترجمة إلى اللغات المطلوبة — مخرج إضافي لا شرط.
@@ -669,6 +671,7 @@ class OutputsMixin:
         notes.append(note)
         self.last_notes = notes
 
+    @heartbeat_action('export')
     def _write_exports(self, plan, metadata, images_dir: Path,
                        base_path: Path, job,
                        docx_path: Optional[Path] = None,
@@ -794,6 +797,7 @@ class OutputsMixin:
             return stored == "timeline"
         return stored.startswith(expected)
 
+    @heartbeat_action('masking')
     def _withhold_sensitive(self, keyframes):
         kept = self._withhold_sensitive_inner(keyframes)
         # D-305: نص شاشة لقطة محجوبة آمنٌ يبقى للمستند متى فعّل

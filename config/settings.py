@@ -204,6 +204,11 @@ class ApplicationConfig(BaseModel):
     #: واحدة في الواجهة، أو تغيير الخيار يدويًّا).
     share_usage_stats: bool = False
     usage_stats_asked: bool = False
+    #: تقارير أعطال تقنية مصغرة (خطوة/نوع خطأ/إصدار فقط، بلا محتوى أو
+    #: أسماء ملفات). السجل المحلي دائم؛ الإرسال بموافقة صريحة فقط
+    #: ويمكن إيقافه من الإعدادات في أي وقت.
+    share_diagnostics: bool = False
+    diagnostics_asked: bool = False
     #: معالج أول تشغيل (``ui/first_run``) عُرض أو لم يعد لازمًا. لا يُعرض
     #: لمن عنده النموذج المضبوط مثبّتًا — مستخدمٌ قديم لا يحتاج ترحيبًا.
     first_run_done: bool = False

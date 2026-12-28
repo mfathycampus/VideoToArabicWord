@@ -25,6 +25,7 @@ from core.watcher import (
     process_once,
 )
 from utils.cancellation import CancellationToken
+from utils.heartbeat import heartbeat_action
 from utils.logger import logger
 
 
@@ -181,6 +182,7 @@ class NightRunSummary:
         return base
 
 
+@heartbeat_action('batch')
 def run_night_batch(
         inbox: str | Path, output_dir: str | Path,
         config: Optional[AppConfig] = None, *,
