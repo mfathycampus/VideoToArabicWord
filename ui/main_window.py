@@ -122,6 +122,7 @@ def _shrinkable(label: QLabel) -> QLabel:
 
 
 class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
+    _open_missing_result: tuple = (None, None)
     def __init__(self, config: Optional[AppConfig] = None,
                  config_path: Optional[Path] = None) -> None:
         super().__init__()

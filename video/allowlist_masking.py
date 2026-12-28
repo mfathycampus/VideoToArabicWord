@@ -272,8 +272,9 @@ def mask_frame_default_deny(
         else:
             masked.append(line)
 
-    image = Image.open(io.BytesIO(frame))
-    image.load()
+    opened = Image.open(io.BytesIO(frame))
+    opened.load()
+    image: Image.Image = opened
     if image.mode in ("RGBA", "LA") or (
             image.mode == "P" and "transparency" in image.info):
         rgba = image.convert("RGBA")

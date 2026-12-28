@@ -39,6 +39,7 @@ class JobsPanelMixin:
     report_job_usage: Any
     _credit_minutes: Any
     _reset_buttons: Any
+    _refresh_open_button: Any
     _save_config: Any
     _set_running: Any
     append_log: Any

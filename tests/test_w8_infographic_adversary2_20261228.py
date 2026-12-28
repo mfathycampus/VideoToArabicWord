@@ -126,7 +126,7 @@ def _assert_digits_inside_discs(img):
             for a, b in zip(starts, ends):
                 label = len(parent)
                 parent.append(label)
-                for py, pa, pb, pl in prev:
+                for _py, pa, pb, pl in prev:
                     if pa <= b + 1 and a <= pb + 1:
                         ra, rb = find(label), find(pl)
                         if ra != rb:

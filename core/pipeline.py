@@ -10,7 +10,7 @@ import os
 import shutil
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from audio.embedded_subtitles import EMBEDDED_SUBTITLES_ALGORITHM
 from audio.engines.base import ASREngine
@@ -173,7 +173,7 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
         self.model_manager = model_manager or ModelManager(self.config.whisper.download_root)
         #: رد نداء مراجعة بشرية قبل التصدير (D-404) تضبطه الواجهة
         #: التفاعلية؛ None في الدفعات/الليلي = لا ادعاء مراجعة.
-        self.masking_review_callback = None
+        self.masking_review_callback: Any = None
         self._autofilled_glossary: Optional[str] = None
         self._fingerprint_glossary: Optional[str] = None
         self._subject_glossary = ""

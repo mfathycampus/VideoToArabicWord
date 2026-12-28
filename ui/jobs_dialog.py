@@ -180,7 +180,7 @@ class JobsDialog(QDialog):
         self.open_button.setEnabled(has_document)
         # H20: تعطيل مفسَّر دائمًا لا صامت.
         self.open_button.setToolTip(
-            f"يفتح: {job.document}" if has_document else
+            f"يفتح: {job.document}" if has_document and job else
             "لا مستند مكتمل لهذه المهمة بعد — أكمل معالجتها أو "
             "أعد بناء مستندها إن أمكن.")
         self.folder_button.setEnabled(job is not None)
