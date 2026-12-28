@@ -31,11 +31,16 @@ def _customer_strings() -> list[tuple[str, str]]:
                     found.append((str(path.relative_to(ROOT)), node.value))
     worker = ROOT / "server" / "worker.js"
     text = worker.read_text(encoding="utf-8")
-    # صفحات الإدارة الداخلية ليست سطح عميل؛ رسائل العميل وحدها محكومة هنا.
-    for needle in ("رقِّ باقتك", "اشحن رصيدك", "extra_hour_price_sar: 9",
-                   "extra_hour_price_sar: 9 }"):
+    for needle in ("رقِّ باقتك", "اشحن رصيدك", "extra_hour_price_sar: 9"):
         if needle in text:
             found.append(("server/worker.js", needle))
+    # صفحة الإدارة تُسلَّم بلا اعتماد، فهي سطح مكشوف لا داخلي محمي.
+    admin = text.split("const ADMIN_PAGE", 1)[1].split("const PAGE_STYLE", 1)[0]
+    for needle in ("الأساسية 70", "الذكاء الاصطناعي 99",
+                   "التعليمية والفرق 199", "ريال", "ر.س", "سعر",
+                   "شحن", "تسعير", "تكلفة", "إنفاق", " $", "($"):
+        if needle in admin:
+            found.append(("server/worker.js ADMIN_PAGE", needle))
     return found
 
 

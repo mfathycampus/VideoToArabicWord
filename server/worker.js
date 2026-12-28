@@ -117,11 +117,11 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:14px}
       <label for="tier">الباقة</label>
       <select id="tier" onchange="tierChanged()">
         <option value="trial|1">تجربة</option>
-        <option value="solo|2" selected>الأساسية 70 – جهازان وبطاقات</option>
+        <option value="solo|2" selected>الأساسية – جهازان وبطاقات</option>
         <option value="team|5">مفتاحك – فريق</option>
-        <option value="managed|2">الذكاء الاصطناعي 99 – جهازان و600 دقيقة</option>
+        <option value="managed|2">الذكاء الاصطناعي – جهازان و600 دقيقة</option>
         <option value="free|1">مجاني – كل الخصائص و30 دقيقة شهريًا وجهاز</option>
-        <option value="education|5">التعليمية والفرق 199 – SCORM وسجّلني و1800 دقيقة و5 أجهزة</option>
+        <option value="education|5">التعليمية والفرق – SCORM وسجّلني و1800 دقيقة و5 أجهزة</option>
       </select>
     </div>
     <div>
@@ -161,19 +161,19 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:14px}
   <div class="row">
     <div><label for="cfgUpm">نقطة لكل دقيقة</label>
       <input id="cfgUpm" type="number" min="1"></div>
-    <div><label for="cfgIn">سعر الدخل ($ لكل مليون رمز)</label>
+    <div><label for="cfgIn">معامل الدخل (لكل مليون رمز)</label>
       <input id="cfgIn" type="number" step="0.01" min="0.01"></div>
-    <div><label for="cfgOut">سعر الخرج ($ لكل مليون رمز)</label>
+    <div><label for="cfgOut">معامل الخرج (لكل مليون رمز)</label>
       <input id="cfgOut" type="number" step="0.01" min="0.01"></div>
-    <div><label for="cfgFx">الدولار بالريال</label>
+    <div><label for="cfgFx">معامل التحويل</label>
       <input id="cfgFx" type="number" step="0.01" min="0.01"></div>
   </div>
   <div class="row" style="margin-top:10px">
-    <div><label for="cfgCap">سقف الإنفاق الشهري ($، 0 = بلا سقف)</label>
+    <div><label for="cfgCap">السقف الشهري (0 = بلا سقف)</label>
       <input id="cfgCap" type="number" step="1" min="0"></div>
-    <div><label for="cfgAlert">نبّهني حين يبلغ رصيد المعالجة ($)</label>
+    <div><label for="cfgAlert">نبّهني حين يبلغ رصيد المعالجة</label>
       <input id="cfgAlert" type="number" step="0.5" min="0"></div>
-    <div><label for="cfgBal">رصيد المعالجة الآن ($) — حدّثه عند الشحن</label>
+    <div><label for="cfgBal">رصيد المعالجة الآن</label>
       <input id="cfgBal" type="number" step="0.01" min="0" placeholder="اتركه فارغًا لعدم التتبّع"></div>
     <div><label for="cfgAnom">استهلاك شاذّ (دقائق/ساعة لكود)</label>
       <input id="cfgAnom" type="number" step="1" min="0"></div>
@@ -196,7 +196,7 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:14px}
 
 <div class="card" id="logCard" style="display:none">
   <h2 style="font-size:17px;margin:0 0 6px">سجلّ العمليات</h2>
-  <p class="sub" style="margin:0 0 12px">آخر ما نُفّذ من هذه الصفحة: إصدار، شحن، تصفير، إلغاء، تسعير.</p>
+  <p class="sub" style="margin:0 0 12px">آخر ما نُفّذ من هذه الصفحة: إصدار، إضافة دقائق، تصفير، إلغاء، إعدادات.</p>
   <div style="overflow-x:auto"><table><thead><tr>
     <th>الوقت</th><th>العملية</th><th>الكود</th><th>التفصيل</th>
   </tr></thead><tbody id="logRows"></tbody></table></div>
@@ -402,14 +402,14 @@ async function loadCodes() {
         <td><span class="pill \${css}">\${label}</span></td>
         <td>\${deviceList(row).length}/\${esc(row.max_devices || 1)}</td>
         <td>\${row.managed ? (esc(row.credit_minutes ?? "؟") + " د") : "—"}</td>
-        <td>\${row.managed ? (esc(row.calls || 0) + " نداء · " + esc(row.cost_sar || 0) + " ر.س") : "—"}</td>
+        <td>\${row.managed ? (esc(row.calls || 0) + " نداء · " + esc(row.cost_sar || 0) + " وحدة") : "—"}</td>
         <td>\${esc(fmt(row.activated_at))}</td>
         <td>\${esc(ends)}</td>
         <td>\${esc(row.note || "")}</td>
         <td>
           <button class="ghost" data-act="copy" data-code="\${code}">نسخ</button>
           \${row.managed ?
-            \`<button class="ghost" data-act="topup" data-code="\${code}">شحن</button>
+            \`<button class="ghost" data-act="topup" data-code="\${code}">إضافة دقائق</button>
              <button class="ghost" data-act="calibrate" data-code="\${code}"
                data-units="\${esc(+row.units_used || 0)}" data-cost="\${esc(+row.cost_sar || 0)}">معايرة</button>\` : ""}
           \${deviceList(row).length ?
@@ -427,15 +427,12 @@ async function loadCodes() {
         ? (totals.cost_sar / totals.minutes_used).toFixed(3) : null;
       document.getElementById("costSummary").textContent =
         "المستهلك: " + (totals.calls || 0) + " نداء · " + (totals.in_tokens || 0) +
-        " رمز دخل · " + (totals.out_tokens || 0) + " رمز خرج ≈ تكلفة " +
-        (totals.cost_sar || 0) + " ر.س" +
-        (perMinute ? " · التكلفة لكل دقيقة مستهلكة ≈ " + perMinute + " ر.س" : "") +
+        " رمز دخل · " + (totals.out_tokens || 0) + " رمز خرج" +
         " · أرصدة العملاء المتبقية: " + (totals.balance_minutes || 0) + " دقيقة";
       const spend = data.spend || {};
       document.getElementById("costSummary").textContent +=
-        " · إنفاق هذا الشهر ≈ $" + (spend.month_usd || 0).toFixed(2) +
         (spend.balance_usd === null || spend.balance_usd === undefined ? ""
-          : " · رصيد المعالجة المتبقي ≈ $" + spend.balance_usd.toFixed(2)) +
+          : " · رصيد المعالجة المتبقي ≈ " + spend.balance_usd.toFixed(2)) +
         (data.alerts_configured ? " · التنبيهات: مفعّلة" : " · التنبيهات: غير مضبوطة");
       const balInput = document.getElementById("cfgBal");
       if (document.activeElement !== balInput) {
@@ -466,8 +463,8 @@ async function loadCodes() {
   }
 }
 
-const ACTIONS = {"codes": "إصدار", "topup": "شحن", "revoke": "إلغاء",
-  "reset-device": "تصفير", "delete": "حذف", "config": "تسعير", "managed-switch": "تشغيل/إيقاف"};
+const ACTIONS = {"codes": "إصدار", "topup": "إضافة دقائق", "revoke": "إلغاء",
+  "reset-device": "تصفير", "delete": "حذف", "config": "إعدادات", "managed-switch": "تشغيل/إيقاف"};
 
 async function loadLog() {
   try {

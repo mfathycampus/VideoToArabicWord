@@ -862,7 +862,7 @@ test("صفحة الإدارة تعرض السجلّ مهرّبًا", async () =>
   await api.loadCodes();
   await new Promise((resolve) => setTimeout(resolve, 0));
   const html = element("logRows").innerHTML;
-  assert.ok(html.includes("شحن") && html.includes("&lt;img src=x&gt;"));
+  assert.ok(html.includes("إضافة دقائق") && html.includes("&lt;img src=x&gt;"));
   assert.ok(!html.includes("<img"));
 });
 
