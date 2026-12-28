@@ -1041,6 +1041,29 @@ class OutputsMixin:
                             # ممكن، وبوابة التحقق النهائية التالية
                             # هي الحكم fail-closed على البايتات.
                             continue
+                        # فن المتاح: تركيب C طبقة إضافية عند وجود
+                        # إشارة حساسة فعلية (اسم/قيمة مصنفة أو
+                        # تمويه قائم)، لا طمس افتراضي لكل لقطة
+                        # نظيفة يكسر المنتج الشغال (CI Ubuntu:
+                        # 10 اختبارات pipeline). بلا إشارة: كاشفات
+                        # قائمة + بوابة نهائية + مراجعة بشرية.
+                        from video.sensitive import (
+                            detect_person_names,
+                            is_identifier,
+                            scrub_sensitive_text,
+                        )
+
+                        ocr_text = str(result[0] or "")
+                        sensitive_signal = bool(
+                            getattr(kf, "redactions", None)
+                            or detect_person_names(ocr_text)
+                            or scrub_sensitive_text(
+                                ocr_text, (), detect_names=False)
+                            != ocr_text
+                            or any(is_identifier(tok.strip(".,:;()[]"))
+                                   for tok in ocr_text.split()))
+                        if not sensitive_signal:
+                            continue
                         _kept, masked_lines = apply_composite_c_to_file(
                             frame_path, list(result[1] or []),
                             transcript=spoken, glossary=glossary)
