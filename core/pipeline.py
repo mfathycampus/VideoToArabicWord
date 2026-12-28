@@ -1940,14 +1940,47 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
                              clip: Optional[ClipRange] = None
                              ) -> TranscriptionResult:
         transcription_fp = self._stage_fp(Stage.TRANSCRIPTION, video_path, clip)
+        clip = clip or ClipRange()
         if (job.is_stage_complete(Stage.TRANSCRIPTION)
                 and self._artifact_reusable(
                     job, "transcription", Stage.TRANSCRIPTION, video_path,
                     clip, transcription_fp, emit=emit)):
             logger.info("تخطي التفريغ — ناتج صالح موجود.")
-            return TranscriptionResult(**job.load_artifact("transcription"))
+            cached = TranscriptionResult(
+                **job.load_artifact("transcription"))
+            # W32: كاش كلام حُفظ قبل التقاط الترجمة المدمجة (أو قبل
+            # إصلاح دمج المتداخل المختلف) لا يحجب soft subs للأبد عند
+            # إعادة التشغيل على مجلد المخرج نفسه. تُدمج الإشارات في
+            # الكاش محليًا بلا إعادة تفريغ، والدمج عديم التكرار فلا
+            # يتغير كاش سليم. إن أُضيف شيء أُبطلت الخطة/المستند وحدهما.
+            from audio.embedded_subtitles import (
+                extract_embedded_cues,
+                merge_cues_into_speech,
+            )
 
-        clip = clip or ClipRange()
+            _cues, _info = extract_embedded_cues(
+                self.ffmpeg, video_path,
+                getattr(self.config.whisper, "language", ""))
+            if _cues:
+                before = len(cached.segments)
+                cached = merge_cues_into_speech(
+                    cached, _cues, _info,
+                    anonymize=bool(getattr(
+                        self.config.document, "anonymize_names", False)),
+                    clip_start=clip.start_seconds or 0.0,
+                    clip_end=clip.end_seconds)
+                if len(cached.segments) != before:
+                    logger.info(
+                        "دُمجت ترجمة مدمجة في تفريغ محفوظ بلا إعادة "
+                        f"تفريغ: {len(cached.segments) - before} مقطعًا.")
+                    job.save_artifact(
+                        "transcription", "transcription.json",
+                        cached.model_dump_json(indent=2),
+                        processing_fingerprint=transcription_fp,
+                        fingerprint_config=self._stage_config(
+                            Stage.TRANSCRIPTION))
+                    job.invalidate_from(Stage.MATCHING)
+            return cached
 
         def _embedded_only(audio_reason: str, gaps=None):
             """تفريغ من الترجمة المدمجة وحدها إن وُجدت — H35."""
