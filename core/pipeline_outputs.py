@@ -86,6 +86,7 @@ class OutputsMixin:
     planner: Any
     document_generator: Any
     _last_export_report: Dict[str, Any]
+    _masking_reviewed_sets: set[tuple[tuple[str, str], ...]]
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -983,7 +984,7 @@ class OutputsMixin:
         # جديد، ونفس المجموعة لا تُراجع مرتين.
         import hashlib
 
-        digests = []
+        digests: list[tuple[str, str]] = []
         for kf in exportable:
             frame_path = Path(images_dir) / kf.filename
             try:
@@ -991,7 +992,7 @@ class OutputsMixin:
                     frame_path.read_bytes()).hexdigest()
             except OSError:
                 digest = "unreadable"
-            digests.append((kf.filename, digest))
+            digests.append((str(kf.filename), digest))
         review_key = tuple(sorted(digests))
         if review_key in getattr(self, "_masking_reviewed_sets", set()):
             return True
