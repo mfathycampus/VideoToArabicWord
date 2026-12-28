@@ -1044,7 +1044,9 @@ class OutputsMixin:
             from types import SimpleNamespace
 
             manifest = {}
-            manifest_path = Path(images_dir) / "keyframes.json"
+            manifest_path = Path(images_dir).parent / "keyframes.json"
+            if not manifest_path.is_file():
+                manifest_path = Path(images_dir) / "keyframes.json"
             if manifest_path.is_file():
                 try:
                     import json as _json

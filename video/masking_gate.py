@@ -67,6 +67,7 @@ _EN_NAME_LABELS = (
     "full name", "name", "owner", "reviewer", "approver", "observer",
     "submitted by", "signed by", "created by", "current user",
     "facilitator", "mentor", "prepared by", "presented by",
+    "manager", "examiner", "proctor", "invigilator",
     "delivered by", "taught by", "led by", "moderator", "coach",
 )
 _EN_LABELLED_NAME = re.compile(
@@ -352,7 +353,7 @@ def labelled_name_value_boxes(words) -> list:
         "المشارك", "المشاركة", "المشرف", "المشرفة", "الموظف",
         "الموظفة", "المستخدم", "الاسم", "المدير", "المديرة",
         "الأستاذ", "الأستاذة", "المدرس", "المدرسة", "المدرب",
-        "المدربة",
+        "المدربة", "المراقب", "المراقبة", "مراقب",
     }
     # مركّب عربي بترتيب بصري RTL: «اسم الطالب:» يظهر الطالب ثم اسم
     ar_compound = [(norm(a), norm(b)) for a, b in
@@ -402,11 +403,11 @@ def labelled_name_value_boxes(words) -> list:
             label_len = 0
             is_ar = False
             raw = tokens[index]
-            colon = any(c in raw for c in ":：|-")
+            colon = any(c in raw for c in ":：|-=—–")
             # «Instructor:Test»/«Instructor|Ahmed»/«المعلم|أحمد» توكن
             # واحد بفاصل ملتصق: الصندوق كله + بقية القيمة يُطمس
-            sep = next((c for c in ":：|-" if c in raw), None)
-            if sep and not raw.rstrip(":：|-"):
+            sep = next((c for c in ":：|-=—–" if c in raw), None)
+            if sep and not raw.rstrip(":：|-=—–"):
                 sep = None
             if sep:
                 head, tail = raw.split(sep, 1)
@@ -441,7 +442,7 @@ def labelled_name_value_boxes(words) -> list:
                 for j in range(index, index + label_len))
             start = index + label_len
             if start < len(row) and tokens[start].strip() in (
-                    ":", "：", "-", "|"):
+                    ":", "：", "-", "|", "=", "—", "–"):
                 colon = True
                 start += 1
             limit = 4 if colon else (3 if is_ar else 2)
@@ -457,8 +458,6 @@ def labelled_name_value_boxes(words) -> list:
                 value = take_value(
                     [(w, str(w.get("text", ""))) for w in nxt],
                     limit, colon)
-                if len(value) < 2:
-                    value = []
             if value and (colon or len(value) >= 2):
                 boxes.extend(value)
             index = start + max(len(value), 1)
@@ -489,9 +488,20 @@ def repair_labelled_names(path, words) -> list:
     blur_boxes(Path(path), [dict(box) for box in boxes])
     boxed = {(str(box.get("text", "")), float(box.get("left", 0)),
               float(box.get("top", 0))) for box in boxes}
+    label_tokens = set(_EN_NAME_LABELS) | {
+        "المعلم", "المعلمة", "الطالب", "الطالبة", "المحاضر",
+        "المحاضرة", "المتحدث", "المتحدثة", "المقدم", "المشارك",
+        "المشاركة", "المشرف", "المشرفة", "الموظف", "الموظفة",
+        "المستخدم", "الاسم", "المدير", "المديرة", "الأستاذ",
+        "الأستاذة", "المدرس", "المدرسة", "المدرب", "المدربة",
+        "المراقب", "المراقبة"}
+    def _is_label(word):
+        text = str(word.get("text", "")).strip(".,:;()[]|=-—–").casefold()
+        return text in label_tokens
     return [word for word in words
             if (str(word.get("text", "")), float(word.get("left", 0)),
-                float(word.get("top", 0))) not in boxed]
+                float(word.get("top", 0))) not in boxed
+            and not _is_label(word)]
 
 
 def sanitize_ocr_text(text: str) -> str:

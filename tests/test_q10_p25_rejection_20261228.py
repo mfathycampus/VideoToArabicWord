@@ -132,3 +132,32 @@ def test_frames_without_redactions_still_require_review(tmp_path):
 
     with pytest.raises(MaskingGateError):
         obj._require_masking_review([kf], tmp_path)
+
+
+def test_labelled_name_equals_and_emdash_separators():
+    assert _values("Instructor = Ahmed Ali") == ["Ahmed", "Ali"]
+    assert _values("Instructor — Ahmed Ali") == ["Ahmed", "Ali"]
+    assert _values("Instructor=Ahmed Ali") == ["Instructor=Ahmed", "Ali"]
+
+
+def test_labelled_name_manager_examiner_arabic_observer():
+    assert _values("Manager: Ahmed Ali") == ["Ahmed", "Ali"]
+    assert _values("Examiner: Ahmed Ali") == ["Ahmed", "Ali"]
+    assert _values("المراقب: أحمد علي") == ["أحمد", "علي"]
+
+
+def test_labelled_name_arabic_attached_colon():
+    assert _values("المعلم:أحمد علي") == ["المعلم:أحمد", "علي"]
+
+
+def test_labelled_name_next_line_single_and_triple():
+    def rows(*lines):
+        out = []
+        for r, line in enumerate(lines):
+            out += [{"text": t, "left": i * 80, "top": r * 40,
+                     "width": 70, "height": 20, "line": (1, 1, r)}
+                    for i, t in enumerate(line.split())]
+        return [b["text"] for b in labelled_name_value_boxes(out)]
+    assert rows("Instructor:", "Ahmed") == ["Ahmed"]
+    assert rows("Instructor:", "Ahmed Ali Hassan") == [
+        "Ahmed", "Ali", "Hassan"]
