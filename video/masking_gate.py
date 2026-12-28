@@ -364,9 +364,15 @@ def labelled_name_value_boxes(words) -> list:
                  "اختر", "ابحث"}
     boxes: list = []
 
+    titles = {"dr", "mr", "mrs", "ms", "miss", "prof", "professor",
+              "eng", "sheikh", "ustadh"}
+
     def take_value(pairs, limit, colon):
         value = []
-        for word, token in pairs[:limit]:
+        counted = 0
+        for word, token in pairs:
+            if counted >= limit:
+                break
             clean = norm(token)
             if not clean or clean in hard_stop or clean in ar_single:
                 break
@@ -383,6 +389,9 @@ def labelled_name_value_boxes(words) -> list:
                     not str(token).strip()[:1].isupper():
                 break
             value.append(word)
+            # اللقب لا يأكل حد القيمة: «Mr. Ahmed Ali» ثلاثتها تُطمس
+            if clean not in titles:
+                counted += 1
         return value
 
     for row_index, row in enumerate(rows):
@@ -394,14 +403,24 @@ def labelled_name_value_boxes(words) -> list:
             is_ar = False
             raw = tokens[index]
             colon = any(c in raw for c in ":：|-")
-            # «Instructor:Test» توكن واحد: الصندوق كله يُطمس
-            if ":" in raw and raw.rstrip(":：").casefold() not in (
-                    x for label in en_labels for x in [" ".join(label)]):
-                head = raw.split(":", 1)[0].casefold()
-                if any(" ".join(label) == head for label in en_labels) \
-                        and len(raw.split(":", 1)[1]) >= 2:
+            # «Instructor:Test»/«Instructor|Ahmed»/«المعلم|أحمد» توكن
+            # واحد بفاصل ملتصق: الصندوق كله + بقية القيمة يُطمس
+            sep = next((c for c in ":：|-" if c in raw), None)
+            if sep and not raw.rstrip(":：|-"):
+                sep = None
+            if sep:
+                head, tail = raw.split(sep, 1)
+                head_n = norm(head)
+                is_label = any(
+                    " ".join(label) == head_n for label in en_labels
+                ) or head_n in ar_single
+                if is_label and len(tail.strip()) >= 2:
                     boxes.append(row[index])
-                    index += 1
+                    rest = take_value(
+                        list(zip(row[index + 1:], tokens[index + 1:])),
+                        3, True)
+                    boxes.extend(rest)
+                    index += 1 + len(rest)
                     continue
             for label in en_labels:
                 if tuple(norms[index:index + len(label)]) == label:
@@ -425,7 +444,7 @@ def labelled_name_value_boxes(words) -> list:
                     ":", "：", "-", "|"):
                 colon = True
                 start += 1
-            limit = 3 if is_ar else 2
+            limit = 4 if colon else (3 if is_ar else 2)
             value = take_value(
                 list(zip(row[start:], tokens[start:])), limit, colon)
             if not value and is_ar and colon:

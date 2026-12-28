@@ -230,9 +230,10 @@ def test_stray_ink_between_and_below_lines_erased():
     clean, frame = _frame_with_stray(stray)
     out, kept, _ = _run([clean], frame=frame)
     assert kept == [clean]
-    # حماية حبر الرسم Q10: حبر خارج صفوف مطموسة باقٍ، والمراجعة
-    # البشرية الإلزامية هي بوابة خروجه لا محوه الآلي
-    assert _pixel(out, 530, 85) == (0, 0, 0)
+    # حبر شارد رفيع فاته OCR يُمحى للخلفية (P-25)، والرسم الصلب وحده محمي
+    for x, y in ((530, 85), (100, 150), (150, 130), (700, 220),
+                 (650, 60)):
+        assert _pixel(out, x, y) == (255, 255, 255), (x, y)
     assert _pixel(out, 100, 22) == (0, 0, 0)
 
 
@@ -256,7 +257,7 @@ def test_dark_slide_stray_and_secret_masked_clean_kept():
     assert kept == [clean] and masked == [secret]
     assert _pixel(out, 100, 22) == (255, 255, 255)  # نظيف كما هو
     assert _pixel(out, 150, 72) == (0, 0, 0)        # صندوق السطر
-    assert _pixel(out, 530, 145) == (255, 255, 255)  # رسم محمي
+    assert _pixel(out, 530, 145) == (0, 0, 0)       # شارد رفيع مُحي للخلفية
 
 
 def test_colored_background_and_panel_secret_not_left_readable():

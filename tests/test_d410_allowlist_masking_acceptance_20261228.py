@@ -118,5 +118,5 @@ def test_stray_ink_outside_kept_line_boxes_masked():
     )
     assert kept == [clean]
     result = Image.open(io.BytesIO(out)).convert("RGB")
-    assert result.getpixel((530, 115)) == (0, 0, 0)  # حبر رسم محمي Q10
+    assert result.getpixel((530, 115)) != (0, 0, 0)  # حبر شارد رفيع مطموس P-25
     assert result.getpixel((100, 22)) == (0, 0, 0)  # سطر السماح كما هو

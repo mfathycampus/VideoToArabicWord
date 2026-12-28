@@ -94,8 +94,10 @@ def test_adversary_shapes_and_roles():
         assert labelled_name_value_boxes(words), words
         text = " ".join(x["text"] for x in words)
         assert scan_final_text(text, words), text
-    # حد القيمة لا يبتلع الجيران
+    # حد القيمة أربع كلمات بعد نقطتين (اسم ثلاثي لا يتسرب ثالثه،
+    # P-25) ولا يبتلع ما بعدها؛ طمس زائد محدود لا تسريب
     greedy = [w("Instructor:", 10), w("Test", 110), w("Person", 210),
-              w("Photosynthesis", 310), w("Chapter", 410)]
+              w("Photosynthesis", 310), w("Chapter", 410),
+              w("Five", 510)]
     assert [b["text"] for b in labelled_name_value_boxes(greedy)] == [
-        "Test", "Person"]
+        "Test", "Person", "Photosynthesis", "Chapter"]

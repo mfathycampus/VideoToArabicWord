@@ -1317,6 +1317,9 @@ class VideoToDocPipeline(MediaStagesMixin, OutputsMixin, SpeakersMixin):
             width=0, height=0, fps=0.0, codec="merged",
             has_audio=True, has_video=False)
 
+        # دمج/إعادة بناء لا يخرجان بلا مراجعة بشرية للقطاتهما
+        # (كسور خصم Q10/P-25: مسار الدمج كان يتجاوز البوابة)
+        self._require_review_for_images(images_dir)
         final = self._generate_document(
             plan, metadata, images_dir, output_path,
             generator=DocumentGenerator(self.config.document))

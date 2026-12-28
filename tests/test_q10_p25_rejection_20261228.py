@@ -1,0 +1,134 @@
+"""رفض صريح لكسور مراجع خصم Q10/P-25 (2026-12-28 23:24).
+
+كل اختبار هنا كان أحمر على رأس PR #143 ‏47489631 قبل الإصلاح:
+إعادة بناء بلا مراجعة، علم مراجعة عام للدفعات، حبر فاته OCR،
+أشكال اسم موسوم بدور، وإضعاف اختبارات الحبر الشارد.
+"""
+from __future__ import annotations
+
+import io
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image, ImageDraw
+
+from video.allowlist_masking import OcrLine, mask_frame_default_deny
+from video.masking_gate import labelled_name_value_boxes
+
+
+def _words(text):
+    return [{"text": t, "left": i * 80, "top": 10, "width": 70,
+             "height": 20, "line": (1, 1, 1)}
+            for i, t in enumerate(text.split())]
+
+
+def _values(text):
+    return [b["text"] for b in labelled_name_value_boxes(_words(text))]
+
+
+# --- أشكال اسم موسوم بدور: القيمة كلها تُموَّه لا جزءها ---
+def test_labelled_name_three_word_value_fully_boxed():
+    assert _values("Instructor: Ahmed Ali Hassan") == [
+        "Ahmed", "Ali", "Hassan"]
+
+
+def test_labelled_name_title_does_not_eat_value_limit():
+    assert _values("Teacher: Mr. Ahmed Ali") == ["Mr.", "Ahmed", "Ali"]
+
+
+def test_labelled_name_pipe_without_spaces_boxed():
+    assert _values("Instructor|Ahmed Ali") == ["Instructor|Ahmed", "Ali"]
+
+
+def test_labelled_name_arabic_pipe_without_spaces_boxed():
+    assert _values("المعلم|أحمد علي") == ["المعلم|أحمد", "علي"]
+
+
+# --- حبر فاته OCR: الشارد الرفيع يُمحى والرسم الصلب يبقى ---
+def _png(img):
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _pixel(png, x, y):
+    return Image.open(io.BytesIO(png)).convert("RGB").getpixel((x, y))
+
+
+def test_stray_thin_ink_missed_by_ocr_erased_drawing_kept():
+    clean = OcrLine("evaporation", 10, 10, 300, 34)
+    img = Image.new("RGB", (800, 240), "white")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([10, 10, 300, 34], fill="black")      # سطر سماح
+    draw.line([(500, 60), (560, 110)], fill="black", width=3)
+    draw.line([(100, 150), (200, 150)], fill="black", width=3)
+    draw.point((700, 220), fill="black")
+    draw.rectangle([400, 150, 650, 230], fill=(30, 90, 160))  # رسم صلب
+    out, kept, _ = mask_frame_default_deny(
+        _png(img), [clean],
+        transcript="today we study the water cycle and evaporation",
+        glossary=set())
+    assert kept == [clean]
+    assert _pixel(out, 530, 85) == (255, 255, 255)   # حبر شارد مُحي
+    assert _pixel(out, 150, 150) == (255, 255, 255)
+    assert _pixel(out, 700, 220) == (255, 255, 255)
+    assert _pixel(out, 520, 190) == (30, 90, 160)    # رسم محمي
+    assert _pixel(out, 100, 22) == (0, 0, 0)         # سماح كما هو
+
+
+# --- مراجعة مربوطة بمجموعة اللقطات لا علم عام للدفعات ---
+def _mixin(tmp_path, callback):
+    from core.pipeline_outputs import OutputsMixin
+
+    obj = OutputsMixin.__new__(OutputsMixin)
+    obj._plan_notes = []
+    obj.masking_review_callback = callback
+    obj.config = SimpleNamespace(
+        document=SimpleNamespace(anonymize_names=True),
+        rewrite=SimpleNamespace(send_unredacted_images=False))
+    return obj
+
+
+def _kf(name):
+    return SimpleNamespace(filename=name, sensitive=[],
+                           redaction_failed=False,
+                           ocr_inconclusive=False,
+                           redactions={"name": 1})
+
+
+def test_review_flag_not_global_across_batches(tmp_path):
+    (tmp_path / "a.png").write_bytes(b"a")
+    (tmp_path / "b.png").write_bytes(b"b")
+    calls = []
+    obj = _mixin(tmp_path, lambda paths, summary: calls.append(
+        [Path(p).name for p in paths]) or True)
+    assert obj._require_masking_review([_kf("a.png")], tmp_path)
+    # دفعة ثانية بلقطة مختلفة على نفس الكائن: مراجعة جديدة إلزامية
+    assert obj._require_masking_review([_kf("b.png")], tmp_path)
+    assert calls == [["a.png"], ["b.png"]]
+    # نفس المجموعة بعينها لا تُراجع مرتين
+    assert obj._require_masking_review([_kf("b.png")], tmp_path)
+    assert calls == [["a.png"], ["b.png"]]
+
+
+def test_rebuild_images_without_manifest_still_require_review(tmp_path):
+    # إعادة بناء من مجلد لقطات بلا keyframes.json: لا خروج صامت
+    Image.new("RGB", (60, 40), "white").save(tmp_path / "x.png")
+    obj = _mixin(tmp_path, None)
+    from core.exceptions import MaskingGateError
+
+    with pytest.raises(MaskingGateError):
+        obj._require_review_for_images(tmp_path)
+
+
+def test_frames_without_redactions_still_require_review(tmp_path):
+    # لقطة بلا تمويه مسجل قد تحمل حبرًا فاته OCR: المراجعة إلزامية
+    (tmp_path / "a.png").write_bytes(b"a")
+    kf = _kf("a.png")
+    kf.redactions = {}
+    obj = _mixin(tmp_path, None)
+    from core.exceptions import MaskingGateError
+
+    with pytest.raises(MaskingGateError):
+        obj._require_masking_review([kf], tmp_path)

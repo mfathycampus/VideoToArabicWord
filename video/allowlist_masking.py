@@ -291,21 +291,96 @@ def mask_frame_default_deny(
         protected &= ~_rect_mask((height, width), line)
 
     out = pixels.copy()
-    # حماية حبر الكلمات والرسم (خصم Q10): الطمس داخل صندوق
-    # السطر المطموس نفسه وحده، لا شريطًا بعرض الإطار ولا محو
-    # حبر رسم/صورة خارج صناديق الأسطر؛ حبر داخل صندوق مطموس
-    # فاته OCR يُمحى، وحبر سطر سماح محمي بصندوقه.
+    # الطمس داخل صندوق السطر المطموس نفسه وحده، لا شريطًا بعرض
+    # الإطار يدمر رسم الجيران في نفس الصف (Q10).
+    masked_region = np.zeros((height, width), dtype=bool)
     for line in masked:
-        # داخل صندوق السطر المطموس وحده: رسم/حبر نظيف في نفس
-        # الصف وبعيد عن السطر محمي (خصم Q10).
         region = _rect_mask((height, width), line) & ~protected
+        masked_region |= region
         out[region] = (0, 0, 0)
+    # حبر فاته OCR (كسور خصم Q10/P-25): مكوّنات حبر شاردة رفيعة/
+    # قليلة الامتلاء خارج صناديق السماح والطمس تُمحى للخلفية —
+    # ضربات حروف لم يقرأها OCR — بينما كتلة رسم/صورة صلبة كبيرة
+    # محمية. والمراجعة البشرية لكل لقطة هي البوابة الأخيرة.
+    colors, counts = np.unique(
+        pixels.reshape(-1, 3), axis=0, return_counts=True)
+    bg = colors[int(np.argmax(counts))]
+    stray = (np.any(pixels != bg, axis=2)
+             & ~protected & ~masked_region)
+    if stray.any():
+        out[_thin_stray_components(stray)] = bg
 
     if np.array_equal(out, pixels):
         return frame, kept, masked
     buf = io.BytesIO()
     Image.fromarray(out).save(buf, format="PNG")
     return buf.getvalue(), kept, masked
+
+
+def _thin_stray_components(stray) -> "np.ndarray":
+    """قناع مكوّنات الحبر الشارد الرفيعة (ضربات حروف فاتها OCR).
+
+    مكوّن يُمحى إن كان قليل الامتلاء داخل صندوقه المحيط أو رفيعًا
+    أو صغيرًا؛ كتلة صلبة كبيرة (رسم/صورة/لوحة) تبقى. التسمية
+    بمقاطع صفوف واتحادها، بلا تبعية إضافية.
+    """
+    height, width = stray.shape
+    parent: list[int] = []
+    runs: list[tuple[int, int, int]] = []  # (y, x0, x1) شامل الطرفين
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    # مقاطع كل صف دفعة واحدة بـnumpy: بداية/نهاية كل تتابع حبر
+    padded = np.zeros((height, width + 2), dtype=bool)
+    padded[:, 1:-1] = stray
+    edges = np.diff(padded.astype(np.int8), axis=1)
+    starts_y, starts_x = np.nonzero(edges == 1)
+    _, ends_x = np.nonzero(edges == -1)
+    prev: list[int] = []
+    prev_y = -2
+    for y, x0, x1 in zip(starts_y.tolist(), starts_x.tolist(),
+                          (ends_x - 1).tolist()):
+        if y != prev_y + 1:
+            prev = []
+        idx = len(runs)
+        runs.append((y, x0, x1))
+        parent.append(idx)
+        current = [idx]
+        for other in prev:
+            _, ox0, ox1 = runs[other]
+            if ox0 <= x1 + 1 and x0 <= ox1 + 1:
+                ra, rb = find(idx), find(other)
+                if ra != rb:
+                    parent[ra] = rb
+        if y == prev_y:
+            prev.extend(current)
+        else:
+            prev = current
+        prev_y = y
+    stats: dict[int, list[int]] = {}
+    for idx, (y, x0, x1) in enumerate(runs):
+        root = find(idx)
+        st = stats.setdefault(root, [0, y, y, x0, x1])
+        st[0] += x1 - x0 + 1
+        st[1] = min(st[1], y)
+        st[2] = max(st[2], y)
+        st[3] = min(st[3], x0)
+        st[4] = max(st[4], x1)
+    erase_roots = set()
+    for root, (area, y0, y1, x0, x1) in stats.items():
+        box_h, box_w = y1 - y0 + 1, x1 - x0 + 1
+        fill = area / float(box_h * box_w)
+        if fill < 0.35 or min(box_h, box_w) <= 3 or area < 400:
+            erase_roots.add(root)
+    mask = np.zeros((height, width), dtype=bool)
+    for idx, (y, x0, x1) in enumerate(runs):
+        if find(idx) in erase_roots:
+            mask[y, x0:x1 + 1] = True
+    return mask
 
 
 def lines_from_ocr_words(words: Sequence[dict]) -> list[OcrLine]:

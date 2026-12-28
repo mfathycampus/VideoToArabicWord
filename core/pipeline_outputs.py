@@ -969,16 +969,31 @@ class OutputsMixin:
         ليلي غير تفاعلي) لا ادعاء مراجعة: ملاحظة خطة صريحة
         وFalse، والتمويه الآلي وحده حدّ معلن لا ضمان.
         """
-        if getattr(self, "_masking_review_done", False):
-            return True
+        # كل لقطة قابلة للتصدير تُراجع، ولو بلا تمويه مسجل: حبر
+        # فاته OCR لا يظهر في redactions (كسور خصم Q10/P-25).
         exportable = [
             kf for kf in keyframes
             if not getattr(kf, "sensitive", None)
             and not getattr(kf, "redaction_failed", False)
-            and not getattr(kf, "ocr_inconclusive", False)
-            and (getattr(kf, "redactions", None) or {})]
+            and not getattr(kf, "ocr_inconclusive", False)]
         if not exportable:
-            self._masking_review_done = True
+            return True
+        # المراجعة مربوطة ببصمة مجموعة اللقطات بعينها لا علم عام:
+        # دفعة ليلية ثانية بلقطات مختلفة على نفس الكائن تُراجع من
+        # جديد، ونفس المجموعة لا تُراجع مرتين.
+        import hashlib
+
+        digests = []
+        for kf in exportable:
+            frame_path = Path(images_dir) / kf.filename
+            try:
+                digest = hashlib.sha256(
+                    frame_path.read_bytes()).hexdigest()
+            except OSError:
+                digest = "unreadable"
+            digests.append((kf.filename, digest))
+        review_key = tuple(sorted(digests))
+        if review_key in getattr(self, "_masking_reviewed_sets", set()):
             return True
         callback = getattr(self, "masking_review_callback", None)
         if callback is None:
@@ -1010,14 +1025,15 @@ class OutputsMixin:
             raise MaskingGateError(
                 "لم تُؤكَّد مراجعة اللقطات المموّهة، فمُنع خروج "
                 "المخرج. راجع اللقطات وأكّد صراحة للتصدير.")
-        self._masking_review_done = True
+        reviewed = getattr(self, "_masking_reviewed_sets", None)
+        if reviewed is None:
+            reviewed = self._masking_reviewed_sets = set()
+        reviewed.add(review_key)
         return True
 
     def _require_review_for_images(self, images_dir, keyframes=None):
         """بوابة مراجعة عند التصدير: استئناف/إعادة بناء بلا بناء
         خطة لا يخرجان بلا مراجعة بشرية (خصم Q10)."""
-        if getattr(self, "_masking_review_done", False):
-            return True
         if not getattr(self.config.document, "anonymize_names", False):
             return True
         if getattr(getattr(self.config, "rewrite", None),
