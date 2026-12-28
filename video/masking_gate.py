@@ -74,7 +74,7 @@ _EN_LABELLED_NAME = re.compile(
     r"\b(?:" + "|".join(
         re.escape(x) for x in sorted(_EN_NAME_LABELS, key=len,
                                      reverse=True)) + r")"
-    r"[ \t]*(?P<colon>[:：|\-])?[ \t]*"
+    r"[ \t]*(?P<colon>[:：|\-=—–])?[ \t]*"
     r"(?P<value>[A-Z][A-Za-z'\-]{1,}"
     r"(?:[ \t]+[A-Z][A-Za-z'\-]{1,}){0,3})", re.I)
 #: كلمات ليست اسمًا ولو جاءت بعد وسم («Name: Required» حقل نموذج).
@@ -94,9 +94,9 @@ _AR_LABELLED_NAME = re.compile(
     r"(?:المعلّم|المعلم|المعلّمة|المعلمة|معلم|معلمة|الطالب|الطالبة|"
     r"المحاضر|المحاضرة|المتحدث|المتحدثة|المقدم|المشارك|المشاركة|"
     r"المشرف|المشرفة|الموظف|الموظفة|المستخدم|الاسم|الأستاذ|الأستاذة|"
-    r"المدرس|المدرسة|المدرب|المدربة|اسم[ \t]+الطالب|اسم[ \t]+المعلم|"
-    r"اسم[ \t]+الطالبة|المدير|المديرة|ولي[ \t]+الأمر)[ \t]*[:：][ \t]*"
-    r"(?P<value>[؀-ۿ]{2,}(?:[ \t]+[؀-ۿ]{2,}){0,3})")
+    r"المدرس|المدرسة|المدرب|المدربة|المراقب|المراقبة|مراقب|اسم[ \t]+الطالب|اسم[ \t]+المعلم|"
+    r"اسم[ \t]+الطالبة|المدير|المديرة|ولي[ \t]+الأمر)[ \t]*[:：|=—–][ \t]*"
+    r"(?P<value>(?:[؀-ۿ]{2,}|[A-Z][A-Za-z]{1,})(?:[ \t]+(?:[؀-ۿ]{2,}|[A-Z][A-Za-z]{1,})){0,3})")
 _AR_NOT_NAME_VALUE = {
     "مطلوب", "اختياري", "لا", "يوجد", "غير", "معروف", "الحقل",
     "هنا", "أدخل", "اختر", "ابحث", "الدرس", "الفصل", "المادة",
@@ -251,8 +251,12 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         add("labelled_name")
     # وسم دور وحده بسطر وقيمته كلمتان بالسطر التالي
     if re.search(r"(?im)^[ \t]*(?:instructor|teacher|facilitator|"
-                 r"mentor|presenter|المعلم|المعلمة|الأستاذ|المدرس|"
-                 r"المدرب)[ \t]*[:：][ \t]*\n[ \t]*\S+[ \t]+\S+",
+                 r"mentor|presenter|manager|examiner|student|lecturer|"
+                 r"speaker|host|trainer|tutor|principal|supervisor|"
+                 r"evaluator|employee|owner|reviewer|approver|observer|"
+                 r"moderator|coach|المعلم|المعلمة|الأستاذ|المدرس|"
+                 r"المدرب|المراقب|المراقبة|المحاضر|المشرف|المدير|"
+                 r"الطالب|الطالبة)[ \t]*[:：|=—–][ \t]*\n[ \t]*\S+",
                  haystack):
         add("labelled_name")
     # أرقام هوية/مجموعات رقمية/أسرار بقواعد الحساس القائمة على
@@ -448,9 +452,14 @@ def labelled_name_value_boxes(words) -> list:
             limit = 4 if colon else (3 if is_ar else 2)
             value = take_value(
                 list(zip(row[start:], tokens[start:])), limit, colon)
-            if not value and is_ar and colon:
-                # RTL: القيمة يسار الوسم بصريًا
-                before = list(zip(row[:index], tokens[:index]))
+            if not value and is_ar:
+                # RTL: القيمة يسار الوسم بصريًا، بفاصل منفصل أو ملتصق
+                before = [(w, t) for w, t in
+                          zip(row[:index], tokens[:index])
+                          if t.strip() not in (":", "：", "-", "|",
+                                               "=", "—", "–")]
+                if len(before) < index:
+                    colon = True
                 value = take_value(list(reversed(before)), limit, colon)
             if not value and colon and row_index + 1 < len(rows):
                 # القيمة في السطر التالي تحت الوسم
@@ -513,9 +522,21 @@ def sanitize_ocr_text(text: str) -> str:
     """
     if not text:
         return text or ""
+    lines = str(text).splitlines()
     kept = []
-    for line in str(text).splitlines():
+    skip_next = False
+    for i, line in enumerate(lines):
+        if skip_next:
+            skip_next = False
+            continue
         if line.strip() and scan_final_text(line):
+            continue
+        # وسم وحده بسطر: قيمته بالسطر التالي تسقط معه
+        if (re.match(r"^[ \t]*\S+(?:[ \t]+\S+)?[ \t]*[:：|=—–][ \t]*$",
+                     line)
+                and i + 1 < len(lines)
+                and scan_final_text(line + "\n" + lines[i + 1])):
+            skip_next = True
             continue
         kept.append(line)
     return "\n".join(kept).strip("\n")

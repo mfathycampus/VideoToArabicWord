@@ -1061,8 +1061,11 @@ class OutputsMixin:
                 except Exception:               # noqa: BLE001
                     manifest = {"_unreadable": {"redactions": {"x": 1}}}
             frames = []
-            for pattern in ("*.jpg", "*.png"):
-                for path in sorted(Path(images_dir).glob(pattern)):
+            for path in sorted(
+                    q for q in Path(images_dir).iterdir()
+                    if q.is_file() and q.suffix.lower() in (
+                        ".jpg", ".jpeg", ".png", ".webp", ".bmp",
+                        ".gif", ".tif", ".tiff")):
                     entry = manifest.get(path.name, {})
                     frames.append(SimpleNamespace(
                         filename=path.name,

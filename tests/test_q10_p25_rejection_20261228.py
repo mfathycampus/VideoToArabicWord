@@ -161,3 +161,66 @@ def test_labelled_name_next_line_single_and_triple():
     assert rows("Instructor:", "Ahmed") == ["Ahmed"]
     assert rows("Instructor:", "Ahmed Ali Hassan") == [
         "Ahmed", "Ali", "Hassan"]
+
+
+def test_text_detector_unified_separators_and_labels():
+    from video.masking_gate import sanitize_ocr_text, scan_final_text
+    for text in ("Instructor = Zxqwv Blorp", "Instructor—Zxqwv Blorp",
+                 "Manager = Zxqwv Blorp", "Examiner — Zxqwv Blorp",
+                 "المراقب: Zxqwv Blorp", "Instructor:\nZxqwv",
+                 "Manager:\nZxqwv Blorp Qwert",
+                 "المراقب:\nZxqwv Blorp",
+                 "Instructor:\nZxqwv Blorp Qwert"):
+        assert scan_final_text(text), text
+        assert "Zxqwv" not in sanitize_ocr_text(text), text
+
+
+def test_rtl_value_left_of_label_separate_separator():
+    words = [{"text": t, "left": i * 80, "top": 10, "width": 70,
+              "height": 20, "line": (1, 1, 1)}
+             for i, t in enumerate(["أحمد", "علي", "=", "المراقب"])]
+    assert [b["text"] for b in labelled_name_value_boxes(words)] == [
+        "علي", "أحمد"]
+
+
+def test_review_images_all_extensions(tmp_path):
+    from core.exceptions import MaskingGateError
+    for name in ("a.jpeg", "b.webp", "c.JPG", "d.png"):
+        Image.new("RGB", (60, 40), "white").save(
+            tmp_path / name, format="PNG")
+    seen = []
+    obj = _mixin(tmp_path, lambda paths, s: seen.extend(
+        Path(p).name for p in paths) or True)
+    assert obj._require_review_for_images(tmp_path)
+    assert sorted(seen) == ["a.jpeg", "b.webp", "c.JPG", "d.png"]
+
+
+def test_solid_multi_segment_drawing_kept():
+    clean = OcrLine("evaporation", 10, 10, 300, 34)
+    img = Image.new("RGB", (800, 300), "white")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([10, 10, 300, 34], fill="black")
+    for x in (400, 500, 600):  # ثلاثة مستطيلات صلبة بنفس الصفوف
+        draw.rectangle([x, 100, x + 40, 170], fill=(30, 90, 160))
+    out, kept, _ = mask_frame_default_deny(
+        _png(img), [clean],
+        transcript="today we study the water cycle and evaporation",
+        glossary=set())
+    for x in (420, 520, 620):
+        assert _pixel(out, x, 135) == (30, 90, 160), x
+
+
+def test_negative_text_bar_erased():
+    clean = OcrLine("evaporation", 10, 10, 300, 34)
+    img = Image.new("RGB", (800, 300), "white")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([10, 10, 300, 34], fill="black")
+    draw.rectangle([100, 100, 500, 140], fill="black")  # شريط داكن
+    for x in range(120, 480, 40):  # حروف بيضاء داخله
+        draw.rectangle([x, 110, x + 18, 130], fill="white")
+    out, kept, _ = mask_frame_default_deny(
+        _png(img), [clean],
+        transcript="today we study the water cycle and evaporation",
+        glossary=set())
+    assert _pixel(out, 300, 120) == (255, 255, 255)
+    assert _pixel(out, 110, 105) == (255, 255, 255)

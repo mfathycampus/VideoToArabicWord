@@ -308,7 +308,7 @@ def mask_frame_default_deny(
     stray = (np.any(pixels != bg, axis=2)
              & ~protected & ~masked_region)
     if stray.any():
-        out[_thin_stray_components(stray)] = bg
+        out[_thin_stray_components(stray) & ~masked_region] = bg
 
     if np.array_equal(out, pixels):
         return frame, kept, masked
@@ -341,25 +341,23 @@ def _thin_stray_components(stray) -> "np.ndarray":
     starts_y, starts_x = np.nonzero(edges == 1)
     _, ends_x = np.nonzero(edges == -1)
     prev: list[int] = []
+    cur: list[int] = []
     prev_y = -2
     for y, x0, x1 in zip(starts_y.tolist(), starts_x.tolist(),
                           (ends_x - 1).tolist()):
-        if y != prev_y + 1:
-            prev = []
+        if y != prev_y:
+            prev = cur if y == prev_y + 1 else []
+            cur = []
         idx = len(runs)
         runs.append((y, x0, x1))
         parent.append(idx)
-        current = [idx]
+        cur.append(idx)
         for other in prev:
             _, ox0, ox1 = runs[other]
             if ox0 <= x1 + 1 and x0 <= ox1 + 1:
                 ra, rb = find(idx), find(other)
                 if ra != rb:
                     parent[ra] = rb
-        if y == prev_y:
-            prev.extend(current)
-        else:
-            prev = current
         prev_y = y
     stats: dict[int, list[int]] = {}
     for idx, (y, x0, x1) in enumerate(runs):
@@ -376,7 +374,16 @@ def _thin_stray_components(stray) -> "np.ndarray":
         fill = area / float(box_h * box_w)
         if fill < 0.35 or min(box_h, box_w) <= 3 or area < 400:
             erase_roots.add(root)
+        elif fill < 0.97 and box_h <= 90 and box_w >= 80:
+            # شريط نص سالب: كتلة صلبة بارتفاع سطر تحوي ثقوب
+            # حروف بلون الخلفية — صندوقها كله يُمحى (P-25)
+            erase_roots.add(root)
+            stats[root] = [area, y0, y1, x0, x1]
     mask = np.zeros((height, width), dtype=bool)
+    for root in erase_roots:
+        _a, y0, y1, x0, x1 = stats[root]
+        if _a / float((y1 - y0 + 1) * (x1 - x0 + 1)) >= 0.35:
+            mask[y0:y1 + 1, x0:x1 + 1] = True
     for idx, (y, x0, x1) in enumerate(runs):
         if find(idx) in erase_roots:
             mask[y, x0:x1 + 1] = True
