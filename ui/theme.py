@@ -109,6 +109,24 @@ def stylesheet() -> str:
     #sidebar QLabel {{ background: transparent; color: {ON_INK}; }}
     #sidebarTagline {{ color: {ON_INK_MUTED}; font-size: 12px; }}
     #sidebarFoot {{ color: {ON_INK_FAINT}; font-size: 12px; }}
+    #sidebarStatusCard {{
+        background: {SIDEBAR_HOVER}; border: 1px solid #1D4A42;
+        border-radius: 14px;
+    }}
+    #sidebarStatusTitle {{ color: {ON_INK}; font-size: 13px; font-weight: 800; }}
+    #sidebarDivider {{ background: #1D4A42; border: 0; max-height: 1px; }}
+    QPushButton[sidebarAction="true"] {{
+        background: transparent; border: 0; border-radius: 12px;
+        color: {ON_INK}; font-size: 14px; font-weight: 700;
+        text-align: right; padding: 11px 14px; min-height: 24px;
+    }}
+    QPushButton[sidebarAction="true"]:hover {{
+        background: {SIDEBAR_HOVER}; color: {ON_INK};
+    }}
+    QPushButton[sidebarAction="true"]:focus {{
+        border: 2px solid {ACCENT_LIGHT}; padding: 9px 12px;
+    }}
+    QPushButton[sidebarAction="true"]:pressed {{ background: #123F37; }}
     QPushButton[nav="true"] {{
         background: transparent; border: 0; border-radius: 12px;
         color: {ON_INK_MUTED}; font-size: 14px; font-weight: 600;
