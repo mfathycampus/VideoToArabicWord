@@ -39,8 +39,8 @@ ACCENT_TINT = "#E3F2EF"
 ACCENT_TINT_SOFT = "#F0F7F5"
 SIDEBAR = "#082420"
 SIDEBAR_HOVER = "#0E3831"
-SIDEBAR_BORDER = "{SIDEBAR_BORDER}"
-SIDEBAR_PRESSED = "{SIDEBAR_PRESSED}"
+SIDEBAR_BORDER = "#1D4A42"
+SIDEBAR_PRESSED = "#123F37"
 
 #: ألوان فوق الأرضيّة الداكنة — شريط الترويسة أرضيّته ``INK`` نفسه.
 #: وجودها هنا سببه عطلٌ رآه المستخدم: الشعار كان يُرسم بـ``INK`` فوق

@@ -89,6 +89,12 @@ def test_the_stylesheet_uses_the_theme_not_literals():
     """ورقة الأنماط تُبنى من الثوابت — لا ألوان مكتوبة بيدها."""
     sheet = theme.stylesheet()
     assert theme.ACCENT in sheet and theme.INK in sheet
+    # D-453: ثابتا الشريط الجانبي ألوان hex حقيقية تصل الورقة،
+    # لا placeholders حرفية يسقطها Qt فيرسم الفاصل بلون خاطئ.
+    for colour in (theme.SIDEBAR_BORDER, theme.SIDEBAR_PRESSED):
+        assert re.fullmatch(r"#[0-9A-Fa-f]{6}", colour), colour
+        assert colour in sheet
+    assert "{SIDEBAR_" not in sheet
     literals = set(re.findall(r"#[0-9A-Fa-f]{6}", sheet))
     known = {c.upper() for c in (
         theme.INK, theme.ACCENT, theme.ACCENT_DARK, theme.MUTED,
