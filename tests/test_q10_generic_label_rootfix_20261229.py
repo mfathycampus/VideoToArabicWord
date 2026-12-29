@@ -124,6 +124,8 @@ CLEAN = [
     "خطوة الزراعة - احفر الحفرة أولا",
     "Planting Step - Dig the hole first",
     "Observation Count: Eleven observations in the garden",
+    "مجموع الأسماك: اثنتا عشرة سمكة في الحوض",
+    "خطوة الطباعة - اطبع الصفحة أولا",
 ]
 
 

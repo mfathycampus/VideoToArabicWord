@@ -940,7 +940,11 @@ def labelled_name_value_boxes(words) -> list:
                 and not _is_common(t)]
             if len(cap_unknown) <= 1:
                 return False
+        if label_norms & {"خطوة", "step"} and norms[-1] in (
+                "اولا", "first"):
+            return False
         if label_norms & {"مجموع", "عدد", "total", "count"} and (
+                (len(norms) >= 2 and norms[1] in ("عشرة", "عشر")) or
                 norms[0] in ("ست", "خمس", "ثلاث", "أربع", "سبع", "ثماني", "احدى", "احد",
                              "ثمان", "تسع", "عشر", "عشرة", "عشرون",
                              "one", "two", "three", "four", "five",
