@@ -433,3 +433,27 @@ def launch_installer(installer: Path) -> None:
          "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"],
         close_fds=True,
         creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+
+
+def launch_installer_async(installer: Path, on_error=None):
+    """يشغّل المثبّت خارج خيط الواجهة ويعيد الخيط فورًا.
+
+    ``Popen`` لمثبّت 254MB على Windows قد يحجب المستدعي >10 ثوانٍ
+    (فحص مضاد الفيروسات عند إنشاء العملية) — stack حي في
+    ui-hang.log على جهاز معين 2026-12-28 و29: الواجهة كلها
+    «لا تستجيب» أثناء التثبيت. التشغيل في خيط جانبي يبقي حلقة
+    الأحداث حية؛ الخطأ يصل عبر ``on_error`` إن أُعطي.
+    """
+    import threading
+
+    def _run() -> None:
+        try:
+            launch_installer(installer)
+        except Exception as exc:                    # noqa: BLE001
+            if on_error is not None:
+                on_error(exc)
+
+    thread = threading.Thread(
+        target=_run, daemon=True, name="launch-installer")
+    thread.start()
+    return thread
