@@ -1636,11 +1636,13 @@ async function wallet(env, name, payload) {
   return response.json();
 }
 
-// تنبيه فوري: ntfy.sh بلا حساب (موضوع سرّي ``ALERT_NTFY_TOPIC``)، و/أو
-// webhook بريد Marketing OS في ``ALERT_WEBHOOK_URL`` بسرّ مشترك في ترويسة
-// ``x-alert-secret`` (``ALERT_WEBHOOK_SECRET``؛ MOS يحفظ هاشه فقط).
+// تنبيه فوري مباشر: Cloudflare Email binding ``EMAIL`` إلى hello@getmaeen.com
+// فقط (مقيد في wrangler.toml)، بلا سر وبلا Marketing OS. ntfy/webhook اختياريان.
+const ALERT_EMAIL_TO = "hello@getmaeen.com";
+const ALERT_EMAIL_FROM = "alerts@mail.getmaeen.com";
 const alertsConfigured = (env) => Boolean(
-  (env.ALERT_NTFY_TOPIC || "").trim()
+  (env.EMAIL && typeof env.EMAIL.send === "function")
+  || (env.ALERT_NTFY_TOPIC || "").trim()
   || ((env.ALERT_WEBHOOK_URL || "").trim().startsWith("https://")
       && (env.ALERT_WEBHOOK_SECRET || "").trim()));
 async function notify(env, alerts) {
@@ -1650,6 +1652,25 @@ async function notify(env, alerts) {
   const results = [];
   for (const alert of alerts || []) {
     const text = "معين: " + alert.message;
+    if (env.EMAIL && typeof env.EMAIL.send === "function") {
+      try {
+        const r = await env.EMAIL.send({
+          to: ALERT_EMAIL_TO,
+          from: { email: ALERT_EMAIL_FROM, name: "معين — تنبيه رصيد" },
+          subject: "معين: تنبيه رصيد المعالجة (" + alert.kind + ")",
+          text: text + "\nالرصيد التقديري: "
+            + (alert.balance_usd ?? "غير معروف") + " دولار"
+            + (alert.threshold_usd != null
+              ? "\nالحد: " + alert.threshold_usd + " دولار" : ""),
+        });
+        results.push({ channel: "email", kind: alert.kind, ok: true,
+                       message_id: r && r.messageId || null });
+      } catch (err) {
+        results.push({ channel: "email", kind: alert.kind, ok: false,
+                       error: String(err && err.message || err),
+                       code: err && err.code || null });
+      }
+    }
     if (topic) {
       try {
         const r = await fetch("https://ntfy.sh/" + encodeURIComponent(topic), {
@@ -2583,11 +2604,11 @@ async function route(request, env, ctx) {
               : "طُبّق رصيد الباقة الجديدة فورًا؛ مدّة الكود لم تتغير." });
       }
 
-      // تجربة وصول التنبيهات (بريد عبر MOS و/أو ntfy) بلا استهلاك معالجة.
+      // تجربة وصول التنبيهات (بريد Cloudflare مباشر و/أو ntfy) بلا استهلاك معالجة.
       if (request.method === "POST" && path === "/admin/test-alert") {
         if (!alertsConfigured(env)) {
-          return json({ error: "لم تُضبط التنبيهات: يلزم ALERT_NTFY_TOPIC أو "
-            + "ALERT_WEBHOOK_URL مع ALERT_WEBHOOK_SECRET." }, 400);
+          return json({ error: "لم تُضبط التنبيهات: يلزم EMAIL binding أو "
+            + "ALERT_NTFY_TOPIC أو ALERT_WEBHOOK_URL مع ALERT_WEBHOOK_SECRET." }, 400);
         }
         const spend = env.WALLET
           ? await wallet(env, "__global__", { op: "g_state" }) : {};

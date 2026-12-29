@@ -1375,8 +1375,10 @@ test("تنبيه رصيد: تحذير عند 10 وحرج عند 5 مرة يوم�
     [["balance_critical", 4.76, 5]]);
 });
 
-test("test-alert يرسل webhook بسرّ وحمولة رصيد ويفشل صراحة بلا سرّ", async () => {
-  const env = makeEnv({ ALERT_WEBHOOK_URL: "https://mos.test/api/v1/webhooks/balance-alert",
+test("test-alert يرسل بريد Cloudflare مباشرًا وwebhook اختياريًا ويفشل بلا قناة", async () => {
+  let mail = null;
+  const env = makeEnv({ EMAIL: { send: async (m) => { mail = m; return { messageId: "m1" }; } },
+                        ALERT_WEBHOOK_URL: "https://mos.test/api/v1/webhooks/balance-alert",
                         ALERT_WEBHOOK_SECRET: "shared-test-secret" });
   await walletOp(env, "__global__", { op: "g_set_balance", balance_usd: 24.76 });
   let sent = null;
@@ -1389,8 +1391,11 @@ test("test-alert يرسل webhook بسرّ وحمولة رصيد ويفشل صر
   assert.equal(sent.headers["x-alert-secret"], "shared-test-secret");
   assert.equal(sent.body.kind, "test");
   assert.equal(sent.body.balance_usd, 24.76);
+  assert.equal(mail.to, "hello@getmaeen.com");
+  assert.equal(mail.from.email, "alerts@mail.getmaeen.com");
+  assert.match(mail.text, /24\.76/);
 
-  const bare = makeEnv({ ALERT_WEBHOOK_URL: "https://mos.test/hook" });
+  const bare = makeEnv({});
   const denied = await call(bare, "POST", "/admin/test-alert", { admin: true, body: {} });
   assert.equal(denied.status, 400);
 });
