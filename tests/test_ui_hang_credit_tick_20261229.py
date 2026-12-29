@@ -82,3 +82,41 @@ def test_record_use_still_writes_on_lease_switch_and_new_day():
     record_use(store, now + 90000)  # يوم جديد
     assert store.writes == 3
     assert len(store.state["days"]) == 2
+
+
+def test_recheck_refusal_clearing_lease_is_serialized_with_record_use(
+        monkeypatch):
+    """رفض الخادم الصريح يمسح العقد: كتابته تحت قفل التسجيل نفسه،
+    وإلا كتب تسجيل خلفي مجدول الحالة القديمة فوق المسح فعاد العقد."""
+    from types import SimpleNamespace
+
+    from licensing import app_gate
+    from licensing.client import ActivationError
+
+    store = _CountingStore({"lease": "old-lease", "days": ["2026-12-29"]})
+
+    def refuse(*args, **kwargs):
+        raise ActivationError("أُلغي الكود", offline=False)
+
+    monkeypatch.setattr(app_gate, "store", lambda: store)
+    monkeypatch.setattr(app_gate, "verify",
+                        lambda text: SimpleNamespace(code="CODE"))
+    monkeypatch.setattr(app_gate, "machine_ids", lambda: ("dev",))
+    monkeypatch.setattr(app_gate, "_previous_id", lambda: "")
+    monkeypatch.setattr(app_gate.client, "recheck", refuse)
+
+    result = {}
+    app_gate._record_lock.acquire()
+    try:
+        thread = threading.Thread(
+            target=lambda: result.setdefault(
+                "verdict", app_gate.refresh_online()))
+        thread.start()
+        thread.join(0.5)
+        assert thread.is_alive(), "مسح العقد جرى خارج قفل التسجيل"
+    finally:
+        app_gate._record_lock.release()
+    thread.join(2)
+    assert not thread.is_alive()
+    assert result["verdict"].status is Status.NEEDS_ACTIVATION
+    assert store.state["lease"] == ""
