@@ -104,6 +104,9 @@ CLEAN = [
     "Student Warning - Do not open the book during the test",
     "شرح الدرس: تتكون السحابة من قطرات ماء صغيرة تتجمع في السماء ثم تسقط مطرا",
     "Lesson Summary: Clouds form from tiny water drops that gather in the sky and fall as rain",
+    "مجموع الحصص: خمس عشرة حصة في الفصل",
+    "Lesson Count: Fifteen lessons in the term",
+    "محور النقاش = الطاقة وأثرها على البيئة",
 ]
 
 

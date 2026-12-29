@@ -453,7 +453,12 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
             lines.extend(word_text.splitlines())
         if any(looks_like_person_name(line) for line in lines
                if line.strip() and not re.search(
-                   r"(?i)enter your|guide for teachers", line)):
+                   r"(?i)enter your|guide for teachers", line)
+               and not re.search(
+                   r"(?:مجموع|عدد|درجة|نتيجة|total|count|score)"
+                   r"[^:：]*[:：=].*(?:خمس|عشر|ثلاث|أربع|ست|سبع|"
+                   r"ثمان|تسع|fifteen|twenty|thirty|forty|fifty)",
+                   line, re.I)):
             add("person_name")
     except Exception:                           # noqa: BLE001
         logger.warning("بوابة التمويه: تعذّر كشف أسماء الأشخاص.")
@@ -830,7 +835,7 @@ def labelled_name_value_boxes(words) -> list:
         "إجرائي مصور مسجل تنفيذ فعلي لقطة خطوة خطوات صورة صور رقم "
         "الظاهر يطابق يتكون إجراء الجهاز الحاسبة دليل مكتمل نتيجة "
         "مصورة نظيفة حفظها تسجيل حجبت تعذر خصوصية حساس تمويه باقية "
-        "بنصها ورقمها بصورتها بنتيجته محليا لبقاء بيان فحص أنهار جبال حولنا نباتات حيوانات حدائق محور موضوع وحدة ثلاثة عشرون مشاركا قاعة سبع كاملة ظهر تقدير ممتاز جدا أداء صباح المقبل مدن أثر نقاش قراءة فقرة أعد سحابة قطرات سماء مطرا").split()}
+        "بنصها ورقمها بصورتها بنتيجته محليا لبقاء بيان فحص أنهار جبال حولنا نباتات حيوانات حدائق محور موضوع وحدة ثلاثة عشرون مشاركا قاعة سبع كاملة ظهر تقدير ممتاز جدا أداء صباح المقبل مدن أثر نقاش قراءة فقرة أعد سحابة قطرات سماء مطرا عشرة بيئة طاقة أثرها").split()}
     _en_common = {norm(x) for x in (
         "fractions decimals date carefully next sunday monday tuesday "
         "wednesday thursday friday saturday morning afternoon evening "
@@ -850,7 +855,7 @@ def labelled_name_value_boxes(words) -> list:
         "english arabic science math mathematics history geography "
         "biology chemistry physics reading writing listening speaking "
         "first second third fourth fifth final last new old big small "
-        "long short high low fast slow strong weak hot cold forty eighty twenty thirty fifty sixty seventy ninety hundred thousand participants participant today tomorrow points point notebook theme climate farming effects effect attendance assessment discussion topic reminder bring daily life rivers river mountains mountain around us plants plant animals animal gardens garden heading spring safety warning do not touch equipment during experiment keep workspace clean times calculator "
+        "long short high low fast slow strong weak hot cold forty eighty twenty thirty fifty sixty seventy ninety hundred thousand participants participant today tomorrow points point notebook theme climate farming effects effect attendance assessment discussion topic reminder bring fifteen sixteen seventeen eighteen nineteen daily life rivers river mountains mountain around us plants plant animals animal gardens garden heading spring safety warning do not touch equipment during experiment keep workspace clean times calculator "
         "microsoft excel word powerpoint outlook teams zoom chrome edge "
         "firefox windows google drive gmail youtube whatsapp telegram "
         "photoshop illustrator autocad matlab spss moodle blackboard "
@@ -915,6 +920,11 @@ def labelled_name_value_boxes(words) -> list:
             return True
         if any(n in ("بن", "ابن", "بنت", "آل") for n in norms):
             return True
+        # كل الكلمات معروفة نظيفة ولو إحداها اسم أول شائع
+        # («خمس عشرة حصة في الفصل» حصة كلمة لا اسم هنا).
+        if all(_is_common(t) or norm(t) in
+               {norm(x) for x in _AR_PREP_VALUE} for t in toks):
+            return False
         if norms[0] in _ar_first:
             return True
         if len(toks) >= 2 and any(n in _ar_first for n in norms):
