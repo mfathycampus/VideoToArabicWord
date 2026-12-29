@@ -177,3 +177,29 @@ def test_adversary3_rtl_and_adjacent_labels():
                  "Student: Submit your work"):
         assert not scan_final_text(text), text
         assert boxes(text) == [], text
+
+
+def test_adversary4_gender_rtl_guide_subject_name():
+    from video.masking_gate import (labelled_name_value_boxes,
+                                   sanitize_ocr_text, scan_final_text)
+
+    def boxes(text):
+        words = [{"text": w, "left": i * 60, "top": 0, "width": 50,
+                  "height": 20, "line": (0, 0, 0)}
+                 for i, w in enumerate(text.split())]
+        return [b["text"] for b in labelled_name_value_boxes(words)]
+
+    for text in ("مشرف الصف: برهوم قسطنطين",
+                 "مديرة البرنامج: برهوم قسطنطين",
+                 "المشرف التربوي: برهوم قسطنطين",
+                 "برهوم قسطنطين :رائدة الصف",
+                 "معلم الحاسب الآلي: برهوم قسطنطين",
+                 "Teacher's Guide: Zxqwv Blorp"):
+        assert scan_final_text(text), text
+        assert sanitize_ocr_text(text) == "", text
+        assert boxes(text), text
+    for text in ("Guide for Teachers", "Student: Enter your name",
+                 "معلم العلوم والرياضيات", "رائدة الصف: متابعة الحضور",
+                 "الطالب: اكتب الإجابة"):
+        assert not scan_final_text(text), text
+        assert boxes(text) == [], text

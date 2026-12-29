@@ -60,6 +60,7 @@ _PHONE = re.compile(
 _EN_NAME_LABELS = (
     # المركّبة أولًا: «Instructor Name: Test Person» كان يفلت لأن
     # «instructor» وحدها التقطت «Name» قيمةً ثم رُفضت كغير اسم.
+    "teacher's guide", "teachers guide", "instructor guide",
     "instructor name", "teacher name", "student name", "employee name",
     "presenter name", "lecturer name", "trainer name", "staff name",
     "instructor", "teacher", "student", "presenter", "lecturer",
@@ -108,12 +109,12 @@ _NOT_NAME_VALUE = {
     "home", "page", "list", "report", "reports", "grades", "attendance",
     "click", "press", "open", "write", "choose", "read", "listen",
     "watch", "answer", "correct", "next", "save", "submit", "start",
-    "show", "teacher's", "teachers",
+    "show", "teacher's", "teachers", "please", "carefully", "work",
 }
 #: وسوم دور عربية بنقطتين فقط — «المقدمة» وحدها عنوان درس شائع
 #: (مقدمة) فلا تُحجب بلا نقطتين؛ شريط الدور يلتقطه كاشف الأسماء.
 _AR_LABELLED_NAME = re.compile(
-    r"\(?(?:المرشد[ \t]+الطلابي|رائدة[ \t]+النشاط|رائد[ \t]+النشاط|أمين[ \t]+مصادر[ \t]+التعلم|محضر[ \t]+المختبر|وكيلة[ \t]+شؤون[ \t]+الطالبات|المعلّم|المعلم|المعلّمة|المعلمة|معلم|معلمة|الطالب|الطالبة|"
+    r"\(?(?:المشرف[ \t]+التربوي|مشرف[ \t]+الصف|مديرة[ \t]+البرنامج|مشرفة[ \t]+تربوية|رائدة[ \t]+الفصل|رائد[ \t]+الصف|المرشد[ \t]+الطلابي|رائدة[ \t]+النشاط|رائد[ \t]+النشاط|أمين[ \t]+مصادر[ \t]+التعلم|محضر[ \t]+المختبر|وكيلة[ \t]+شؤون[ \t]+الطالبات|المعلّم|المعلم|المعلّمة|المعلمة|معلم|معلمة|الطالب|الطالبة|"
     r"المحاضر|المحاضرة|المتحدث|المتحدثة|المقدم|المشارك|المشاركة|"
     r"المشرف|المشرفة|الموظف|الموظفة|المستخدم|الاسم|الأستاذ|الأستاذة|"
     r"المدرس|المدرسة|المدرب|المدربة|المراقب|المراقبة|مراقب|المنسق|المنسقة|المسؤول|المسؤولة|المسئول|المسئولة|المرشد|المرشدة|المحاسب|المحاسبة|السكرتير|السكرتيرة|المترجم|المترجمة|الباحث|الباحثة|الخبير|الخبيرة|الضيف|الضيفة|المضيف|المضيفة|العميد|رئيس[ \t]+القسم|عميد[ \t]+الكلية|أمين[ \t]+المكتبة|الاستاذ|الاستاذة|إعداد|تقديم|إشراف|اعتماد|مراجعة|تحرير|بواسطة|أعدّه|أعده|قدمه|قدّمه|المعلم/ة|المنسق/ة|المسوول|الوكيل|الوكيلة|أمينة[ \t]+المكتبة|الأخصائي[ \t]+الاجتماعي|رئيس[ \t]+الجامعة|أستاذ[ \t]+المادة|مسؤول[ \t]+المادة|رئيسة[ \t]+القسم|عميدة[ \t]+الكلية|الأستاذه|مديرة[ \t]+المدرسة|المرشدة[ \t]+الطلابية|وكيل[ \t]+المدرسة|من[ \t]+إعداد|مشرف[ \t]+المادة|معلمة[ \t]+المادة|منسق[ \t]+المادة|مشرفة[ \t]+المادة|وكيل[ \t]+شؤون[ \t]+الطلاب|الأخصائية[ \t]+الاجتماعية|المنسقه|اسم[ \t]+الطالب|اسم[ \t]+المعلم|"
@@ -145,7 +146,9 @@ _AR_SUBJECT_VALUE = {
     "النشاط", "الطلابي", "الآلي", "يشرح", "تشرح", "يقرأ",
     "تقرأ", "يكتب", "تكتب", "يحل", "تحل", "الاجتماعية", "التربوي",
     "الفنية", "الأسرية", "تقنية", "المعلومات", "لغتي", "الجميلة",
-    "دليل",
+    "دليل", "الوطنية", "آدابها", "اكتب", "التالي", "افتحي",
+    "الإجابة", "الاجابة", "متابعة", "الحضور", "تجهيز", "الأدوات",
+    "جدول", "الحصص", "خطة", "الدراسي", "إعارة", "الكتب", "الغياب",
 }
 _AR_PREP_VALUE = {"في", "من", "إلى", "على", "عن", "مع", "بعد",
                   "قبل", "عند", "بين", "ثم", "أن", "إن", "كان"}
@@ -293,10 +296,11 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
             continue
         if any(v.lower().strip(".,:;") in ("guide", "workbook",
                                            "manual", "handbook")
-               for v in raw_en):
+               for v in raw_en) and not match.group("colon"):
             continue
         value = [v for v in raw_en
-                 if v.lower().strip(".,:;") not in _NOT_NAME_VALUE]
+                 if v.lower().strip(".,:;") not in _NOT_NAME_VALUE
+                 and len(v.strip(".,:;")) > 1]
         # بلا نقطتين نشترط كلمتين: «Teacher Guide» عنوان لا اسم،
         # و«Instructor Test Person» اسم موسوم ولو بلا نقطتين.
         if value:
@@ -308,11 +312,12 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         # حرف الجر وحده لا يعفي اسمًا بعده («من العتيبي» يُحجب)،
         # و«هو/هي» فاصل إثبات لا إعفاء («المعلم هو العتيبي»).
         if raw and raw[0] in _AR_PREP_VALUE and all(
-                v in _AR_SUBJECT_VALUE or v in _AR_NOT_NAME_VALUE
+                v.lstrip("و") in _AR_SUBJECT_VALUE
+                or v in _AR_NOT_NAME_VALUE
                 or v in _AR_PREP_VALUE for v in raw[1:]):
             continue
         # «معلم الفيزياء»/«المعلم يشرح الدرس»: كل القيمة مادة/فعل
-        if raw and all(v in _AR_SUBJECT_VALUE
+        if raw and all(v.lstrip("و") in _AR_SUBJECT_VALUE
                        or v in _AR_NOT_NAME_VALUE
                        or v in _AR_PREP_VALUE for v in raw):
             continue
@@ -331,7 +336,9 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
                  r"المسؤول|المسؤولة|المسئول|المسئولة|المرشد|المرشدة|المنسقة|المدرس|المدرب|الأستاذ|المقدمة)\)?\b",
                  haystack):
         add("labelled_name")
-    if re.search(r"[A-Z][A-Za-z]{1,}(?:[ \t]+[A-Z][A-Za-z]{1,}){0,3}"
+    if not re.search(r"(?i)enter your|guide for teachers",
+                     haystack) and re.search(
+            r"[A-Z][A-Za-z]{1,}(?:[ \t]+[A-Z][A-Za-z]{1,}){0,3}"
                  r"[ \t]*[:：|\-=—–/>»•;,()\[\]]*[ \t]*\(?(?:"
                  + "|".join(re.escape(x) for x in _EN_NAME_LABELS)
                  + r")\)?[ \t]*$", haystack, re.I | re.M):
@@ -342,6 +349,19 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
                  r"المادة[ \t]+منسقة|التعلم[ \t]+مصادر[ \t]+أمينة|"
                  r"النشاط[ \t]+رائدة|الطلابي[ \t]+المرشد)[:：]?",
                  haystack):
+        add("labelled_name")
+    # RTL نصي: قيمة ثم نقطتان ثم وسم، ووسم+مادة/Guide ثم اسم
+    if re.search(r"[؀-ۿ]{2,}(?:[ \t]+[؀-ۿ]{2,}){0,3}[ \t]*[:：][ \t]*"
+                 r"(?:رائدة|مشرفة|محضرة|مدير|منسقة|أمينة|المرشد|"
+                 r"المشرف|قائدة|وكيلة)\b", haystack):
+        add("labelled_name")
+    if re.search(r"(?:معلم|معلمة|المشرف|المشرفة)[ \t]+[؀-ۿ]{2,}"
+                 r"(?:[ \t]+[؀-ۿ]{2,}){0,3}[ \t]*[:：][ \t]*"
+                 r"[؀-ۿ]{2,}", haystack):
+        add("labelled_name")
+    if re.search(r"(?i)\bguide\b[ \t]*[:：][ \t]*[A-Z][A-Za-z]+"
+                 r"|\bguide[ \t]+by[ \t]+[A-Z][A-Za-z]+"
+                 r"|\bإعداد[ \t]+[؀-ۿ]{2,}", haystack):
         add("labelled_name")
     if words and labelled_name_value_boxes(list(words)):
         add("labelled_name")
@@ -403,7 +423,8 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         if word_text:
             lines.extend(word_text.splitlines())
         if any(looks_like_person_name(line) for line in lines
-               if line.strip()):
+               if line.strip() and not re.search(
+                   r"(?i)enter your|guide for teachers", line)):
             add("person_name")
     except Exception:                           # noqa: BLE001
         logger.warning("بوابة التمويه: تعذّر كشف أسماء الأشخاص.")
@@ -490,7 +511,8 @@ def labelled_name_value_boxes(words) -> list:
         "الضيف", "الضيفة", "المضيف", "المضيفة", "العميد",
         "المعلم/ة", "المنسق/ة", "إعداد", "تقديم", "إشراف", "اعتماد", "مراجعة", "تحرير",
         "وكيل", "الوكيل", "الوكيلة", "الأستاذه", "أعدّه", "أعده", "قدمه", "قدّمه", "المسوول",
-        "بواسطة", "المنسقه", "المعلمه",
+        "بواسطة", "المنسقه", "المعلمه", "أمينة", "أمين", "رائدة",
+        "رائد", "مشرفة", "محضرة", "محضر", "منسقة", "قائدة", "قائد",
     }
     # مركّب عربي بترتيب بصري RTL: «اسم الطالب:» يظهر الطالب ثم اسم
     ar_compound = [(norm(a), norm(b)) for a, b in
@@ -526,7 +548,13 @@ def labelled_name_value_boxes(words) -> list:
                     ("الصف", "رائدة"), ("الصف", "مشرفة"),
                     ("المختبر", "محضرة"), ("البرنامج", "مدير"),
                     ("المادة", "منسقة"), ("التعلم", "مصادر"),
-                    ("النشاط", "رائدة"), ("الطلابي", "المرشد")]]
+                    ("النشاط", "رائدة"), ("الطلابي", "المرشد"),
+                    ("مشرف", "الصف"), ("مديرة", "البرنامج"),
+                    ("مشرفة", "تربوية"), ("رائدة", "الفصل"),
+                    ("رائد", "الصف"), ("المشرف", "التربوي"),
+                    ("قائدة", "المدرسة"), ("المدرسة", "قائدة"),
+                    ("الطالبات", "شؤون"), ("أمينة", "مصادر"),
+                    ("التعلم", "مصادر")]]
     ar_single = {norm(x) for x in ar_single}
     hard_stop = {"required", "optional", "none", "unknown", "enter",
                  "select", "search", "click", "press", "open",
@@ -559,8 +587,11 @@ def labelled_name_value_boxes(words) -> list:
                 continue
             if not clean or clean in hard_stop or clean in ar_single:
                 break
-            if not value and clean in {norm(x)
+            if not value and clean.lstrip("و") in {norm(x)
                                        for x in _AR_SUBJECT_VALUE}:
+                if any(":" in t or "：" in t
+                       for _, t in pairs[pos:]):
+                    continue
                 break
             if clean in ("التعلم", "مصادر", "الطالبات", "شؤون"):
                 continue
@@ -666,7 +697,7 @@ def labelled_name_value_boxes(words) -> list:
                     index + label_len == len(row) and 1 <= len(before) <= 4
                 ) or any(
                     any(c in t for c in ":：|-=—–/>»•;,()[]،؛·~*#@…")
-                    for t in tokens[:index + label_len])
+                    for t in tokens[:index + label_len + 1])
                 if sep_evidence:
                     colon = True
                     value = take_value(
