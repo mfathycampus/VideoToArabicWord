@@ -399,10 +399,13 @@ def refresh_online(app_version: str = "") -> Verdict:
         logger.info(f"تعذّر تجديد الترخيص: {exc}")
         if not exc.offline:
             # رفضٌ صريح من الخادم (تصفير/إلغاء/انتهاء): لا يعود العقد
-            # المحلي القديم بعد إعادة التحقق.
-            state = store().read()
-            state.update({"lease": "", "days": []})
-            store().write(state)
+            # المحلي القديم بعد إعادة التحقق. تحت قفل التسجيل نفسه
+            # (D-449): تسجيل خلفي مجدول لا يكتب الحالة القديمة فوق
+            # المسح فيعود العقد الملغي.
+            with _record_lock:
+                state = store().read()
+                state.update({"lease": "", "days": []})
+                store().write(state)
             return Verdict(Status.NEEDS_ACTIVATION, str(exc))
         return check(app_version)
     return _install(renewed, app_version)
