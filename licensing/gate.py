@@ -111,6 +111,13 @@ def evaluate(store: StateStore, device: str, now: Optional[float] = None,
                     else "الترخيص فعّال."), lease, left, used)
 
 
+#: نافذة تحديث ``last_seen``: كتابة الحالة في 3 مواضع كل tick رصيد
+#: (4 ثوانٍ) حجبت الواجهة 11 ثانية على قرص بطيء (D-449). دقيقة
+#: واحدة تكفي كشف إرجاع الساعة (سماحه 15 دقيقة) وتقطع الكتابات
+#: المتكررة بلا تغيير مادي.
+RECORD_USE_REFRESH_SECONDS = 60
+
+
 def record_use(store: StateStore, now: Optional[float] = None,
                lease_text: Optional[str] = None) -> dict:
     """يسجّل «رأيت هذا الوقت، واستُعمل هذا اليوم» في كل المواضع."""
@@ -118,6 +125,13 @@ def record_use(store: StateStore, now: Optional[float] = None,
     state = store.read()
     switching = bool(lease_text and state.get("lease")
                      and state.get("lease") != lease_text)
+    if (not switching
+            and (not lease_text or state.get("lease") == lease_text)
+            and _today(now) in set(state.get("days") or [])
+            and int(state.get("last_seen") or 0)
+            >= int(now) - RECORD_USE_REFRESH_SECONDS):
+        # لا تغيير مادي: اليوم مسجّل وlast_seen حديث — صفر كتابة.
+        return state
     days = set() if switching else set(state.get("days") or [])
     days.add(_today(now))
     state.update({

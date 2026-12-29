@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import threading
 import time
 from typing import Optional
 
@@ -19,6 +20,53 @@ from utils.logger import logger
 _device: Optional[str] = None
 _legacy: Optional[tuple] = None
 _store: Optional[StateStore] = None
+
+#: D-449: كتابة حالة الترخيص (3 مواضع) لا تجري على خيط الواجهة
+#: أبدًا — tick الرصيد كل 4 ثوانٍ يستدعي check() فحجبت كتابة
+#: بطيئة الواجهة 11 ثانية. التسجيل في خيط عامل واحد مدمج
+#: الطلبات، وقفل واحد يحميه من سباق تثبيت عقد جديد فيرجع بعقد
+#: قديم فوق الجديد.
+_record_lock = threading.Lock()
+_record_state_lock = threading.Lock()
+_record_thread: Optional[threading.Thread] = None
+_record_pending_now: Optional[float] = None
+
+
+def _record_use_worker() -> None:
+    global _record_thread, _record_pending_now
+    while True:
+        with _record_state_lock:
+            now = _record_pending_now
+            _record_pending_now = None
+            if now is None:
+                _record_thread = None
+                return
+        try:
+            with _record_lock:
+                record_use(store(), now)
+        except Exception:                              # noqa: BLE001
+            logger.exception("تعذّر تسجيل استخدام الترخيص")
+
+
+def _record_use_async(now: Optional[float] = None) -> None:
+    """يجدول تسجيل «رأيت هذا الوقت» خارج خيط الواجهة، مدمجًا."""
+    global _record_thread, _record_pending_now
+    with _record_state_lock:
+        _record_pending_now = time.time() if now is None else now
+        if _record_thread is not None and _record_thread.is_alive():
+            return
+        _record_thread = threading.Thread(
+            target=_record_use_worker, name="license-record-use",
+            daemon=True)
+        _record_thread.start()
+
+
+def _flush_record_use(timeout: float = 5.0) -> None:
+    """ينتظر اكتمال التسجيل المجدول (اختبارات/إغلاق نظيف)."""
+    with _record_state_lock:
+        thread = _record_thread
+    if thread is not None:
+        thread.join(timeout)
 
 
 def machine_ids() -> tuple:
@@ -84,8 +132,10 @@ def check(app_version: str = "", now: Optional[float] = None) -> Verdict:
     if not licensing_enabled():
         return Verdict(Status.ACTIVE, "نسخة تطوير بلا ترخيص.", None, 10 ** 6, 0)
     verdict = evaluate(store(), device_id(), now)
-    # يُسجَّل دائمًا — حتى قبل التفعيل: وقتٌ لم يُسجَّل لا يكشف إرجاع الساعة.
-    record_use(store(), now)
+    # يُسجَّل دائمًا — حتى قبل التفعيل: وقتٌ لم يُسجَّل لا يكشف إرجاع
+    # الساعة. لكن خارج خيط الواجهة (D-449): check() يُستدعى من tick
+    # الرصيد كل 4 ثوانٍ وكتابة الحالة البطيئة حجبت الواجهة 11 ثانية.
+    _record_use_async(now)
     return verdict
 
 
@@ -307,10 +357,11 @@ def consume_screen_guide_trial() -> None:
     """يستهلك التجربة المجانية بعد نجاح تسجيل فعلي، لا عند فتح النافذة."""
     allowed, trial = screen_guide_status()
     if allowed and trial:
-        state = store().read()
-        state["screen_guide_trial_used"] = int(
-            state.get("screen_guide_trial_used") or 0) + 1
-        store().write(state)
+        with _record_lock:  # لا سباق مع كتابة التسجيل الخلفية (D-449)
+            state = store().read()
+            state["screen_guide_trial_used"] = int(
+                state.get("screen_guide_trial_used") or 0) + 1
+            store().write(state)
 
 
 def upgrade_message(feature: str) -> str:
@@ -416,11 +467,15 @@ def _install(lease_text: str, app_version: str) -> Verdict:
     lease = verify(lease_text)                      # يرفع LeaseError إن فسد
     if lease.device and lease.device not in machine_ids():
         raise LeaseError("هذا الترخيص صادر لجهاز آخر.")
-    record_use(store(), time.time(), lease_text)
-    if store().read().get("lease") != lease_text:
+    # القفل نفسه: تسجيل خلفي مجدول قبل التثبيت لا يكتب حالة قديمة
+    # فوق العقد الجديد (D-449).
+    with _record_lock:
         record_use(store(), time.time(), lease_text)
-    if store().read().get("lease") != lease_text:
-        raise LeaseError("تعذّر تثبيت كود التفعيل الجديد على هذا الجهاز.")
+        if store().read().get("lease") != lease_text:
+            record_use(store(), time.time(), lease_text)
+        if store().read().get("lease") != lease_text:
+            raise LeaseError(
+                "تعذّر تثبيت كود التفعيل الجديد على هذا الجهاز.")
     verdict = evaluate(store(), device_id())
     logger.info(f"الترخيص: {verdict.status.value} — {verdict.message}")
     return verdict
