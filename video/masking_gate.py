@@ -111,7 +111,8 @@ _NOT_NAME_VALUE = {
     "home", "page", "list", "report", "reports", "grades", "attendance",
     "click", "press", "open", "write", "choose", "read", "listen",
     "watch", "answer", "correct", "next", "save", "submit", "start",
-    "show", "teacher's", "teachers", "please", "carefully", "work",
+    "show", "teacher's", "teachers", "please", "carefully", "work", "review", "discuss",
+    "partner", "answers", "chapter", "five", "unit", "three",
 }
 #: وسوم دور عربية بنقطتين فقط — «المقدمة» وحدها عنوان درس شائع
 #: (مقدمة) فلا تُحجب بلا نقطتين؛ شريط الدور يلتقطه كاشف الأسماء.
@@ -151,6 +152,9 @@ _AR_SUBJECT_VALUE = {
     "دليل", "الوطنية", "آدابها", "اكتب", "التالي", "افتحي", "اكتبي", "راجعي", "احفظي",
     "أجب", "اجب", "اشرح", "السؤال", "تنظيم", "الفعاليات",
     "اختاري", "الصحيحة", "اشرحي", "المثال", "المدرسية",
+    "ضعي", "دائرة", "مقدمة", "الأول", "score", "اعداد", "صل", "لوني", "ناقش", "اسمك", "الفراغ", "حول",
+    "العمود", "يناسبه", "الشكل", "إعداد", "توزيع", "المنهج",
+    "مراجعة", "الخطط", "الدراسية", "فهرسة", "الجديدة", "التجربة",
     "والغياب", "الغياب",
     "الإجابة", "الاجابة", "متابعة", "الحضور", "تجهيز", "الأدوات",
     "جدول", "الحصص", "خطة", "الدراسي", "إعارة", "الكتب",
@@ -367,18 +371,20 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
                  r"(?:[ \t]+[؀-ۿ]{2,}){0,3}[ \t]*[:：][ \t]*"
                  r"[؀-ۿ]{2,}", haystack):
         add("labelled_name")
-    if re.search(r"(?i)\bguide\b[ \t]*[:：][ \t]*[A-Z][A-Za-z]+"
+    if re.search(r"(?i)\bguide\b[ \t]*[:：][ \t]*(?!Chapter\b|Unit\b)[A-Z][A-Za-z]+"
                  r"|\bguide[ \t]+by[ \t]+[A-Z][A-Za-z]+"
                  r"|\bإعداد[ \t]+[؀-ۿ]{2,}", haystack):
         add("labelled_name")
     if words and labelled_name_value_boxes(list(words)):
         add("labelled_name")
     # توحيد مسار النص مع الصناديق: ما يُطمس في الصورة يُحذف من النص
-    _synth = [{"text": t, "left": i * 60, "top": 0, "width": 50,
-               "height": 20, "line": (0, 0, 0)}
-              for i, t in enumerate(haystack.split())]
-    if _synth and labelled_name_value_boxes(_synth):
-        add("labelled_name")
+    for _ln, _line in enumerate(haystack.splitlines()):
+        _synth = [{"text": t, "left": i * 60, "top": _ln * 30,
+                   "width": 50, "height": 20, "line": (0, _ln, 0)}
+                  for i, t in enumerate(_line.split())]
+        if _synth and labelled_name_value_boxes(_synth):
+            add("labelled_name")
+            break
     # وسم دور وحده بسطر وقيمته كلمتان بالسطر التالي
     _labels_alt = "|".join(re.escape(x) for x in sorted(
         _EN_NAME_LABELS, key=len, reverse=True))
@@ -745,6 +751,33 @@ def labelled_name_value_boxes(words) -> list:
             if value:
                 boxes.extend(value)
             index = start + max(len(value), 1)
+    # قاعدة عامة: «وسم: قيمة» بأي وسم عربي/إنجليزي غير معروف،
+    # والقيمة ليست مادة/تعليمة/مهمة نظيفة => اسم موسوم يُصندق.
+    # هذا يغلق تسريب الوسوم غير المدرجة بدل مطاردتها فرادى.
+    _clean = {norm(x) for x in _AR_SUBJECT_VALUE | _AR_NOT_NAME_VALUE
+              | _NOT_NAME_VALUE}
+    for row in rows:
+        tokens = [str(w.get("text", "")) for w in row]
+        colon_at = None
+        for i, t in enumerate(tokens):
+            if ":" in t or "：" in t:
+                colon_at = i
+                break
+        if colon_at is None or colon_at == 0:
+            continue
+        tail = tokens[colon_at].split(":")[-1].split("：")[-1]
+        value_pairs = ([(row[colon_at], tail)] if tail.strip()
+                       else []) + list(zip(row[colon_at + 1:],
+                                           tokens[colon_at + 1:]))
+        value_words = [t for _w, t in value_pairs if t.strip()]
+        if len(value_words) < 2:
+            continue
+        if all(norm(t).lstrip("و") in _clean
+               or norm(t) in _clean for t in value_words):
+            continue
+        if norm(value_words[0]) in _clean:
+            continue
+        boxes.extend(w for w, _t in value_pairs[:4])
     # إزالة تكرار بصندوق الموقع
     seen, unique = set(), []
     for box in boxes:

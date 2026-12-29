@@ -257,3 +257,26 @@ def test_adversary6_saudi_roles_unified_scan():
                  "Student Guide", "دليل الطالبة"):
         assert not scan_final_text(text), text
         assert boxes(text) == [], text
+
+
+def test_adversary7_generic_colon_label():
+    from video.masking_gate import (labelled_name_value_boxes,
+                                   sanitize_ocr_text, scan_final_text)
+
+    def boxes(text):
+        words = [{"text": w, "left": i * 60, "top": 0, "width": 50,
+                  "height": 20, "line": (0, 0, 0)}
+                 for i, w in enumerate(text.split())]
+        return [b["text"] for b in labelled_name_value_boxes(words)]
+
+    for text in ("منسق الموهوبين: برهوم قسطنطين",
+                 "مسجلة المعلومات: برهوم قسطنطين",
+                 "مدير عام التعليم: برهوم قسطنطين",
+                 "Student Workbook: Zxqwv Blorp",
+                 "مشرف مادة الرياضيات: برهوم قسطنطين"):
+        assert scan_final_text(text), text
+        assert sanitize_ocr_text(text) == "", text
+        assert boxes(text)[-2:] == text.split()[-2:], text
+    for text in ("Teacher Guide: Chapter Five", "Teacher Guide",
+                 "الطالب: اكتب الإجابة"):
+        assert not scan_final_text(text), text
