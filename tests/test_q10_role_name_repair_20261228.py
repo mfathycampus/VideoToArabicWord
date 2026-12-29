@@ -118,3 +118,33 @@ def test_prep_before_name_does_not_exempt():
                   "height": 20, "line": (0, 0, 0)}
                  for i, w in enumerate(text.split())]
         assert labelled_name_value_boxes(words), text
+
+
+def test_adversary2_saudi_labels_instructions_subjects():
+    """خصم ثانٍ 2026-12-29: وسوم سعودية في النص، تعليمات ومواد
+    مركّبة نظيفة، واسم صغير الحروف له صندوق إصلاح."""
+    from video.masking_gate import (labelled_name_value_boxes,
+                                   sanitize_ocr_text, scan_final_text)
+
+    def boxes(text):
+        words = [{"text": w, "left": i * 60, "top": 0, "width": 50,
+                  "height": 20, "line": (0, 0, 0)}
+                 for i, w in enumerate(text.split())]
+        return [b["text"] for b in labelled_name_value_boxes(words)]
+
+    for label in ("رائدة الصف", "مشرفة الصف", "محضرة المختبر",
+                  "مدير البرنامج", "منسقة المادة",
+                  "أمينة مصادر التعلم"):
+        text = f"{label}: برهوم قسطنطين"
+        assert scan_final_text(text), text
+        assert sanitize_ocr_text(text) == "", text
+        assert boxes(text) == ["برهوم", "قسطنطين"], text
+    assert boxes("instructor zxq wkv") == ["zxq", "wkv"]
+    for text in ("Student: Enter your answer",
+                 "Instructor: Click Next", "Teacher: Press Save",
+                 "المقدمة إلى علم النفس", "المقدمة في علم الأحياء",
+                 "معلم الفيزياء", "المشرف على الاختبارات",
+                 "المدرب على الحاسب الآلي", "المعلم يشرح الدرس",
+                 "الطالب يقرأ الدرس"):
+        assert not scan_final_text(text), text
+        assert boxes(text) == [], text
