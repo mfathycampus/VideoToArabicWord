@@ -94,7 +94,7 @@ def test_the_stylesheet_uses_the_theme_not_literals():
         theme.INK, theme.ACCENT, theme.ACCENT_DARK, theme.MUTED,
         theme.BORDER, theme.BORDER_SOFT, theme.SURFACE, theme.BACKGROUND,
         theme.ACCENT_TINT, theme.ACCENT_TINT_SOFT, theme.SIDEBAR,
-        theme.SIDEBAR_HOVER, theme.ON_INK, theme.ON_INK_MUTED,
+        theme.SIDEBAR_HOVER, theme.SIDEBAR_BORDER, theme.SIDEBAR_PRESSED, theme.ON_INK, theme.ON_INK_MUTED,
         theme.ON_INK_FAINT, theme.ACCENT_LIGHT, theme.WARNING,
         theme.WARNING_BG, theme.WARNING_BORDER, theme.DANGER, theme.SUCCESS)}
     unknown = {c for c in literals if c.upper() not in known}
