@@ -11,8 +11,8 @@ id = "fe773c38217040b4819df0397bca38a1"
 #   wrangler secret put LICENSE_PRIVATE_KEY
 #   wrangler secret put ADMIN_TOKEN
 #   wrangler secret put ISSUE_TOKEN   # رمز محدود لإصدار أكواد مجانية (Marketing OS)
-#   wrangler secret put ALERT_WEBHOOK_URL     # https://marketing.getmaeen.com/api/v1/webhooks/balance-alert
-#   wrangler secret put ALERT_WEBHOOK_SECRET  # سر مشترك؛ MOS يحفظ SHA-256 له فقط
+# تنبيه البريد المباشر: لا سر؛ فعّل Email Sending للنطاق mail.getmaeen.com
+# وتحقق من وجهة hello@getmaeen.com في Cloudflare Email Service.
 
 # ── الخدمة المُدارة (معين المُدار) ───────────────────────────────────
 # محفظة لكل كود: خصم ذرّي من الرصيد. يُنشأ الصنف تلقائيًّا عند النشر.
@@ -35,3 +35,9 @@ HOURLY_LIMIT_MINUTES = "60"         # حدّ صلب لاستهلاك كود وا
 #   wrangler secret put ANTHROPIC_API_KEY
 #   wrangler secret put ANTHROPIC_WORKSPACE_ID   # فقط لمفتاح مرتبط بهوية
 FREE_CODE_DAILY_CAP = "20"          # حدّ يومي لإصدار أكواد الخطة المجانية بالرمز المحدود
+
+# بريد تنبيه الرصيد المباشر — مقيد بوجهة واحدة فقط.
+[[send_email]]
+name = "EMAIL"
+allowed_destination_addresses = ["hello@getmaeen.com"]
+allowed_sender_addresses = ["alerts@mail.getmaeen.com"]
