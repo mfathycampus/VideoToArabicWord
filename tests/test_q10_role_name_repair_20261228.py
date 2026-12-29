@@ -229,3 +229,31 @@ def test_adversary5_static_labels_guide_instructions():
                  "الطالب: أجب عن السؤال"):
         assert not scan_final_text(text), text
         assert boxes(text) == [], text
+
+
+def test_adversary6_saudi_roles_unified_scan():
+    from video.masking_gate import (labelled_name_value_boxes,
+                                   sanitize_ocr_text, scan_final_text)
+
+    def boxes(text):
+        words = [{"text": w, "left": i * 60, "top": 0, "width": 50,
+                  "height": 20, "line": (0, 0, 0)}
+                 for i, w in enumerate(text.split())]
+        return [b["text"] for b in labelled_name_value_boxes(words)]
+
+    for text in ("وكيلة الشؤون التعليمية: برهوم قسطنطين",
+                 "الموجه الطلابي: برهوم قسطنطين",
+                 "مساعدة إدارية: برهوم قسطنطين",
+                 "أخصائي نفسي: برهوم قسطنطين",
+                 "رئيسة اللجنة: برهوم قسطنطين",
+                 "مشرف الجودة: برهوم قسطنطين",
+                 "أمينة المختبر: برهوم قسطنطين",
+                 "Student Guide: Zxqwv Blorp"):
+        assert scan_final_text(text), text
+        assert sanitize_ocr_text(text) == "", text
+        assert boxes(text), text
+    for text in ("الطالبة: اختاري الإجابة الصحيحة",
+                 "رائدة النشاط: تنظيم الفعاليات المدرسية",
+                 "Student Guide", "دليل الطالبة"):
+        assert not scan_final_text(text), text
+        assert boxes(text) == [], text
