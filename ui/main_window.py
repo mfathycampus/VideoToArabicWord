@@ -1726,8 +1726,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         bar.setObjectName("sidebar")
         bar.setFixedWidth(196)
         column = QVBoxLayout(bar)
-        column.setContentsMargins(16, 28, 16, 18)
-        column.setSpacing(6)
+        column.setContentsMargins(16, 20, 16, 12)
+        column.setSpacing(4)
 
         assets = Path(__file__).resolve().parents[1] / "assets"
         wordmark = assets / "logo_wordmark_light.png"
@@ -1745,7 +1745,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         tagline.setObjectName("sidebarTagline")
         tagline.setWordWrap(True)
         column.addWidget(tagline)
-        column.addSpacing(26)
+        column.addSpacing(14)
 
         self.nav_buttons = []
         for index, title in enumerate(self.PAGE_TITLES):
@@ -1760,12 +1760,13 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
 
         # D-453 خيار أ المعتمد: بطاقة حالة مستقلة، ثم فاصل حقيقي،
         # ثم صفّا تنقّل شبحيّان، ثم فاصل وإصدار. لا نص خلف زر.
-        status_card = QFrame()
+        self.sidebar_status_card = QFrame()
+        status_card = self.sidebar_status_card
         status_card.setObjectName("sidebarStatusCard")
         status_layout = QVBoxLayout(status_card)
-        status_layout.setContentsMargins(14, 12, 14, 12)
-        status_layout.setSpacing(4)
-        self.sidebar_status_title = QLabel("●  جاهز على جهازك")
+        status_layout.setContentsMargins(14, 10, 14, 10)
+        status_layout.setSpacing(3)
+        self.sidebar_status_title = QLabel("●  على جهازك")
         self.sidebar_status_title.setObjectName("sidebarStatusTitle")
         status_layout.addWidget(self.sidebar_status_title)
         self.privacy_header = QLabel("")
@@ -1787,9 +1788,20 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.update_status.setToolTip(
             "يتحقق البرنامج عند فتحه من أحدث إصدار على GitHub ويثبّته "
             "تلقائيًا إن وُجد، مع إشعارك قبل التثبيت.")
+        self.update_status.setVisible(False)
+        _set_update_text = self.update_status.setText
+        def _show_update_text(text, _set=_set_update_text):
+            _set(text)
+            self.update_status.setVisible(bool(text.strip()))
+        self.update_status.setText = _show_update_text
         status_layout.addWidget(self.update_status)
         column.addWidget(status_card)
-        column.addSpacing(14)
+        column.addSpacing(8)
+        self.sidebar_divider_top = QFrame()
+        self.sidebar_divider_top.setObjectName("sidebarDivider")
+        self.sidebar_divider_top.setFrameShape(QFrame.Shape.HLine)
+        column.addWidget(self.sidebar_divider_top)
+        column.addSpacing(8)
         self.update_check_button = QPushButton("↻  فحص التحديث")
         self.update_check_button.setProperty("sidebarAction", "true")
         self.update_check_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1808,15 +1820,15 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "إصدار معين وعناوين الدعم الرسمية والموقع")
         self.help_button.clicked.connect(self.show_help_dialog)
         column.addWidget(self.help_button)
-        column.addSpacing(10)
-        divider = QFrame()
-        divider.setObjectName("sidebarDivider")
-        divider.setFrameShape(QFrame.Shape.HLine)
-        column.addWidget(divider)
         column.addSpacing(8)
-        version = QLabel(f"الإصدار {APP_VERSION}")
-        version.setObjectName("sidebarFoot")
-        column.addWidget(version)
+        self.sidebar_divider_bottom = QFrame()
+        self.sidebar_divider_bottom.setObjectName("sidebarDivider")
+        self.sidebar_divider_bottom.setFrameShape(QFrame.Shape.HLine)
+        column.addWidget(self.sidebar_divider_bottom)
+        column.addSpacing(6)
+        self.sidebar_version = QLabel(f"الإصدار {APP_VERSION}")
+        self.sidebar_version.setObjectName("sidebarFoot")
+        column.addWidget(self.sidebar_version)
         return bar
 
     PAGE_SUBTITLES = ("اختر مصدرك، وابدأ المعالجة، واستلم منظومتك المعرفية.",

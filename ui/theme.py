@@ -118,13 +118,13 @@ def stylesheet() -> str:
     QPushButton[sidebarAction="true"] {{
         background: transparent; border: 0; border-radius: 12px;
         color: {ON_INK}; font-size: 14px; font-weight: 700;
-        text-align: right; padding: 11px 14px; min-height: 24px;
+        text-align: right; padding: 8px 14px; min-height: 20px;
     }}
     QPushButton[sidebarAction="true"]:hover {{
         background: {SIDEBAR_HOVER}; color: {ON_INK};
     }}
     QPushButton[sidebarAction="true"]:focus {{
-        border: 2px solid {ACCENT_LIGHT}; padding: 9px 12px;
+        border: 2px solid {ACCENT_LIGHT}; padding: 6px 12px;
     }}
     QPushButton[sidebarAction="true"]:pressed {{ background: #123F37; }}
     QPushButton[nav="true"] {{
