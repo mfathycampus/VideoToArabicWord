@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QThread, QTimer
+from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -123,6 +123,9 @@ def _shrinkable(label: QLabel) -> QLabel:
 
 class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
     _open_missing_result: tuple = (None, None)
+    # خطأ تشغيل المثبّت من خيط جانبي يصل الواجهة بإشارة مقيدة
+    # بالطابور — Popen على خيط الواجهة حجبها >10 ثوانٍ حيًّا.
+    _installer_launch_failed = pyqtSignal(str)
     def __init__(self, config: Optional[AppConfig] = None,
                  config_path: Optional[Path] = None) -> None:
         super().__init__()
@@ -2289,7 +2292,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self._launch_update_installer(*pending)
 
     def _launch_update_installer(self, result, installer) -> None:
-        from utils.updater import launch_installer, record_attempt
+        from utils.updater import launch_installer_async, record_attempt
 
         self.update_status.setText(f"تثبيت التحديث {result.latest}…")
         self.append_log(
@@ -2297,13 +2300,21 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "سيُغلق البرنامج ثم يعيد فتح نفسه بالإصدار الجديد.")
         record_attempt(
             self.config_path.parent / "update_state.json", result.latest)
-        try:
-            launch_installer(installer)
-        except Exception as exc:                    # noqa: BLE001
-            self.append_log(f"تعذّر تشغيل مثبِّت التحديث: {exc}")
-            self.update_status.setText("تعذّر تثبيت التحديث تلقائيًا")
-            return
+        if not getattr(self, "_installer_signal_connected", False):
+            self._installer_signal_connected = True
+            self._installer_launch_failed.connect(
+                self._on_installer_launch_failed)
+        # خارج خيط الواجهة: Popen لمثبّت كبير حجبها >10 ثوانٍ
+        # حيًّا على جهاز معين (ui-hang.log) فبدت «لا تستجيب».
+        launch_installer_async(
+            installer,
+            on_error=lambda exc: self._installer_launch_failed.emit(
+                str(exc)))
         self.append_log(f"بدأ تثبيت التحديث {result.latest} تلقائيًا.")
+
+    def _on_installer_launch_failed(self, error: str) -> None:
+        self.append_log(f"تعذّر تشغيل مثبِّت التحديث: {error}")
+        self.update_status.setText("تعذّر تثبيت التحديث تلقائيًا")
 
     def _on_auto_update_failed(self, error: str) -> None:
         # لا يعطّل الفتح، لكنه لا يختفي بصمت أيضًا: الحالة ظاهرة في
@@ -2938,7 +2949,12 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.progress.setRange(0, 100)
         self.progress.setValue(100)
         # منع قبل البدء (قفل/سجل تالف) لا يعلّم اليوم منجزًا:
-        # إصلاح سببه يعيد المحاولة في اليوم نفسه بالمؤقّت.
+        # إصلاح سببه يعيد المحاولة في اليوم نفسه بالمؤقّت — لكن
+        # بمهلة 10 دقائق كمنع البوابة، لا كل 30 ثانية: على جهاز
+        # معين دارت الدفعة المحجوبة 191 مرة في heartbeat بلا
+        # backoff فأثقلت الواجهة والسجل وحفظ الإعداد كل نصف دقيقة.
+        if summary.blocked:
+            self._night_blocked_at = datetime.now()
         self._record_night_result(
             summary.message(), mark_scheduled=not summary.blocked)
         self.report_job_usage()
