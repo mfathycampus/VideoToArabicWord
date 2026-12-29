@@ -1360,7 +1360,13 @@ test("تنبيه رصيد: تحذير عند 10 وحرج عند 5 مرة يوم�
   r = await walletOp(env, "__global__", { op: "g_record", usd: 0,
     month: "2026-12", day: "2026-12-30",
     balance_warn_usd: 10, balance_critical_usd: 5, monthly_cap_usd: 0 });
-  assert.deepEqual(r.alerts, []);  // dedupe اليوم نفسه
+  assert.equal(r.alerts.length, 1);  // بلا تأكيد تسليم يُعاد في النداء التالي
+  await walletOp(env, "__global__",
+    { op: "g_alerts_sent", keys: ["balance_warn"], day: "2026-12-30" });
+  r = await walletOp(env, "__global__", { op: "g_record", usd: 0,
+    month: "2026-12", day: "2026-12-30",
+    balance_warn_usd: 10, balance_critical_usd: 5, monthly_cap_usd: 0 });
+  assert.deepEqual(r.alerts, []);  // dedupe بعد التسليم المؤكد فقط
   await walletOp(env, "__global__", { op: "g_set_balance", balance_usd: 4.76 });
   r = await walletOp(env, "__global__", { op: "g_record", usd: 0,
     month: "2026-12", day: "2026-12-30",

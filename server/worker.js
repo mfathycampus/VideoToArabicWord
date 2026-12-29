@@ -1498,9 +1498,12 @@ export class Wallet {
       await store.put(key, month);
       const sent = (await store.get("alerts_sent")) || {};
       const alerts = [];
+      // لا يُعلَّم النوع مُرسلًا هنا: التعليم بعد نجاح التسليم فقط
+      // (g_alerts_sent)، وإلا ضاع التنبيه بقية اليوم عند أي فشل قناة.
       const mark = (kind, message, extra = {}) => {
-        if (sent[kind] !== body.day) {
-          sent[kind] = body.day; alerts.push({ kind, message, ...extra });
+        const dedupeKey = extra.dedupe_key || kind;
+        if (sent[dedupeKey] !== body.day) {
+          alerts.push({ kind, message, ...extra, dedupe_key: dedupeKey });
         }
       };
       if (balance !== undefined && balance !== null) {
@@ -1526,11 +1529,19 @@ export class Wallet {
         mark("cap80", "إنفاق هذا الشهر $" + month.toFixed(2) + " (80٪ من السقف $" + cap + ").");
       }
       if (body.anomaly) {
-        mark("anomaly:" + body.code, "استهلاك غير طبيعي: الكود " + body.code + " استهلك نحو "
-          + body.anomaly + " دقيقة في ساعة واحدة.");
+        mark("anomaly", "استهلاك غير طبيعي: الكود " + body.code + " استهلك نحو "
+          + body.anomaly + " دقيقة في ساعة واحدة.",
+          { dedupe_key: "anomaly:" + body.code });
+      }
+      result = { month_usd: month, balance_usd: balance ?? null, alerts };
+    } else if (body.op === "g_alerts_sent") {
+      // تأكيد تسليم ناجح لقناة واحدة على الأقل: عندها فقط يبدأ dedupe اليوم.
+      const sent = (await store.get("alerts_sent")) || {};
+      for (const key of body.keys || []) {
+        if (typeof key === "string" && key.length <= 80) sent[key] = body.day;
       }
       await store.put("alerts_sent", sent);
-      result = { month_usd: month, balance_usd: balance ?? null, alerts };
+      result = { ok: true };
     } else if (body.op === "g_state") {
       result = { month_usd: (await store.get("spend:" + body.month)) || 0,
                  balance_usd: (await store.get("balance_usd")) ?? null };
@@ -1630,7 +1641,8 @@ async function wallet(env, name, payload) {
 // ``x-alert-secret`` (``ALERT_WEBHOOK_SECRET``؛ MOS يحفظ هاشه فقط).
 const alertsConfigured = (env) => Boolean(
   (env.ALERT_NTFY_TOPIC || "").trim()
-  || ((env.ALERT_WEBHOOK_URL || "").trim() && (env.ALERT_WEBHOOK_SECRET || "").trim()));
+  || ((env.ALERT_WEBHOOK_URL || "").trim().startsWith("https://")
+      && (env.ALERT_WEBHOOK_SECRET || "").trim()));
 async function notify(env, alerts) {
   const topic = (env.ALERT_NTFY_TOPIC || "").trim();
   const hook = (env.ALERT_WEBHOOK_URL || "").trim();
@@ -1651,7 +1663,10 @@ async function notify(env, alerts) {
       }
     }
     if (hook) {
-      if (!secret) {
+      if (!hook.startsWith("https://")) {
+        results.push({ channel: "webhook", kind: alert.kind, ok: false,
+                       error: "ALERT_WEBHOOK_URL يجب أن يكون https" });
+      } else if (!secret) {
         results.push({ channel: "webhook", kind: alert.kind, ok: false,
                        error: "ALERT_WEBHOOK_SECRET غير مضبوط" });
       } else {
@@ -2041,7 +2056,14 @@ async function managedMessages(request, env, ctx) {
       balance_critical_usd: flag.balance_critical_usd,
       monthly_cap_usd: flag.monthly_cap_usd,
     });
-    await notify(env, recorded.alerts);
+    const results = await notify(env, recorded.alerts);
+    const delivered = new Set(results.filter((r) => r.ok).map((r) => r.kind));
+    const keys = (recorded.alerts || [])
+      .filter((a) => delivered.has(a.kind)).map((a) => a.dedupe_key || a.kind);
+    if (keys.length) {
+      await wallet(env, "__global__",
+        { op: "g_alerts_sent", keys, day: dayKey() });
+    }
   })().catch(() => {});
   if (ctx && ctx.waitUntil) ctx.waitUntil(spendTask);
   return new Response(text, { status: 200, headers: {
