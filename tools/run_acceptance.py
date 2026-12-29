@@ -122,6 +122,10 @@ def run_matrix() -> dict:
         pipeline = VideoToDocPipeline(
             out_root / entry["file"].replace(".", "_"), AppConfig(),
             transcriber=StubTranscriber(), model_manager=StubModelManager())
+        # المصفوفة تقيس جودة المستند لا وعد المراجعة (بوابته في
+        # pytest): محاكاة تأكيد المراجعة البشرية كما في مساعدات
+        # الاختبار، وإلا حجب default-deny كل ملف قبل المستند.
+        pipeline.masking_review_callback = lambda *a, **k: True
         expect_failure = entry["category"] == "must_fail"
         start = time.time()
         try:
