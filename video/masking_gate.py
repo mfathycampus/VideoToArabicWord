@@ -459,8 +459,7 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
                    line))
                and not re.search(
                    r"(?:مجموع|عدد|درجة|نتيجة|total|count|score)"
-                   r"[^:：]*[:：=].*(?:خمس|عشر|ثلاث|أربع|ست|سبع|"
-                   r"ثمان|تسع|fifteen|twenty|thirty|forty|fifty)",
+                   r"[^:：]*[:：=]",
                    line, re.I)):
             add("person_name")
     except Exception:                           # noqa: BLE001
@@ -796,10 +795,11 @@ def labelled_name_value_boxes(words) -> list:
         "استمع شاهد انظر تأمل فكر شارك تعاون ساعد قدم اعرض ناقشوا "
         "املأ املئي عبئ عبئي سجل سجلي دون دوني ارفع ارفعي "
         "وقع وقعي وقعوا احجز احجزي أكد أكدي ادفع ادفعي "
+        "احفر احفري ازرع ازرعي اسق اسقي "
         "اكتبوا اقرؤوا راجعوا احفظوا اضغطوا اختاروا افتحوا أجيبوا جهز "
         "ضعوا صلوا حددوا قارنوا اشرحوا اذكروا احسبوا لخصوا").split()}
     _en_verbs = {norm(x) for x in (
-        "press review understand click open write choose read listen "
+        "press review understand click open write choose read listen dig "
         "watch answer save submit start show discuss complete fill "
         "select enter type check compare match circle underline "
         "describe explain solve calculate find identify list draw "
@@ -941,7 +941,7 @@ def labelled_name_value_boxes(words) -> list:
             if len(cap_unknown) <= 1:
                 return False
         if label_norms & {"مجموع", "عدد", "total", "count"} and (
-                norms[0] in ("ست", "خمس", "ثلاث", "أربع", "سبع", "ثماني",
+                norms[0] in ("ست", "خمس", "ثلاث", "أربع", "سبع", "ثماني", "احدى", "احد",
                              "ثمان", "تسع", "عشر", "عشرة", "عشرون",
                              "one", "two", "three", "four", "five",
                              "six", "seven", "eight", "nine", "ten",
@@ -1124,6 +1124,16 @@ def labelled_name_value_boxes(words) -> list:
                     and not _is_common(tokens[1]) \
                     and any(norm(t).startswith("ال")
                             for t in tokens[2:]):
+                boxes.extend(row[:2])
+                continue
+            if len(tokens) >= 3 and not _is_common(tokens[0]) \
+                    and not norm(tokens[0]).startswith("ال") \
+                    and norm(tokens[0]) not in _ar_verbs \
+                    and norm(tokens[1]).startswith("ال") \
+                    and not _is_common(tokens[1]) \
+                    and any(norm(t).startswith("ال")
+                            for t in tokens[2:]):
+                # «أيهم السقاف مصمم القبة» اسم بادئ + وسم
                 boxes.extend(row[:2])
                 continue
             cap_unknown = [
