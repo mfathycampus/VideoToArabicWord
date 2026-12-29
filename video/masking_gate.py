@@ -108,11 +108,12 @@ _NOT_NAME_VALUE = {
     "home", "page", "list", "report", "reports", "grades", "attendance",
     "click", "press", "open", "write", "choose", "read", "listen",
     "watch", "answer", "correct", "next", "save", "submit", "start",
+    "show", "teacher's", "teachers",
 }
 #: وسوم دور عربية بنقطتين فقط — «المقدمة» وحدها عنوان درس شائع
 #: (مقدمة) فلا تُحجب بلا نقطتين؛ شريط الدور يلتقطه كاشف الأسماء.
 _AR_LABELLED_NAME = re.compile(
-    r"\(?(?:المعلّم|المعلم|المعلّمة|المعلمة|معلم|معلمة|الطالب|الطالبة|"
+    r"\(?(?:المرشد[ \t]+الطلابي|رائدة[ \t]+النشاط|رائد[ \t]+النشاط|أمين[ \t]+مصادر[ \t]+التعلم|محضر[ \t]+المختبر|وكيلة[ \t]+شؤون[ \t]+الطالبات|المعلّم|المعلم|المعلّمة|المعلمة|معلم|معلمة|الطالب|الطالبة|"
     r"المحاضر|المحاضرة|المتحدث|المتحدثة|المقدم|المشارك|المشاركة|"
     r"المشرف|المشرفة|الموظف|الموظفة|المستخدم|الاسم|الأستاذ|الأستاذة|"
     r"المدرس|المدرسة|المدرب|المدربة|المراقب|المراقبة|مراقب|المنسق|المنسقة|المسؤول|المسؤولة|المسئول|المسئولة|المرشد|المرشدة|المحاسب|المحاسبة|السكرتير|السكرتيرة|المترجم|المترجمة|الباحث|الباحثة|الخبير|الخبيرة|الضيف|الضيفة|المضيف|المضيفة|العميد|رئيس[ \t]+القسم|عميد[ \t]+الكلية|أمين[ \t]+المكتبة|الاستاذ|الاستاذة|إعداد|تقديم|إشراف|اعتماد|مراجعة|تحرير|بواسطة|أعدّه|أعده|قدمه|قدّمه|المعلم/ة|المنسق/ة|المسوول|الوكيل|الوكيلة|أمينة[ \t]+المكتبة|الأخصائي[ \t]+الاجتماعي|رئيس[ \t]+الجامعة|أستاذ[ \t]+المادة|مسؤول[ \t]+المادة|رئيسة[ \t]+القسم|عميدة[ \t]+الكلية|الأستاذه|مديرة[ \t]+المدرسة|المرشدة[ \t]+الطلابية|وكيل[ \t]+المدرسة|من[ \t]+إعداد|مشرف[ \t]+المادة|معلمة[ \t]+المادة|منسق[ \t]+المادة|مشرفة[ \t]+المادة|وكيل[ \t]+شؤون[ \t]+الطلاب|الأخصائية[ \t]+الاجتماعية|المنسقه|اسم[ \t]+الطالب|اسم[ \t]+المعلم|"
@@ -142,7 +143,9 @@ _AR_SUBJECT_VALUE = {
     # على الحاسب الآلي، المعلم يشرح الدرس
     "علم", "النفس", "الاجتماع", "الدراسات", "الاختبارات",
     "النشاط", "الطلابي", "الآلي", "يشرح", "تشرح", "يقرأ",
-    "تقرأ", "يكتب", "تكتب", "يحل", "تحل",
+    "تقرأ", "يكتب", "تكتب", "يحل", "تحل", "الاجتماعية", "التربوي",
+    "الفنية", "الأسرية", "تقنية", "المعلومات", "لغتي", "الجميلة",
+    "دليل",
 }
 _AR_PREP_VALUE = {"في", "من", "إلى", "على", "عن", "مع", "بعد",
                   "قبل", "عند", "بين", "ثم", "أن", "إن", "كان"}
@@ -288,6 +291,10 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         # تعليمات بعد وسم («Instructor: Click Next») ليست اسمًا
         if raw_en and raw_en[0].lower().strip(".,:;") in _NOT_NAME_VALUE:
             continue
+        if any(v.lower().strip(".,:;") in ("guide", "workbook",
+                                           "manual", "handbook")
+               for v in raw_en):
+            continue
         value = [v for v in raw_en
                  if v.lower().strip(".,:;") not in _NOT_NAME_VALUE]
         # بلا نقطتين نشترط كلمتين: «Teacher Guide» عنوان لا اسم،
@@ -316,7 +323,9 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         if value:
             add("labelled_name")
             break
-    if re.search(r"[؀-ۿ]{2,}(?:[ \t]+[؀-ۿ]{2,}){0,3}[ \t]*"
+    if not re.fullmatch(r"دليل[ \t]+(?:المعلم|المعلمة|المدرس|المدرسة)",
+                        haystack.strip()) and re.search(
+            r"[؀-ۿ]{2,}(?:[ \t]+[؀-ۿ]{2,}){0,3}[ \t]*"
                  r"[:：|\-=—–/>»•;,()\[\]]*[ \t]*\(?(?:المعلم|المعلمة|الطالب|"
                  r"الطالبة|المحاضر|المشرف|المدير|المراقب|المنسق|"
                  r"المسؤول|المسؤولة|المسئول|المسئولة|المرشد|المرشدة|المنسقة|المدرس|المدرب|الأستاذ|المقدمة)\)?\b",
@@ -326,6 +335,13 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
                  r"[ \t]*[:：|\-=—–/>»•;,()\[\]]*[ \t]*\(?(?:"
                  + "|".join(re.escape(x) for x in _EN_NAME_LABELS)
                  + r")\)?[ \t]*$", haystack, re.I | re.M):
+        add("labelled_name")
+    if re.search(r"[؀-ۿ]{2,}(?:[ \t]+[؀-ۿ]{2,}){0,3}[ \t]+"
+                 r"(?:الصف[ \t]+رائدة|الصف[ \t]+مشرفة|"
+                 r"المختبر[ \t]+محضرة|البرنامج[ \t]+مدير|"
+                 r"المادة[ \t]+منسقة|التعلم[ \t]+مصادر[ \t]+أمينة|"
+                 r"النشاط[ \t]+رائدة|الطلابي[ \t]+المرشد)[:：]?",
+                 haystack):
         add("labelled_name")
     if words and labelled_name_value_boxes(list(words)):
         add("labelled_name")
@@ -504,11 +520,17 @@ def labelled_name_value_boxes(words) -> list:
                     ("المعلم", "المسؤول"), ("الأخصائية", "الاجتماعية"), ("قائد", "المدرسة"),
                     ("قائدة", "المدرسة"), ("المشرف", "التربوي"),
                     ("المرشد", "الطلابي"), ("من", "إعداد"),
-                    ("أمين", "المكتبة")]]
+                    ("أمين", "المكتبة"), ("رائدة", "النشاط"),
+                    ("رائد", "النشاط"), ("أمين", "مصادر"),
+                    ("محضر", "المختبر"), ("وكيلة", "شؤون"),
+                    ("الصف", "رائدة"), ("الصف", "مشرفة"),
+                    ("المختبر", "محضرة"), ("البرنامج", "مدير"),
+                    ("المادة", "منسقة"), ("التعلم", "مصادر"),
+                    ("النشاط", "رائدة"), ("الطلابي", "المرشد")]]
     ar_single = {norm(x) for x in ar_single}
     hard_stop = {"required", "optional", "none", "unknown", "enter",
                  "select", "search", "click", "press", "open",
-                 "write", "choose", "read", "listen", "watch",
+                 "write", "choose", "read", "listen", "watch", "show", "submit",
                  "مطلوب", "اختياري", "أدخل", "اختر", "ابحث"}
     boxes: list = []
 
@@ -533,12 +555,14 @@ def labelled_name_value_boxes(words) -> list:
                                       for x in _AR_SUBJECT_VALUE}:
                     break
                 continue
+            if not any(c.isalnum() for c in clean):
+                continue
             if not clean or clean in hard_stop or clean in ar_single:
                 break
             if not value and clean in {norm(x)
                                        for x in _AR_SUBJECT_VALUE}:
                 break
-            if clean in ("التعلم", "مصادر"):
+            if clean in ("التعلم", "مصادر", "الطالبات", "شؤون"):
                 continue
             if clean in ("شؤون", "الطلاب", "المادة", "المدرسة",
                          "الكلية", "المكتبة", "التربوي", "الطلابي",
@@ -563,7 +587,8 @@ def labelled_name_value_boxes(words) -> list:
                     not ((not value and pos + 1 < len(pairs)
                           and norm(pairs[pos + 1][1])
                           not in _NOT_NAME_VALUE | hard_stop)
-                         or (value and counted < 2)):
+                         or (value and counted < 3)
+                         or (not value and len(pairs) == 1)):
                 # اسم صغير الحروف كلمتان بلا نقطتين يُطمس لا يُحجب
                 # المخرج كله («instructor zxq wkv»)
                 break
@@ -627,7 +652,7 @@ def labelled_name_value_boxes(words) -> list:
             if start < len(row) and norms[start] in ("is", "are", "was"):
                 colon = True
                 start += 1
-            limit = 4 if colon else (3 if is_ar else 2)
+            limit = 4 if colon else 3
             value = take_value(
                 list(zip(row[start:], tokens[start:])), limit, colon)
             if not value and is_ar:

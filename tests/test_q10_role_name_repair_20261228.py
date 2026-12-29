@@ -148,3 +148,32 @@ def test_adversary2_saudi_labels_instructions_subjects():
                  "الطالب يقرأ الدرس"):
         assert not scan_final_text(text), text
         assert boxes(text) == [], text
+
+
+def test_adversary3_rtl_and_adjacent_labels():
+    """خصم ثالث: RTL بصري، صيغ مذكر/مؤنث مجاورة، Teacher's Guide."""
+    from video.masking_gate import (labelled_name_value_boxes,
+                                   sanitize_ocr_text, scan_final_text)
+
+    def boxes(text):
+        words = [{"text": w, "left": i * 60, "top": 0, "width": 50,
+                  "height": 20, "line": (0, 0, 0)}
+                 for i, w in enumerate(text.split())]
+        return [b["text"] for b in labelled_name_value_boxes(words)]
+
+    for text in ("رائدة النشاط: برهوم قسطنطين",
+                 "أمين مصادر التعلم: برهوم قسطنطين",
+                 "محضر المختبر: برهوم قسطنطين",
+                 "المرشد الطلابي: برهوم قسطنطين",
+                 "وكيلة شؤون الطالبات: برهوم قسطنطين",
+                 "قسطنطين برهوم الصف رائدة:",
+                 "أمينة مصادر التعلم = برهوم قسطنطين"):
+        assert scan_final_text(text), text
+        assert sanitize_ocr_text(text) == "", text
+        assert boxes(text) == ["برهوم", "قسطنطين"], text
+    for text in ("Teacher's Guide", "Teachers Guide", "دليل المعلم",
+                 "المقدمة في الدراسات الاجتماعية", "معلمة لغتي الجميلة",
+                 "Teacher: Show the example",
+                 "Student: Submit your work"):
+        assert not scan_final_text(text), text
+        assert boxes(text) == [], text
