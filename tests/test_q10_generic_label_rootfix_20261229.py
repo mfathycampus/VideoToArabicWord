@@ -1,0 +1,105 @@
+"""قبول إصلاح جذر PR #143 (خصم ثامن 2026-12-29): وسم غير مدرج
+بأي فاصل وترتيب — قيمة الاسم/المعرّف تُصندق كلها بلا سقف،
+والتعليمة/العنوان النظيف لا يُحجب. معايير مكتوبة قبل الإصلاح:
+حساسة PASS فقط إن غطّت الصناديق كل كلمات القيمة وبقيت خارج
+sanitize؛ نظيفة PASS فقط إن لم تُصندق قيمتها وبقي سطرها."""
+from video.masking_gate import (labelled_name_value_boxes,
+                                sanitize_ocr_text, scan_final_text)
+
+# (النص، كلمات القيمة الحساسة الواجب تغطيتها كلها)
+SENSITIVE = [
+    ("حارس البوابة: سطام العنزي", ["سطام", "العنزي"]),
+    ("Gatekeeper: Zorvan Kelmit", ["Zorvan", "Kelmit"]),
+    ("مفتش السلامة - نوف الشمري", ["نوف", "الشمري"]),
+    ("Lifeguard = Bramwell Quist", ["Bramwell", "Quist"]),
+    ("طباخ المطعم (فهد القحطاني)", ["فهد", "القحطاني"]),
+    ("Cashier [Mirela Vondrak]", ["Mirela", "Vondrak"]),
+    ("سائق الحافلة: العنزي", ["العنزي"]),
+    ("Janitor: Kelmit", ["Kelmit"]),
+    ("قارئ العداد: علم الدين الشمري", ["علم", "الدين", "الشمري"]),
+    ("Referee: Chapter Kelmit", ["Chapter", "Kelmit"]),
+    ("مصور الفعالية: سطام بن فهد بن ناصر العنزي",
+     ["سطام", "بن", "فهد", "ناصر", "العنزي"]),
+    ("Tailor: Zorvan Bramwell Mirela Vondrak Kelmit",
+     ["Zorvan", "Bramwell", "Mirela", "Vondrak", "Kelmit"]),
+    ("خطاط اللوحات:سطام العنزي", ["سطام", "العنزي"]),
+    ("Barber:Zorvan Kelmit", ["Zorvan", "Kelmit"]),
+    ("بائع التذاكر: سطام العنزي ونوف الشمري",
+     ["سطام", "العنزي", "ونوف", "الشمري"]),
+    ("Baker: Zorvan Kelmit, Mirela Vondrak",
+     ["Zorvan", "Kelmit", "Mirela", "Vondrak"]),
+    ("كهربائي الحي: 1048573926", ["1048573926"]),
+    ("مزارع الحقل: 0551234567", ["0551234567"]),
+    ("صياد السمك: zorvan.kelmit@examplemail.sa",
+     ["zorvan.kelmit@examplemail.sa"]),
+    ("خياط الحي — سطام العنزي", ["سطام", "العنزي"]),
+    ("حلاق الشارع | Zorvan Kelmit", ["Zorvan", "Kelmit"]),
+    ("جزار السوق: سطام العنزي / نوف الشمري",
+     ["سطام", "العنزي", "نوف", "الشمري"]),
+    ("سطام العنزي حارس البوابة:", ["سطام", "العنزي"]),
+    ("Zorvan Kelmit : Gatekeeper", ["Zorvan", "Kelmit"]),
+    ("أمين الصندوق: راكان الحربي", ["راكان", "الحربي"]),
+    ("Usher: Bramwell", ["Bramwell"]),
+    ("حارس: سطام", ["سطام"]),
+    ("Guard Zorvan Kelmit", ["Zorvan", "Kelmit"]),
+    ("حارس البوابة سطام العنزي", ["سطام", "العنزي"]),
+    ("سطام العنزي حارس البوابة", ["سطام", "العنزي"]),
+    ("نوف الشمري - مشرفة الرحلة", ["نوف", "الشمري"]),
+    ("Zorvan Kelmit - Usher", ["Zorvan", "Kelmit"]),
+]
+
+CLEAN = [
+    "الخطوة الأولى: اضغط حفظ",
+    "ملاحظة مهمة: راجع التاريخ جيدا",
+    "تنبيه للطلاب: احفظ الملف قبل الإغلاق",
+    "الهدف من الدرس: فهم النص وتطبيقه عمليا",
+    "Step One: Press Save",
+    "Important Note: Review the date carefully",
+    "Lesson Goal: Understand fractions and decimals",
+    "طريقة الحل: اقرأ السؤال ثم أجب",
+    "موعد التسليم: يوم الأحد القادم",
+    "Deadline Date: Next Sunday morning",
+    "عدد الأسئلة: خمسة أسئلة فقط",
+    "عنوان الدرس: دورة الماء في الطبيعة",
+    "ملخص الوحدة: العلاقة بين الحرارة والضغط",
+    "ناتج الجمع: سبعة وثلاثون",
+    "Summary: The water cycle and evaporation",
+    "Homework: Complete the exercises carefully",
+    "موعد الاختبار: يوم الخميس القادم",
+    "عدد الحصص: خمس حصص أسبوعيا",
+    "الهدف: أن يفهم الطالب الدرس",
+    "Goal: Students understand fractions",
+    "درجة الاختبار: 95 من 100",
+    "Score: 95 out of 100",
+    "الصفحة: 42",
+    "Page: 42",
+]
+
+
+def _words(text):
+    return [{"text": t, "left": i * 60, "top": 0, "width": 50,
+             "height": 20, "line": (0, 0, 0)}
+            for i, t in enumerate(text.split())]
+
+
+def _covered(text, value_words):
+    boxed = [str(b["text"]) for b in
+             labelled_name_value_boxes(_words(text))]
+    joined = " ".join(boxed)
+    return all(w in joined for w in value_words)
+
+
+def test_unknown_label_sensitive_value_fully_boxed():
+    for text, value in SENSITIVE:
+        assert _covered(text, value), text
+        assert scan_final_text(text), text
+        kept = sanitize_ocr_text(text)
+        for word in value:
+            assert word not in kept, (text, kept)
+
+
+def test_unknown_label_clean_value_not_masked():
+    for text in CLEAN:
+        assert labelled_name_value_boxes(_words(text)) == [], text
+        assert scan_final_text(text) == [], text
+        assert sanitize_ocr_text(text) == text, text

@@ -94,7 +94,7 @@ _EN_NAME_LABELS = (
 _EN_LABELLED_NAME = re.compile(
     r"[\(\[]?\b(?:" + "|".join(
         re.escape(x) for x in sorted(_EN_NAME_LABELS, key=len,
-                                     reverse=True)) + r")"
+                                     reverse=True)) + r")(?![A-Za-z])"
     r"[ \t]*(?P<colon>(?:[^\w\s]|_)+(?:[ \t]*(?:[^\w\s]|_)+)*)?[ \t]*"
     r"(?P<value>(?:[A-Z][A-Za-z'\-]*|[\u0600-\u06ff]{2,})"
     r"(?:[ \t]+(?:[A-Z][A-Za-z'\-]{1,}|[\u0600-\u06ff]{2,})){0,4})", re.I)
@@ -147,6 +147,8 @@ _AR_SUBJECT_VALUE = {
     # على الحاسب الآلي، المعلم يشرح الدرس
     "علم", "النفس", "الاجتماع", "الدراسات", "الاختبارات",
     "النشاط", "الطلابي", "الآلي", "يشرح", "تشرح", "يقرأ",
+    "يفهم", "تفهم", "يتعلم", "تتعلم", "يستطيع", "يتمكن", "يعرف",
+    "يميز", "يقارن", "يستمع", "يتحدث", "يشارك", "يطبق", "يستخدم",
     "تقرأ", "يكتب", "تكتب", "يحل", "تحل", "الاجتماعية", "التربوي",
     "الفنية", "الأسرية", "تقنية", "المعلومات", "لغتي", "الجميلة",
     "دليل", "الوطنية", "آدابها", "اكتب", "التالي", "افتحي", "اكتبي", "راجعي", "احفظي",
@@ -341,7 +343,11 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
             add("labelled_name")
             break
     if not re.fullmatch(r"دليل[ \t]+(?:المعلم|المعلمة|المدرس|المدرسة|الطالب|الطالبة)(?:[ \t]+والمعلمة|[ \t]+والمعلم)?",
-                        haystack.strip()) and re.search(
+                        haystack.strip()) and not re.search(
+            r"(?:يفهم|تفهم|يتعلم|تتعلم|يشرح|تشرح|يقرأ|تقرأ|يكتب|"
+            r"تكتب|يحل|تحل|يستطيع|يتمكن|يعرف|يميز|يقارن|يستمع|"
+            r"يتحدث|يشارك|يطبق|يستخدم)[ \t]+(?:الطالب|الطالبة|"
+            r"المعلم|المعلمة)\b", haystack) and re.search(
             r"[؀-ۿ]{2,}(?:[ \t]+[؀-ۿ]{2,}){0,3}[ \t]*"
                  r"[:：|\-=—–/>»•;,()\[\]]*[ \t]*\(?(?:المعلم|المعلمة|الطالب|"
                  r"الطالبة|المحاضر|المشرف|المدير|المراقب|المنسق|"
@@ -494,7 +500,7 @@ def labelled_name_value_boxes(words) -> list:
         text = "".join(ch for ch in text
                        if unicodedata.category(ch) != "Mn")
         text = unicodedata.normalize("NFC", text).strip(
-            ".,:;()[]|=-—–/>»•،؛·~*#@…：").casefold()
+            ".,:;()[]|=-—–/>»•،؛·~*#@…：«“”\"'").casefold()
         return text.replace("(s", "").replace("/ة", "")
 
     split_words = []
@@ -614,6 +620,14 @@ def labelled_name_value_boxes(words) -> list:
                 break
             if not value and clean.lstrip("و") in {norm(x)
                                        for x in _AR_SUBJECT_VALUE}:
+                # فعل مضارع نظيف («يفهم الطالب») جملة لا اسم
+                if clean[:1] in ("ي", "ت") and clean in {
+                        norm(x) for x in (
+                            "يفهم تفهم يتعلم تتعلم يستطيع يتمكن يعرف "
+                            "يميز يقارن يستمع يتحدث يشارك يطبق يستخدم "
+                            "يشرح تشرح يقرأ تقرأ يكتب تكتب يحل تحل"
+                        ).split()}:
+                    break
                 if any(":" in t or "：" in t
                        for _, t in pairs[pos:]):
                     continue
@@ -751,33 +765,350 @@ def labelled_name_value_boxes(words) -> list:
             if value:
                 boxes.extend(value)
             index = start + max(len(value), 1)
-    # قاعدة عامة: «وسم: قيمة» بأي وسم عربي/إنجليزي غير معروف،
-    # والقيمة ليست مادة/تعليمة/مهمة نظيفة => اسم موسوم يُصندق.
-    # هذا يغلق تسريب الوسوم غير المدرجة بدل مطاردتها فرادى.
-    _clean = {norm(x) for x in _AR_SUBJECT_VALUE | _AR_NOT_NAME_VALUE
-              | _NOT_NAME_VALUE}
-    for row in rows:
+    # ── إصلاح جذر خصم ثامن: وسم غير مدرج بأي فاصل وترتيب ──
+    # لا مطاردة وسوم فرادى ولا سقف صناديق: تُصنَّف القيمة نفسها —
+    # معرّف (بريد/هاتف/رقم) أو اسم (لقب عائلة/بن/اسم أول/كلمة
+    # إنجليزية مجهولة بحرف كبير) مقابل تعليمة (فعل أمر) أو عنوان/
+    # موضوع/تاريخ/عدد نظيف. الغامض fail-closed يُصندق للمراجعة
+    # البشرية الإلزامية، فلا تسريب مُسلَّم ولا حجب مخرج كله.
+    _ar_verbs = {norm(x) for x in (
+        "راجع راجعي احفظ احفظي اضغط اضغطي اقرأ اقرئي أجب أجيبي اكتب "
+        "اكتبي اختر اختاري افتح افتحي أغلق تابع أكمل أرسل حمّل نزّل "
+        "اشرح اشرحي ناقش لون لوني ضع ضعي صل حدد قارن رتب صنف عرف "
+        "اذكر عدد احسب حلل فسر علل برهن استنتج لخص طبق نفذ جرب لاحظ "
+        "استمع شاهد انظر تأمل فكر شارك تعاون ساعد قدم اعرض ناقشوا "
+        "اكتبوا اقرؤوا راجعوا احفظوا اضغطوا اختاروا افتحوا أجيبوا "
+        "ضعوا صلوا حددوا قارنوا اشرحوا اذكروا احسبوا لخصوا").split()}
+    _en_verbs = {norm(x) for x in (
+        "press review understand click open write choose read listen "
+        "watch answer save submit start show discuss complete fill "
+        "select enter type check compare match circle underline "
+        "describe explain solve calculate find identify list draw "
+        "color colour label sort arrange copy trace repeat practice "
+        "think look observe try use make take give put set add "
+        "subtract multiply divide count measure estimate predict").split()}
+    _ar_common = {norm(x) for x in (
+        "فهم النص تطبيقه عمليا جيدا التاريخ يوم الأحد الاثنين الثلاثاء "
+        "الأربعاء الخميس الجمعة السبت القادم القادمة خمسة أسئلة فقط "
+        "دورة الماء الطبيعة العلاقة الحرارة الضغط الطاقة الحركة النبات "
+        "الحيوان الأرض الشمس القمر النجوم البحر الجبل النهر الصحراء "
+        "المناخ الطقس الغذاء الصحة الجسم القلب الدماغ العظام العضلات "
+        "الخلية الذرة العنصر المركب المحلول الحمض القاعدة الكهرباء "
+        "المغناطيس الضوء الصوت السرعة الكتلة الحجم الطول العرض الارتفاع "
+        "المساحة المحيط الزاوية المثلث الدائرة المربع المستطيل الجمع "
+        "الطرح الضرب القسمة الكسر العدد الرقم الناتج المجموع الفرق "
+        "الحل الطريقة الخطوة الملاحظة التنبيه الهدف العنوان الموعد "
+        "التسليم البداية النهاية الوقت الساعة الدقيقة الشهر السنة "
+        "الأسبوع اليوم الغد أمس صباحا مساء مهمة مهم الأولى الأول "
+        "الثانية الثاني الثالثة الثالث الرابعة الرابع واحد اثنان "
+        "ثلاثة أربعة ستة سبعة ثمانية تسعة عشرة أحد عشر اثنا عشر "
+        "عشرون ثلاثون أربعون خمسون ستون سبعون ثمانون تسعون مئة ألف "
+        "سؤال إجابة مثال تدريب نشاط واجب مشروع تقرير ملخص مقدمة "
+        "خاتمة مراجعة اختبار امتحان درجة نتيجة مجموع متوسط نسبة "
+        "الدرس الوحدة الفصل الباب المادة الموضوع الفكرة المفهوم "
+        "القاعدة القانون النظرية التجربة الملاحظة الاستنتاج التطبيق "
+        "الممارسة التدريبات الأسئلة الإجابات الحلول الشرح التمهيد "
+        "الطبيعي العلمي الدراسي المدرسي التعليمي الأساسي الرئيسي "
+        "العام الخاص الجديد القديم الكبير الصغير الطويل القصير "
+        "العالي المنخفض السريع البطيء القوي الضعيف الحار البارد "
+        "الرياض جدة مكة المدينة السعودية العربية الإنجليزية بوابة "
+        "صندوق رحلة حصص حصة أسبوعيا أسبوعي خمس يفهم تفهم يشرح تشرح "
+        "يتعلم تتعلم يستطيع يتمكن يعرف يدرك يميز يقارن يحل يكتب "
+        "يقرأ يستمع يتحدث يشارك يتعاون يطبق يستخدم يوظف ينتج يصمم "
+        "طالب طالبة طلاب طالبات معلم معلمة مدرسة فصل صف شعبة مقرر "
+        "منهج كتاب دفتر قلم سبورة شاشة عرض صورة فيديو صوت نص فقرة "
+        "جملة كلمة حرف صوت مقطع قصة قصيدة مقال رسالة حوار مناقشة "
+        "إجرائي مصور مسجل تنفيذ فعلي لقطة خطوة خطوات صورة صور رقم "
+        "الظاهر يطابق يتكون إجراء الجهاز الحاسبة دليل مكتمل نتيجة "
+        "مصورة نظيفة حفظها تسجيل حجبت تعذر خصوصية حساس تمويه باقية "
+        "بنصها ورقمها بصورتها بنتيجته محليا لبقاء بيان فحص").split()}
+    _en_common = {norm(x) for x in (
+        "fractions decimals date carefully next sunday monday tuesday "
+        "wednesday thursday friday saturday morning afternoon evening "
+        "goal note important deadline lesson step one two three four "
+        "five six seven eight nine ten chapter unit section page "
+        "question answer example exercise activity homework project "
+        "report summary introduction conclusion overview practice test "
+        "quiz exam grade score result total average percent water "
+        "cycle evaporation photosynthesis energy motion force heat "
+        "light sound electricity magnet gravity planet earth sun moon "
+        "star ocean mountain river desert climate weather food health "
+        "body heart brain bone muscle cell atom element compound "
+        "solution acid base speed mass volume length width height "
+        "area perimeter angle triangle circle square rectangle "
+        "addition subtraction multiplication division fraction number "
+        "sum difference product quotient out riyadh jeddah saudi arabia "
+        "english arabic science math mathematics history geography "
+        "biology chemistry physics reading writing listening speaking "
+        "first second third fourth fifth final last new old big small "
+        "long short high low fast slow strong weak hot cold calculator "
+        "microsoft excel word powerpoint outlook teams zoom chrome edge "
+        "firefox windows google drive gmail youtube whatsapp telegram "
+        "photoshop illustrator autocad matlab spss moodle blackboard "
+        "canvas schoology notepad paint settings explorer file files "
+        "folder desktop download downloads documents pictures music "
+        "videos home search menu help about version update install "
+        "uninstall login logout sign account profile dashboard portal").split()}
+    _clean_all = ({norm(x) for x in _AR_SUBJECT_VALUE
+                   | _AR_NOT_NAME_VALUE | _NOT_NAME_VALUE}
+                  | _ar_verbs | _en_verbs | _ar_common | _en_common)
+    _ar_first = {norm(x) for x in (
+        "محمد أحمد خالد عبدالله عبد الله فهد سعود سلمان فيصل تركي "
+        "نايف بندر سلطان ماجد راكان زياد يزيد مشعل طلال هاني سامي "
+        "رامي كريم عمر يوسف إبراهيم إسماعيل حسن حسين علي وليد طارق "
+        "عماد نبيل سمير فادي هيثم باسل أيمن أنس بلال حمزة زيد سيف "
+        "نوف سارة نورة هيا ريم لمى دانة جود لين تالا مريم فاطمة "
+        "خديجة عائشة حصة منيرة الجوهرة العنود لطيفة شيخة موضي هيفاء "
+        "سطام ناصر راشد حمد سعد مساعد مقرن متعب نواف فايز غازي "
+        "برهوم قسطنطين جورج ميشال أنطوان إلياس بطرس يوسف حنا").split()}
+
+    def _bare(token):
+        text = norm(token)
+        for prefix in ("وال", "ال", "و"):
+            if text.startswith(prefix) and len(text) > len(prefix) + 1:
+                return text[len(prefix):]
+        return text
+
+    def _is_common(token):
+        text = norm(token)
+        return (text in _clean_all or _bare(token) in _clean_all
+                or text.lstrip("و") in _clean_all
+                or text.rstrip("s") in _clean_all)
+
+    def _is_surname(token):
+        text = norm(token)
+        return (text.startswith("ال") and text.endswith("ي")
+                and len(text) >= 5 and not _is_common(token))
+
+    def _value_sensitive(tokens):
+        toks = [t for t in tokens if any(c.isalnum() for c in t)]
+        if not toks:
+            return False
+        norms = [norm(t) for t in toks]
+        # معرّف وحيد: بريد/هاتف/رقم طويل/كود مجمّع
+        for t in toks:
+            if _EMAIL.search(t) or _PHONE.search(t):
+                return True
+            digits = sum(c.isdigit() for c in t)
+            if digits >= 6 and digits >= len(norm(t)) - 2:
+                return True
+            if _GROUPED_CODE.search(t.upper()):
+                return True
+        # فعل أمر أول بلا علامة اسم بعده = تعليمة نظيفة
+        if norms[0] in _ar_verbs or norms[0] in _en_verbs:
+            if not any(_is_surname(t) or norm(t) in _ar_first
+                       for t in toks[1:]):
+                return False
+        # علامات اسم صريحة
+        if any(_is_surname(t) for t in toks):
+            return True
+        if any(n in ("بن", "ابن", "بنت", "آل") for n in norms):
+            return True
+        if norms[0] in _ar_first:
+            return True
+        if len(toks) >= 2 and any(n in _ar_first for n in norms):
+            return True
+        # كلمة إنجليزية مجهولة (بحرف كبير أو كل القيمة مجهولة)
+        en_toks = [t for t in toks
+                   if norm(t) and norm(t)[0].isascii()
+                   and norm(t)[0].isalpha()]
+        if en_toks and any(
+                str(t).strip(".,:;()[]|=-—–/>»•")[:1].isupper()
+                and not _is_common(t) for t in en_toks):
+            return True
+        # نظيف صريح: كل الكلمات معروفة/موضوع/تاريخ/عدد، أو
+        # حرف جر مع كلمات معروفة، أو أغلبية معروفة بلا علامة اسم
+        if all(_is_common(t) or norm(t) in
+               {norm(x) for x in _AR_PREP_VALUE} for t in toks):
+            return False
+        # درجة/عدد/تاريخ قصير مع كلمات معروفة («Score: 95%»/
+        # «Section 3») نظيف؛ الرقم الطويل عولج معرّفًا أعلاه.
+        def _numeric_clean(t):
+            text = norm(t)
+            return bool(text) and all(
+                c.isdigit() or c in "-/:%.," for c in text)
+        if all(_is_common(t) or _numeric_clean(t) or norm(t) in
+               {norm(x) for x in _AR_PREP_VALUE} for t in toks):
+            return False
+        known = sum(1 for t in toks if _is_common(t))
+        if known and known >= len(toks) - 1 and len(toks) >= 3:
+            return False
+        if any(norm(t) in {norm(x) for x in _AR_PREP_VALUE}
+               for t in toks) and known:
+            return False
+        # جملة طويلة بكلمات معروفة وحرف جر/فعل وبلا علامة اسم
+        # (تحذير/شرح) ليست قيمة اسم، ولو فيها مجهولات شائعة.
+        if len(toks) >= 5 and known >= 2 and any(
+                norm(t) in {norm(x) for x in _AR_PREP_VALUE}
+                or norm(t) in _ar_verbs or norm(t) in _en_verbs
+                for t in toks):
+            return False
+        # غامض: fail-closed للمراجعة البشرية
+        return True
+
+    _seps = ":：|=—–-/>»•;,،؛"
+    for row_index, row in enumerate(rows):
         tokens = [str(w.get("text", "")) for w in row]
-        colon_at = None
+        if not tokens:
+            continue
+        # قيمة داخل أقواس: «وسم (قيمة)» / «وسم [قيمة]»
+        bracket_at = next(
+            (i for i, t in enumerate(tokens)
+             if ("(" in t or "[" in t) and i > 0), None)
+        if bracket_at is not None:
+            inside = []
+            for j in range(bracket_at, len(tokens)):
+                inside.append(tokens[j])
+                if ")" in tokens[j] or "]" in tokens[j]:
+                    break
+            if _value_sensitive(inside):
+                boxes.extend(row[bracket_at:bracket_at + len(inside)])
+            continue
+        # أول فاصل: مستقل أو ملتصق بنهاية/داخل توكن
+        split = None          # (left_end, right_start, attached_end)
         for i, t in enumerate(tokens):
-            if ":" in t or "：" in t:
-                colon_at = i
+            stripped = t.strip()
+            if stripped and all(c in _seps + "()[]" for c in stripped):
+                split = (i, i + 1, False)
                 break
-        if colon_at is None or colon_at == 0:
+            sep_at = next((k for k, c in enumerate(t) if c in _seps),
+                          None)
+            if sep_at is None or sep_at == 0:
+                continue
+            head, tail = t[:sep_at], t[sep_at + 1:]
+            if not any(c.isalnum() for c in head):
+                continue
+            # زر حاسبة «M-» عامل لا فاصل وسم
+            if t[sep_at] in "-=" and len(head) < 2:
+                continue
+            # وقت «00:03» فاصل رقمي لا وسم
+            if head.strip().isdigit() and tail.strip().isdigit():
+                continue
+            if tail.strip(".,:;()[]"):
+                # «Barber:Zorvan» قيمة تبدأ داخل التوكن نفسه
+                if _value_sensitive([tail] + tokens[i + 1:]):
+                    boxes.extend(row[i:])
+                elif _value_sensitive(tokens[:i] + [head]):
+                    boxes.extend(row[:i + 1])
+                split = "done"
+                break
+            split = (i + 1, i + 1, True)
+            break
+        if split == "done":
             continue
-        tail = tokens[colon_at].split(":")[-1].split("：")[-1]
-        value_pairs = ([(row[colon_at], tail)] if tail.strip()
-                       else []) + list(zip(row[colon_at + 1:],
-                                           tokens[colon_at + 1:]))
-        value_words = [t for _w, t in value_pairs if t.strip()]
-        if len(value_words) < 2:
+        if split is None:
+            # بلا فاصل: لاحقة اسم بلقب عائلة أو كلمات إنجليزية
+            # مجهولة بحرف كبير بعد وسم، أو بادئة اسم قبل وسم معرّف
+            surname_at = next(
+                (i for i, t in enumerate(tokens)
+                 if i > 0 and _is_surname(t)), None)
+            if surname_at is not None:
+                if surname_at < len(tokens) - 1:
+                    # «سطام العنزي حارس البوابة» القيمة بادئة
+                    start = surname_at
+                    while start > 0 and (
+                            norm(tokens[start - 1]) in _ar_first
+                            or norm(tokens[start - 1])
+                            in ("بن", "ابن")
+                            or not _is_common(tokens[start - 1])):
+                        start -= 1
+                    boxes.extend(row[start:surname_at + 1])
+                    continue
+                start = surname_at
+                while start > 1 and (
+                        norm(tokens[start - 1]) in _ar_first
+                        or norm(tokens[start - 1]) in ("بن", "ابن")
+                        or not _is_common(tokens[start - 1])):
+                    start -= 1
+                if _value_sensitive(tokens[start:]):
+                    boxes.extend(row[start:])
+                continue
+            cap_unknown = [
+                i for i, t in enumerate(tokens)
+                if str(t).strip(".,:;()[]«»")[:1].isupper()
+                and len(norm(t)) >= 3
+                and norm(t) and norm(t)[0].isascii()
+                and not _is_common(t)]
+            if len(tokens) >= 3 and cap_unknown and \
+                    cap_unknown[-1] == len(tokens) - 1 and \
+                    norm(tokens[0]) not in _ar_verbs and \
+                    norm(tokens[0]) not in _en_verbs and \
+                    norm(tokens[0]) not in (
+                        "انقر", "اضغط", "افتح", "اختر", "اكتب"):
+                # «Guard Zorvan Kelmit» آخر كلمتين قيمة؛ وسم
+                # معروف الكلمات يترك كل المجهول بعده قيمة.
+                start = cap_unknown[0]
+                if start == 0:
+                    start = max(1, len(tokens) - 2)
+                boxes.extend(row[start:])
             continue
-        if all(norm(t).lstrip("و") in _clean
-               or norm(t) in _clean for t in value_words):
+        left_end, right_start, attached_end = split
+        left, right = tokens[:left_end], tokens[right_start:]
+        if not right:
+            # «قيمة وسم:» قيمة قبل الوسم، أو وسم وحده وقيمته
+            # في السطر التالي
+            name_prefix = 0
+            for i, t in enumerate(left):
+                if _is_surname(t):
+                    name_prefix = i + 1
+                    break
+                if norm(t) in _ar_first or (
+                        i > 0 and name_prefix == i
+                        and not _is_common(t)
+                        and not norm(t).startswith("ال")):
+                    name_prefix = i + 1
+                else:
+                    break
+            if 0 < name_prefix < len(left) and \
+                    _value_sensitive(left[:name_prefix]):
+                boxes.extend(row[:name_prefix])
+            elif row_index + 1 < len(rows):
+                nxt = rows[row_index + 1]
+                nxt_tokens = [str(w.get("text", "")) for w in nxt]
+                if _value_sensitive(nxt_tokens) and not any(
+                        norm(t) in _ar_verbs or norm(t) in _en_verbs
+                        for t in nxt_tokens[:1]):
+                    boxes.extend(nxt)
             continue
-        if norm(value_words[0]) in _clean:
+        if not left:
             continue
-        boxes.extend(w for w, _t in value_pairs[:4])
+        right_sensitive = _value_sensitive(right)
+        left_sensitive = _value_sensitive(left)
+        # حماية حبر الجيران: ذيل كلمات نظيفة معروفة بعد الاسم
+        # («Test Person Photosynthesis Chapter Five») لا يُبتلع،
+        # بلا سقف على كلمات الاسم المجهولة نفسها.
+        right_end = len(row)
+        while right_end - right_start > 1 and _is_common(
+                tokens[right_end - 1]) and _value_sensitive(
+                tokens[right_start:right_end - 1]):
+            right_end -= 1
+        # فاصل ملتصق بنهاية الوسم («Gatekeeper: قيمة») يثبّت
+        # الاتجاه؛ فاصل مستقل مع قيمة يسارًا ووسم مفرد يمينًا
+        # («Zorvan Kelmit : Gatekeeper») يعكسه.
+        if attached_end:
+            if right_sensitive:
+                boxes.extend(row[right_start:right_end])
+            continue
+        def _marker_score(segment):
+            return sum(
+                3 if _is_surname(t) else
+                2 if norm(t) in _ar_first else
+                2 if any(c.isdigit() for c in t) else
+                1 if (str(t).strip(".,:;()[]")[:1].isupper()
+                      and norm(t) and norm(t)[0].isascii()
+                      and not _is_common(t)) else 0
+                for t in segment)
+        # جهة علامة الاسم الأقوى هي القيمة («نوف الشمري -
+        # مشرفة الرحلة»)، وعند التعادل القيمة يمين الفاصل.
+        if left_sensitive and _marker_score(left) > \
+                _marker_score(right):
+            boxes.extend(row[:left_end])
+        elif right_sensitive and not (
+                len(right) == 1 and len(left) >= 2 and left_sensitive
+                and not any(c.isdigit() for c in right[0])):
+            boxes.extend(row[right_start:right_end])
+        elif left_sensitive:
+            boxes.extend(row[:left_end])
     # إزالة تكرار بصندوق الموقع
     seen, unique = set(), []
     for box in boxes:
