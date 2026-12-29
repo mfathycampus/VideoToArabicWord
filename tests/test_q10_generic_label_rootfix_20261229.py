@@ -98,6 +98,12 @@ CLEAN = [
     "Safety Warning - Do not touch the equipment during the experiment",
     "Chapter Heading: The life of plants in spring",
     "موعد المحاضرة: بعد ظهر الأربعاء القادم",
+    "موعد الرحلة: صباح يوم الخميس المقبل",
+    "موضوع النقاش = المناخ وأثره على المدن",
+    "خطوة المراجعة - أعد قراءة الفقرة الثانية",
+    "Student Warning - Do not open the book during the test",
+    "شرح الدرس: تتكون السحابة من قطرات ماء صغيرة تتجمع في السماء ثم تسقط مطرا",
+    "Lesson Summary: Clouds form from tiny water drops that gather in the sky and fall as rain",
 ]
 
 
