@@ -111,8 +111,11 @@ def test_switching_provider_rebuilds(tmp_path):
     config = AppConfig()
     config.rewrite.enabled = True
     config.rewrite.provider = "ollama"
-    FakeRewritePipeline(out, config, transcriber=StubTranscriber(),
-                        model_manager=StubModelManager()).run(VIDEO)
+    pipeline = FakeRewritePipeline(out, config, transcriber=StubTranscriber(),
+                                   model_manager=StubModelManager())
+    # مراجعة بشرية مؤكدة كما في الواجهة التفاعلية (default-deny بلا مراجعة)
+    pipeline.masking_review_callback = lambda *a, **k: True
+    pipeline.run(VIDEO)
     assert read_plan(job_dir)["generated_by"].startswith("ai:ollama")
 
 

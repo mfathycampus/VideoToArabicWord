@@ -58,8 +58,13 @@ def _pipeline(out, **document):
     config = AppConfig()
     for key, value in document.items():
         setattr(config.document, key, value)
-    return VideoToDocPipeline(out, config, transcriber=StubTranscriber(),
-                              model_manager=StubModelManager())
+    pipeline = VideoToDocPipeline(out, config,
+                                  transcriber=StubTranscriber(),
+                                  model_manager=StubModelManager())
+    # مراجعة بشرية مؤكدة كما في الواجهة التفاعلية؛ بلا مراجعة
+    # يمنع default-deny المخرج (مغطى في test_d404_masking_review).
+    pipeline.masking_review_callback = lambda *a, **k: True
+    return pipeline
 
 
 def _keyframes(pipeline):

@@ -16,9 +16,13 @@ def make(out: Path, enable_ocr: bool = False,
     config = AppConfig()
     config.frames.enable_ocr = enable_ocr
     config.document.show_screen_text = show_screen_text
-    return VideoToDocPipeline(out, config,
-                              transcriber=StubTranscriber(),
-                              model_manager=StubModelManager())
+    pipeline = VideoToDocPipeline(out, config,
+                                  transcriber=StubTranscriber(),
+                                  model_manager=StubModelManager())
+    # مراجعة بشرية مؤكدة كما في الواجهة التفاعلية؛ بلا مراجعة
+    # يمنع default-deny المخرج (مغطى في test_d404_masking_review).
+    pipeline.masking_review_callback = lambda *a, **k: True
+    return pipeline
 
 
 def test_ocr_off_and_privacy_guards_off_leaves_ocr_text_empty(tmp_path):

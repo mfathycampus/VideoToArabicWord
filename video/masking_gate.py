@@ -98,6 +98,7 @@ _EN_LABELLED_NAME = re.compile(
 #: كلمات ليست اسمًا ولو جاءت بعد وسم («Name: Required» حقل نموذج).
 _NOT_NAME_VALUE = {
     "required", "optional", "none", "unknown", "not", "the", "this",
+    "and", "or", "with", "for", "of", "to", "in", "on", "a", "an",
     "field", "here", "your", "enter", "type", "select", "search",
     "course", "lesson", "section", "grade", "class", "school",
     "student", "teacher", "instructor", "user", "name", "id",
@@ -116,7 +117,7 @@ _AR_LABELLED_NAME = re.compile(
     r"اسم[ \t]+الطالبة|المدير|المديرة|المقدمة|ولي[ \t]+الأمر|المشرفة[ \t]+التربوية|رئيسة[ \t]+الجامعة|عضو[ \t]+هيئة[ \t]+التدريس|مساعد[ \t]+المدير|مشرف[ \t]+تربوي|معلمة[ \t]+المادة|نائب[ \t]+العميد|نائب[ \t]+المدير|وكيل[ \t]+الكلية|وكيلة[ \t]+المدرسة)\)?[ \t]*(?:(?:[^\w\s]|_)+[ \t]*)*"
     r"(?P<value>(?:[دأ]\.|[؀-ۿ]{2,}|[A-Z][A-Za-z]{1,})(?:[ \t]+(?:[؀-ۿ]{2,}|[A-Z][A-Za-z]{1,})){0,3})")
 _AR_NOT_NAME_VALUE = {
-    "مطلوب", "اختياري", "لا", "يوجد", "غير", "معروف", "الحقل",
+    "مطلوب", "اختياري", "لا", "يوجد", "غير", "معروف", "الحقل", "في", "من", "إلى", "على", "عن", "مع",
     "هنا", "أدخل", "اختر", "ابحث", "الدرس", "الفصل", "المادة",
 }
 #: قيمة سرية/ترخيص موسومة في النص وحده (مسار الكلمات يلتقطها بـ
@@ -266,8 +267,15 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
             add("labelled_name")
             break
     for match in _AR_LABELLED_NAME.finditer(haystack):
-        value = [v for v in match.group("value").split()
-                 if v not in _AR_NOT_NAME_VALUE]
+        raw = match.group("value").split()
+        # قيمة تبدأ بحرف جر/عطف جملةٌ لا اسم: «المقدمة في
+        # الفيزياء» عنوان و«اختر المدرسة ثم احفظ» تعليمة شاشة.
+        if raw and raw[0] in {"في", "من", "إلى", "على", "عن", "ثم",
+                              "أن", "إن", "بعد", "قبل", "عند", "بين",
+                              "مع", "لا", "ما", "هو", "هي", "كان",
+                              "غير", "كل", "أو", "و"}:
+            continue
+        value = [v for v in raw if v not in _AR_NOT_NAME_VALUE]
         if value:
             add("labelled_name")
             break
@@ -357,6 +365,9 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
             continue
         for index, token in enumerate(tokens):
             if token not in role_labels:
+                continue
+            # «المقدمة في الفيزياء» عنوان درس: حرف جر بعد الوسم
+            if index + 1 < len(tokens) and tokens[index + 1] in ar_stop:
                 continue
             neighbours = [tokens[j] for j in (index - 1, index + 1)
                           if 0 <= j < len(tokens)]
@@ -652,8 +663,14 @@ def sanitize_ocr_text(text: str) -> str:
         nxt = i + 1
         while nxt < len(lines) and not lines[nxt].strip():
             nxt += 1
+        # إسقاط الزوج فقط إن ظهر الحساس من اجتماع السطرين (وسم
+        # بسطر وقيمته بالتالي)؛ إن كان التالي حساسًا وحده سقط
+        # وحده وبقي سطر نظيف قبله («SCREEN…» قبل «المقدمة سات»).
         if (line.strip() and len(line.split()) <= 8
                 and nxt < len(lines)
+                and not scan_final_text(lines[nxt])
+                and (not scan_final_text(line)
+                     or line.strip().endswith((":", "：", "=", "|")))
                 and scan_final_text(line + "\n" + lines[nxt])):
             skip = nxt - i
             continue

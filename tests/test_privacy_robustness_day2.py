@@ -178,9 +178,12 @@ def _pipeline(tmp_path, formats=None):
     config.document.export_subtitles = True
     config.document.subtitle_formats = ["srt"]
     fake = SimpleNamespace()
-    return VideoToDocPipeline(
+    pipeline = VideoToDocPipeline(
         tmp_path, config=config, ffmpeg=fake, transcriber=fake,
         scene_detector=fake, keyframe_selector=fake, model_manager=fake)
+    # محاكاة مراجعة بشرية صريحة قبل التصدير (default-deny بلا مراجعة)
+    pipeline.masking_review_callback = lambda *a, **k: True
+    return pipeline
 
 
 def _job(tmp_path, tag, keyframes="missing", fig="original.jpg"):

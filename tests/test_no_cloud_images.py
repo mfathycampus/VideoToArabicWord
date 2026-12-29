@@ -112,6 +112,9 @@ def _host(monkeypatch, fake):
             self.config = AppConfig()
             self.config.rewrite.enabled = True
             self.config.rewrite.send_images = True   # إعداد محفوظ قديم
+            # مراجعة بشرية مؤكدة كما في الواجهة التفاعلية؛ بلا
+            # مراجعة يمنع default-deny المخرج (test_d404).
+            self.masking_review_callback = lambda *a, **k: True
             self.planner = TimelinePlanner(
                 section_minutes=self.config.document.section_minutes,
                 paragraph_max_chars=self.config.document.paragraph_max_chars,

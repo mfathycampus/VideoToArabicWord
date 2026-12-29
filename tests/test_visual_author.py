@@ -287,6 +287,9 @@ def test_pipeline_cloud_is_text_only_even_when_redacted(tmp_path, monkeypatch):
             self.config = AppConfig()
             self.config.rewrite.enabled = True
             self.config.document.anonymize_names = True
+            # مراجعة بشرية مؤكدة كما في الواجهة التفاعلية
+            # (default-deny بلا مراجعة، test_d404)
+            self.masking_review_callback = lambda *a, **k: True
 
     class Meta:
         has_video = True
