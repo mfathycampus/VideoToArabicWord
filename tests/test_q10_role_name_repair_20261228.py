@@ -101,3 +101,20 @@ def test_adversary_shapes_and_roles():
               w("Five", 510)]
     assert [b["text"] for b in labelled_name_value_boxes(greedy)] == [
         "Test", "Person", "Photosynthesis", "Chapter"]
+
+
+def test_prep_before_name_does_not_exempt():
+    """خصم 2026-12-29: حرف جر قبل لقب/اسم مجهول لا يعفيه،
+    وحرف جر قبل مادة عنوان نظيف."""
+    from video.masking_gate import labelled_name_value_boxes, scan_final_text
+
+    assert not scan_final_text("المقدمة في الفيزياء")
+    for text in ("المقدمة من العتيبي", "المعلم هو العتيبي",
+                 "المقدمة من برهوم قسطنطين", "المقدمة من سات",
+                 "المشرف على العتيبي", "المعلمة هي العتيبي",
+                 "المدير: من العتيبي"):
+        assert scan_final_text(text), text
+        words = [{"text": w, "left": i * 60, "top": 0, "width": 50,
+                  "height": 20, "line": (0, 0, 0)}
+                 for i, w in enumerate(text.split())]
+        assert labelled_name_value_boxes(words), text
