@@ -454,6 +454,9 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         if any(looks_like_person_name(line) for line in lines
                if line.strip() and not re.search(
                    r"(?i)enter your|guide for teachers", line)
+               and not (len(line.split()) >= 8 and re.search(
+                   r"(?i)summary|title|topic|overview|ملخص|عنوان|موضوع",
+                   line))
                and not re.search(
                    r"(?:مجموع|عدد|درجة|نتيجة|total|count|score)"
                    r"[^:：]*[:：=].*(?:خمس|عشر|ثلاث|أربع|ست|سبع|"
@@ -791,6 +794,7 @@ def labelled_name_value_boxes(words) -> list:
         "اشرح اشرحي ناقش لون لوني ضع ضعي صل حدد قارن رتب صنف عرف "
         "اذكر عدد احسب حلل فسر علل برهن استنتج لخص طبق نفذ جرب لاحظ "
         "استمع شاهد انظر تأمل فكر شارك تعاون ساعد قدم اعرض ناقشوا "
+        "املأ املئي عبئ عبئي سجل سجلي دون دوني ارفع ارفعي "
         "اكتبوا اقرؤوا راجعوا احفظوا اضغطوا اختاروا افتحوا أجيبوا جهز "
         "ضعوا صلوا حددوا قارنوا اشرحوا اذكروا احسبوا لخصوا").split()}
     _en_verbs = {norm(x) for x in (
@@ -915,16 +919,6 @@ def labelled_name_value_boxes(words) -> list:
             if not any(_is_surname(t) or norm(t) in _ar_first
                        for t in toks[1:]):
                 return False
-        # علامات اسم صريحة
-        if any(_is_surname(t) for t in toks):
-            return True
-        if any(n in ("بن", "ابن", "بنت", "آل") for n in norms):
-            return True
-        # كل الكلمات معروفة نظيفة ولو إحداها اسم أول شائع
-        # («خمس عشرة حصة في الفصل» حصة كلمة لا اسم هنا).
-        if all(_is_common(t) or norm(t) in
-               {norm(x) for x in _AR_PREP_VALUE} for t in toks):
-            return False
         # دلالة الوسم: وسم موضوع/عنوان قيمته عنوان لا اسم،
         # ووسم عدد قيمته عدد مكتوب — قاعدة لا قائمة مفردات.
         label_norms = {norm(t) for t in label_tokens}
@@ -933,9 +927,11 @@ def labelled_name_value_boxes(words) -> list:
             "الندوة", "ورشة", "محاضرة", "جلسة", "نقاش", "title",
             "topic", "theme", "focus", "heading", "summary",
             "discussion", "seminar", "workshop", "lecture",
-            "session", "overview", "introduction"})
+            "session", "overview", "introduction", "forum",
+            "conference", "symposium", "منتدى", "ملتقى", "مؤتمر"})
         if topic_label and not any(
-                norm(t) in _ar_first for t in toks):
+                norm(t) in _ar_first for t in toks) and not (
+                len(toks) <= 3 and _is_surname(toks[-1])):
             cap_unknown = [
                 t for t in toks
                 if str(t).strip(".,:;()[]«»")[:1].isupper()
@@ -953,6 +949,16 @@ def labelled_name_value_boxes(words) -> list:
                              "seventeen", "eighteen", "nineteen",
                              "twenty", "thirty", "forty", "fifty")
                 or norms[0].isdigit()):
+            return False
+        # علامات اسم صريحة
+        if any(_is_surname(t) for t in toks):
+            return True
+        if any(n in ("بن", "ابن", "بنت", "آل") for n in norms):
+            return True
+        # كل الكلمات معروفة نظيفة ولو إحداها اسم أول شائع
+        # («خمس عشرة حصة في الفصل» حصة كلمة لا اسم هنا).
+        if all(_is_common(t) or norm(t) in
+               {norm(x) for x in _AR_PREP_VALUE} for t in toks):
             return False
         if norms[0] in _ar_first:
             return True

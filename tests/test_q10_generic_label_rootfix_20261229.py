@@ -113,6 +113,9 @@ CLEAN = [
     "محور الندوة = النقل وأثره على المدن",
     "Seminar Focus = Transport and its effect on cities",
     "Seminar Topic | Cities and transport around us",
+    "عنوان الملتقى: التعليم الرقمي ومهارات الغد",
+    "خطوة التسجيل - املأ النموذج أولا",
+    "Forum Summary: Solar panels convert sunlight into clean electricity stored in large batteries for later use",
 ]
 
 
