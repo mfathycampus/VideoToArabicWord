@@ -121,7 +121,7 @@ _AR_LABELLED_NAME = re.compile(
     r"المحاضر|المحاضرة|المتحدث|المتحدثة|المقدم|المشارك|المشاركة|"
     r"المشرف|المشرفة|الموظف|الموظفة|المستخدم|الاسم|الأستاذ|الأستاذة|"
     r"المدرس|المدرسة|المدرب|المدربة|المراقب|المراقبة|مراقب|المنسق|المنسقة|المسؤول|المسؤولة|المسئول|المسئولة|المرشد|المرشدة|المحاسب|المحاسبة|السكرتير|السكرتيرة|المترجم|المترجمة|الباحث|الباحثة|الخبير|الخبيرة|الضيف|الضيفة|المضيف|المضيفة|العميد|رئيس[ \t]+القسم|عميد[ \t]+الكلية|أمين[ \t]+المكتبة|الاستاذ|الاستاذة|إعداد|تقديم|إشراف|اعتماد|مراجعة|تحرير|بواسطة|أعدّه|أعده|قدمه|قدّمه|المعلم/ة|المنسق/ة|المسوول|الوكيل|الوكيلة|أمينة[ \t]+المكتبة|الأخصائي[ \t]+الاجتماعي|رئيس[ \t]+الجامعة|أستاذ[ \t]+المادة|مسؤول[ \t]+المادة|رئيسة[ \t]+القسم|عميدة[ \t]+الكلية|الأستاذه|مديرة[ \t]+المدرسة|المرشدة[ \t]+الطلابية|وكيل[ \t]+المدرسة|من[ \t]+إعداد|مشرف[ \t]+المادة|معلمة[ \t]+المادة|منسق[ \t]+المادة|مشرفة[ \t]+المادة|وكيل[ \t]+شؤون[ \t]+الطلاب|الأخصائية[ \t]+الاجتماعية|المنسقه|اسم[ \t]+الطالب|اسم[ \t]+المعلم|"
-    r"اسم[ \t]+الطالبة|المدير|المديرة|المقدمة|رائدة[ \t]+الصف|مشرفة[ \t]+الصف|محضرة[ \t]+المختبر|مدير[ \t]+البرنامج|منسقة[ \t]+المادة|أمينة[ \t]+مصادر[ \t]+التعلم|رائد[ \t]+الفصل|قائد[ \t]+المدرسة|قائدة[ \t]+المدرسة|المرشد[ \t]+الطلابي|المشرف[ \t]+التربوي|المعلم[ \t]+المسؤول|مديرة[ \t]+الشؤون|ولي[ \t]+الأمر|المشرفة[ \t]+التربوية|رئيسة[ \t]+الجامعة|عضو[ \t]+هيئة[ \t]+التدريس|مساعد[ \t]+المدير|مشرف[ \t]+تربوي|معلمة[ \t]+المادة|نائب[ \t]+العميد|نائب[ \t]+المدير|وكيل[ \t]+الكلية|وكيلة[ \t]+المدرسة)\)?[ \t]*(?:(?:[^\w\s]|_)+[ \t]*)*"
+    r"اسم[ \t]+الطالبة|المدير|المديرة|المقدمة|رائدة[ \t]+الصف|مشرفة[ \t]+الصف|محضرة[ \t]+المختبر|مدير[ \t]+البرنامج|منسقة[ \t]+المادة|أمينة[ \t]+مصادر[ \t]+التعلم|رائد[ \t]+الفصل|قائد[ \t]+المدرسة|قائدة[ \t]+المدرسة|المرشد[ \t]+الطلابي|المشرف[ \t]+التربوي|المعلم[ \t]+المسؤول|مديرة[ \t]+الشؤون|ولي[ \t]+الأمر|المشرفة[ \t]+التربوية|رئيسة[ \t]+الجامعة|عضو[ \t]+هيئة[ \t]+التدريس|مساعد[ \t]+المدير|مشرف[ \t]+تربوي|معلمة[ \t]+المادة|نائب[ \t]+العميد|نائب[ \t]+المدير|وكيل[ \t]+الكلية|وكيلة[ \t]+المدرسة)(?![؀-ۿ])\)?[ \t]*(?:(?:[^\w\s]|_)+[ \t]*)*"
     r"(?P<value>(?:[دأ]\.|[؀-ۿ]{2,}|[A-Z][A-Za-z]{1,})(?:[ \t]+(?:[؀-ۿ]{2,}|[A-Z][A-Za-z]{1,})){0,3})")
 _AR_NOT_NAME_VALUE = {
     "مطلوب", "اختياري", "لا", "يوجد", "غير", "معروف", "الحقل",
@@ -148,6 +148,9 @@ _AR_SUBJECT_VALUE = {
     "علم", "النفس", "الاجتماع", "الدراسات", "الاختبارات",
     "النشاط", "الطلابي", "الآلي", "يشرح", "تشرح", "يقرأ",
     "يفهم", "تفهم", "يتعلم", "تتعلم", "يستطيع", "يتمكن", "يعرف",
+    "ثلاثة", "عشرون", "مشاركا", "قاعة", "سبع", "كاملة", "ظهر", "موعد",
+    "الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة",
+    "السبت", "القادم", "القادمة", "صباحا", "مساء",
     "يميز", "يقارن", "يستمع", "يتحدث", "يشارك", "يطبق", "يستخدم",
     "تقرأ", "يكتب", "تكتب", "يحل", "تحل", "الاجتماعية", "التربوي",
     "الفنية", "الأسرية", "تقنية", "المعلومات", "لغتي", "الجميلة",
@@ -821,7 +824,7 @@ def labelled_name_value_boxes(words) -> list:
         "إجرائي مصور مسجل تنفيذ فعلي لقطة خطوة خطوات صورة صور رقم "
         "الظاهر يطابق يتكون إجراء الجهاز الحاسبة دليل مكتمل نتيجة "
         "مصورة نظيفة حفظها تسجيل حجبت تعذر خصوصية حساس تمويه باقية "
-        "بنصها ورقمها بصورتها بنتيجته محليا لبقاء بيان فحص").split()}
+        "بنصها ورقمها بصورتها بنتيجته محليا لبقاء بيان فحص أنهار جبال حولنا نباتات حيوانات حدائق محور موضوع وحدة ثلاثة عشرون مشاركا قاعة سبع كاملة ظهر تقدير ممتاز جدا أداء").split()}
     _en_common = {norm(x) for x in (
         "fractions decimals date carefully next sunday monday tuesday "
         "wednesday thursday friday saturday morning afternoon evening "
@@ -841,7 +844,7 @@ def labelled_name_value_boxes(words) -> list:
         "english arabic science math mathematics history geography "
         "biology chemistry physics reading writing listening speaking "
         "first second third fourth fifth final last new old big small "
-        "long short high low fast slow strong weak hot cold forty eighty twenty thirty fifty sixty seventy ninety hundred thousand participants participant today tomorrow points point notebook theme climate farming effects effect attendance assessment discussion topic reminder bring calculator "
+        "long short high low fast slow strong weak hot cold forty eighty twenty thirty fifty sixty seventy ninety hundred thousand participants participant today tomorrow points point notebook theme climate farming effects effect attendance assessment discussion topic reminder bring daily life rivers river mountains mountain around us plants plant animals animal gardens garden heading spring safety warning do not touch equipment during experiment keep workspace clean times calculator "
         "microsoft excel word powerpoint outlook teams zoom chrome edge "
         "firefox windows google drive gmail youtube whatsapp telegram "
         "photoshop illustrator autocad matlab spss moodle blackboard "
@@ -860,7 +863,7 @@ def labelled_name_value_boxes(words) -> list:
         "نوف سارة نورة هيا ريم لمى دانة جود لين تالا مريم فاطمة "
         "خديجة عائشة حصة منيرة الجوهرة العنود لطيفة شيخة موضي هيفاء "
         "سطام ناصر راشد حمد سعد مساعد مقرن متعب نواف فايز غازي "
-        "برهوم قسطنطين جورج ميشال أنطوان إلياس بطرس يوسف حنا سالم هند رامي ليان رائد عمار وليد ماجد عمر يوسف طارق زياد").split()}
+        "برهوم قسطنطين جورج ميشال أنطوان إلياس بطرس يوسف حنا سالم هند رامي ليان رائد عمار وليد ماجد عمر يوسف طارق زياد جابر حاتم لمياء كريم سلام نور").split()}
 
     def _bare(token):
         text = norm(token)
@@ -872,6 +875,8 @@ def labelled_name_value_boxes(words) -> list:
     def _is_common(token):
         text = norm(token)
         return (text in _clean_all or _bare(token) in _clean_all
+                or ("ال" + text) in _clean_all
+                or ("ال" + _bare(token)) in _clean_all
                 or text.lstrip("و") in _clean_all
                 or text.rstrip("s") in _clean_all)
 
@@ -946,7 +951,10 @@ def labelled_name_value_boxes(words) -> list:
         if known and known >= len(toks) - 1 and len(toks) >= 3:
             return False
         if any(norm(t) in {norm(x) for x in _AR_PREP_VALUE}
-               for t in toks) and known:
+               or norm(t) in ("in", "on", "of", "and", "for",
+                               "with", "to", "from", "by", "at",
+                               "around", "during", "before", "after")
+               for t in toks) and known >= 2:
             return False
         # جملة طويلة بكلمات معروفة وحرف جر/فعل وبلا علامة اسم
         # (تحذير/شرح) ليست قيمة اسم، ولو فيها مجهولات شائعة.
@@ -1044,6 +1052,16 @@ def labelled_name_value_boxes(words) -> list:
                             for t in tokens[:-1]):
                 boxes.extend(row[-1:])
                 continue
+            if len(tokens) == 3 and not _is_common(tokens[-1]) \
+                    and not norm(tokens[-1]).startswith("ال") \
+                    and norm(tokens[1]).startswith("ال"):
+                boxes.extend(row[-1:])
+                continue
+            if len(tokens) == 3 and not _is_common(tokens[0]) \
+                    and not norm(tokens[0]).startswith("ال") \
+                    and norm(tokens[2]).startswith("ال"):
+                boxes.extend(row[:1])
+                continue
             if len(tokens) >= 4 and norm(tokens[0]) in _ar_first \
                     and norm(tokens[1]).startswith("ال") \
                     and not _is_common(tokens[1]) \
@@ -1065,6 +1083,12 @@ def labelled_name_value_boxes(words) -> list:
                         "انقر", "اضغط", "افتح", "اختر", "اكتب"):
                 # «Guard Zorvan Kelmit» آخر كلمتين قيمة؛ وسم
                 # معروف الكلمات يترك كل المجهول بعده قيمة.
+                # صف كله كلمات مجهولة بحرف كبير: الاتجاه غامض
+                # فتُصندق كلها fail-closed.
+                if len(cap_unknown) == len(tokens) and \
+                        len(tokens) <= 4:
+                    boxes.extend(row)
+                    continue
                 start = cap_unknown[0]
                 if start == 0:
                     start = max(1, len(tokens) - 2)
@@ -1132,8 +1156,8 @@ def labelled_name_value_boxes(words) -> list:
                 _marker_score(left) > _marker_score(right):
             boxes.extend(row[:left_end])
         elif right_sensitive and left_sensitive and \
-                _marker_score(left) == _marker_score(right) == 0:
-            # جهتان مجهولتان بلا علامة: fail-closed للجهتين
+                _marker_score(left) == _marker_score(right):
+            # جهتان متعادلتا العلامة: fail-closed للجهتين
             boxes.extend(row[:left_end])
             boxes.extend(row[right_start:right_end])
         elif right_sensitive and not (

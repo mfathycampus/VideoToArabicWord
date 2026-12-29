@@ -48,6 +48,11 @@ SENSITIVE = [
     ("Zorvan Kelmit - Usher", ["Zorvan", "Kelmit"]),
     ("بواب العمارة سالم", ["سالم"]),
     ("هند القاسم مصممة الأزياء", ["هند", "القاسم"]),
+    ("حارس المنارة جابر", ["جابر"]),
+    ("جابر منسق المخازن", ["جابر"]),
+    ("Orin Lighthouse Keeper", ["Orin"]),
+    ("Petra Quinn Locksmith", ["Petra", "Quinn"]),
+    ("Orin Vale - Lighthouse Keeper", ["Orin", "Vale"]),
 ]
 
 CLEAN = [
@@ -83,6 +88,16 @@ CLEAN = [
     "تاريخ الانطلاق | أول الشهر القادم",
     "Class Size (Twenty four students)",
     "Reminder: Bring your notebook tomorrow",
+    "Workshop Title: Water and energy in daily life",
+    "عدد المشاركين: ثلاثة وعشرون مشاركا في القاعة",
+    "درجة الواجب: سبع وثمانون درجة كاملة",
+    "Unit Topic = Rivers and mountains around us",
+    "Lesson Theme | Plants and animals in gardens",
+    "موضوع الوحدة = الأنهار والجبال حولنا",
+    "محور الدرس | النباتات والحيوانات في الحدائق",
+    "Safety Warning - Do not touch the equipment during the experiment",
+    "Chapter Heading: The life of plants in spring",
+    "موعد المحاضرة: بعد ظهر الأربعاء القادم",
 ]
 
 
