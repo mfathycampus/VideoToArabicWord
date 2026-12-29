@@ -156,3 +156,38 @@ def test_unknown_label_clean_value_not_masked():
         assert labelled_name_value_boxes(_words(text)) == [], text
         assert scan_final_text(text) == [], text
         assert sanitize_ocr_text(text) == text, text
+
+
+def test_ci_clean_ui_and_arithmetic_not_masked():
+    # فشل CI ‏2026-12-29: رخصة مفتوحة وحاسبة وحقل واجهة وOCR
+    for text in ("License: MIT",
+                 "Standard History 12 MS CE 789 456 123 0 = +",
+                 "أدخل البيانات في حقل File name",
+                 "نص وهمي من OCR"):
+        assert labelled_name_value_boxes(_words(text)) == [], text
+        assert scan_final_text(text) == [], text
+    # ولا إضعاف: قيمة مجهولة بعد وسم مجهول تبقى محجوبة
+    assert scan_final_text("Gatekeeper: Zorvan")
+    assert _covered("Gatekeeper: Zorvan", ["Zorvan"])
+    for text in ("Course Code: CS-101",
+                 "اضغط على «Save». تنتقل إلى نافذة «إكسل»."):
+        assert labelled_name_value_boxes(_words(text)) == [], text
+        assert scan_final_text(text) == [], text
+    for text in ("رخصة المشتل: سارية حتى نهاية العام",
+                 "Nursery License: Valid until end of year",
+                 "حاسبة الفخار: اجمع الطين والماء أولا",
+                 "حقل الاسم: مطلوب قبل الحفظ",
+                 "Name Field: Required before saving",
+                 "رمز المقرر: POT 201 للمبتدئين",
+                 "Course Code: POT 201 for beginners",
+                 "اقتباس المشتل: النبات الصغير يكبر بالصبر والعناية اليومية"):
+        assert labelled_name_value_boxes(_words(text)) == [], text
+        assert scan_final_text(text) == [], text
+    for text in ("رخصة المخبز: صالحة حتى نهاية الموسم",
+                 "حاسبة المعجنات: اخلط الدقيق والخميرة أولا",
+                 "Pastry Calculator: Mix flour and yeast first",
+                 "حقل الاسم: إلزامي قبل الإرسال",
+                 "Name Field: Mandatory before sending",
+                 "خطوة الخبز - سخن التنور صباحا"):
+        assert labelled_name_value_boxes(_words(text)) == [], text
+        assert scan_final_text(text) == [], text

@@ -100,10 +100,11 @@ _EN_LABELLED_NAME = re.compile(
     r"(?:[ \t]+(?:[A-Z][A-Za-z'\-]{1,}|[\u0600-\u06ff]{2,})){0,4})", re.I)
 #: كلمات ليست اسمًا ولو جاءت بعد وسم («Name: Required» حقل نموذج).
 _NOT_NAME_VALUE = {
-    "required", "optional", "none", "unknown", "not", "the", "this",
+    "required", "optional", "mandatory", "none", "unknown", "not", "the", "this",
     "and", "or", "with", "for", "of", "to", "in", "on", "a", "an",
     "field", "here", "your", "enter", "type", "select", "search",
     "course", "lesson", "section", "grade", "class", "school",
+    "file", "folder", "document", "image", "video", "audio",
     "student", "teacher", "instructor", "user", "name", "id",
     "guide", "workbook", "book", "manual", "edition", "notes",
     "resources", "materials", "handbook", "overview", "introduction",
@@ -125,7 +126,7 @@ _AR_LABELLED_NAME = re.compile(
     r"اسم[ \t]+الطالبة|المدير|المديرة|المقدمة|رائدة[ \t]+الصف|مشرفة[ \t]+الصف|محضرة[ \t]+المختبر|مدير[ \t]+البرنامج|منسقة[ \t]+المادة|أمينة[ \t]+مصادر[ \t]+التعلم|رائد[ \t]+الفصل|قائد[ \t]+المدرسة|قائدة[ \t]+المدرسة|المرشد[ \t]+الطلابي|المشرف[ \t]+التربوي|المعلم[ \t]+المسؤول|مديرة[ \t]+الشؤون|ولي[ \t]+الأمر|المشرفة[ \t]+التربوية|رئيسة[ \t]+الجامعة|عضو[ \t]+هيئة[ \t]+التدريس|مساعد[ \t]+المدير|مشرف[ \t]+تربوي|معلمة[ \t]+المادة|نائب[ \t]+العميد|نائب[ \t]+المدير|وكيل[ \t]+الكلية|وكيلة[ \t]+المدرسة)(?![؀-ۿ])\)?[ \t]*(?:(?:[^\w\s]|_)+[ \t]*)*"
     r"(?P<value>(?:[دأ]\.|[؀-ۿ]{2,}|[A-Z][A-Za-z]{1,})(?:[ \t]+(?:[؀-ۿ]{2,}|[A-Z][A-Za-z]{1,})){0,3})")
 _AR_NOT_NAME_VALUE = {
-    "مطلوب", "اختياري", "لا", "يوجد", "غير", "معروف", "الحقل",
+    "مطلوب", "اختياري", "إلزامي", "لا", "يوجد", "غير", "معروف", "الحقل",
     "هنا", "أدخل", "اختر", "ابحث", "الدرس", "الفصل", "المادة",
 }
 #: مواد/موضوعات بعد حرف جر عنوانٌ لا اسم («المقدمة في الفيزياء»)؛
@@ -325,6 +326,8 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
             break
     for match in _AR_LABELLED_NAME.finditer(haystack):
         raw = match.group("value").split()
+        if raw and raw[0] in _AR_NOT_NAME_VALUE:
+            continue  # «الاسم: مطلوب…» حقل نموذج لا قيمة اسم
         # «المقدمة في الفيزياء» عنوان: حرف جر وكل البقية مادة.
         # حرف الجر وحده لا يعفي اسمًا بعده («من العتيبي» يُحجب)،
         # و«هو/هي» فاصل إثبات لا إعفاء («المعلم هو العتيبي»).
@@ -358,12 +361,18 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
                  haystack):
         add("labelled_name")
     if not re.search(r"(?i)enter your|guide for teachers|teacher guide$|guide$",
-                     haystack) and re.search(
-            r"[A-Z][A-Za-z]{1,}(?:[ \t]+[A-Z][A-Za-z]{1,}){0,3}"
-                 r"[ \t]*[:：|\-=—–/>»•;,()\[\]]*[ \t]*\(?(?:"
-                 + "|".join(re.escape(x) for x in _EN_NAME_LABELS)
-                 + r")\)?[ \t]*$", haystack, re.I | re.M):
-        add("labelled_name")
+                     haystack):
+        for _m in re.finditer(
+                r"([A-Z][A-Za-z]{1,}(?:[ \t]+[A-Z][A-Za-z]{1,}){0,3})"
+                r"[ \t]*[:：|\-=—–/>»•;,()\[\]]*[ \t]*\(?(?:"
+                + "|".join(re.escape(x) for x in _EN_NAME_LABELS)
+                + r")\)?[ \t]*$", haystack, re.I | re.M):
+            # «File name» اسم حقل واجهة لا قيمة اسم قبل وسم
+            if all(v.lower() in _NOT_NAME_VALUE
+                   for v in _m.group(1).split()):
+                continue
+            add("labelled_name")
+            break
     if re.search(r"[؀-ۿ]{2,}(?:[ \t]+[؀-ۿ]{2,}){0,3}[ \t]+"
                  r"(?:الصف[ \t]+رائدة|الصف[ \t]+مشرفة|"
                  r"المختبر[ \t]+محضرة|البرنامج[ \t]+مدير|"
@@ -597,7 +606,7 @@ def labelled_name_value_boxes(words) -> list:
                     ("مدير", "النشاط"), ("مشرفة", "النشاط"),
                     ("قائدة", "الصف"), ("رائدة", "المادة"), ('وكيلة', 'الشؤون'), ('وكيل', 'الشؤون'), ('الموجه', 'الطلابي'), ('الموجهة', 'الطلابية'), ('مساعد', 'إداري'), ('مساعدة', 'إدارية'), ('أخصائي', 'نفسي'), ('أخصائية', 'نفسية'), ('رئيس', 'اللجنة'), ('رئيسة', 'اللجنة'), ('مشرف', 'الجودة'), ('مشرفة', 'الجودة'), ('منسق', 'التدريب'), ('منسقة', 'التدريب'), ('مدير', 'الشؤون'), ('مراقبة', 'الدور'), ('أمين', 'المختبر'), ('أمينة', 'المختبر'), ('التعليمية', 'الشؤون'), ('الشؤون', 'وكيلة')]]
     ar_single = {norm(x) for x in ar_single}
-    hard_stop = {"required", "optional", "none", "unknown", "enter",
+    hard_stop = {"required", "optional", "mandatory", "الزامي", "none", "unknown", "enter",
                  "select", "search", "click", "press", "open",
                  "write", "choose", "read", "listen", "watch", "show", "submit",
                  "مطلوب", "اختياري", "أدخل", "اختر", "ابحث"}
@@ -742,7 +751,8 @@ def labelled_name_value_boxes(words) -> list:
             limit = 4 if colon else 3
             value = take_value(
                 list(zip(row[start:], tokens[start:])), limit, colon)
-            if not value and is_ar:
+            if not value and is_ar and not (
+                    start < len(row) and norms[start] in hard_stop):
                 # RTL: القيمة يسار الوسم بصريًا، بفاصل منفصل أو ملتصق
                 before = [(w, t) for w, t in
                           zip(row[:index], tokens[:index])
@@ -794,7 +804,7 @@ def labelled_name_value_boxes(words) -> list:
         "اذكر عدد احسب حلل فسر علل برهن استنتج لخص طبق نفذ جرب لاحظ "
         "استمع شاهد انظر تأمل فكر شارك تعاون ساعد قدم اعرض ناقشوا "
         "املأ املئي عبئ عبئي سجل سجلي دون دوني ارفع ارفعي "
-        "وقع وقعي وقعوا احجز احجزي أكد أكدي ادفع ادفعي "
+        "وقع وقعي وقعوا احجز احجزي أكد أكدي ادفع ادفعي اجمع اجمعي اجمعوا "
         "احفر احفري ازرع ازرعي اسق اسقي "
         "اكتبوا اقرؤوا راجعوا احفظوا اضغطوا اختاروا افتحوا أجيبوا جهز "
         "ضعوا صلوا حددوا قارنوا اشرحوا اذكروا احسبوا لخصوا").split()}
@@ -865,6 +875,7 @@ def labelled_name_value_boxes(words) -> list:
         "firefox windows google drive gmail youtube whatsapp telegram "
         "photoshop illustrator autocad matlab spss moodle blackboard "
         "canvas schoology notepad paint settings explorer file files "
+        "ocr pdf html scorm standard history "
         "folder desktop download downloads documents pictures music "
         "videos home search menu help about version update install "
         "uninstall login logout sign account profile dashboard portal").split()}
@@ -906,6 +917,8 @@ def labelled_name_value_boxes(words) -> list:
         if not toks:
             return False
         norms = [norm(t) for t in toks]
+        if all(n in _NOT_SECRET_VALUE for n in norms):
+            return False
         # معرّف وحيد: بريد/هاتف/رقم طويل/كود مجمّع
         for t in toks:
             if _EMAIL.search(t) or _PHONE.search(t):
@@ -915,10 +928,46 @@ def labelled_name_value_boxes(words) -> list:
                 return True
             if _GROUPED_CODE.search(t.upper()):
                 return True
+        if all(re.fullmatch(r"[A-Za-z]{1,4}-?\d{2,4}", t.strip(".,:;()[]"))
+               for t in toks):
+            return False  # رمز مقرر/شعبة قصير لا معرّف شخص
         # فعل أمر أول بلا علامة اسم بعده = تعليمة نظيفة
         if norms[0] in _ar_verbs or norms[0] in _en_verbs:
             if not any(_is_surname(t) or norm(t) in _ar_first
                        for t in toks[1:]):
+                return False
+        # دلالة وسم غير دور: رخصة وصفية/حقل مطلوب/رمز مقرر مقسوم/
+        # اقتباس طويل — قيمة وصفية لا اسم، ما لم تحمل علامة اسم صريحة
+        _ln = {norm(t) for t in label_tokens}
+        if _ln & {"license", "licence", "رخصة", "الترخيص", "ترخيص"} and \
+                norms[0] in ("valid", "expired", "active", "سارية",
+                             "منتهية", "فعالة", "mit", "apache", "gpl"):
+            return False
+        if _ln & {"field", "حقل"} and norms[0] in (
+                "required", "optional", "مطلوب", "اختياري"):
+            return False
+        if len(toks) >= 2 and re.fullmatch(
+                r"[A-Za-z]{2,4}", toks[0].strip(".,:;()[]")) and \
+                re.fullmatch(r"\d{2,4}", toks[1].strip(".,:;()[]")) and \
+                not any(_is_surname(t) or norm(t) in _ar_first
+                        for t in toks[2:]):
+            return False
+        if _ln & {"quote", "اقتباس", "حكمة", "مقولة"} and \
+                len(toks) >= 5 and not any(
+                    _is_surname(t) or norm(t) in _ar_first for t in toks):
+            return False
+        # وسم غير دور (رخصة/حاسبة/حقل/خطوة) + قيمة وصفية طويلة
+        # بلا علامة اسم صريحة ولا نمط اسم إنجليزي كلمتين كبيرتين
+        if _ln & {"license", "licence", "رخصة", "الترخيص", "ترخيص",
+                  "calculator", "حاسبة", "field", "حقل",
+                  "step", "خطوة"} and len(toks) >= 3 and not any(
+                _is_surname(t) or norm(t) in _ar_first
+                or norm(t) in ("بن", "ابن", "بنت") for t in toks):
+            _cap = [t for t in toks
+                    if str(t).strip(".,:;()[]«»")[:1].isupper()
+                    and norm(t) and norm(t)[0].isascii()
+                    and not _is_common(t)]
+            if len(_cap) <= 1:
                 return False
         # دلالة الوسم: وسم موضوع/عنوان قيمته عنوان لا اسم،
         # ووسم عدد قيمته عدد مكتوب — قاعدة لا قائمة مفردات.
@@ -1060,13 +1109,15 @@ def labelled_name_value_boxes(words) -> list:
             head, tail = t[:sep_at], t[sep_at + 1:]
             if not any(c.isalnum() for c in head):
                 continue
+            if t[sep_at] in "»«" and not tail.strip(".,:;()[]»«"):
+                continue  # علامة اقتباس ختامية لا فاصل وسم
             # زر حاسبة «M-» عامل لا فاصل وسم
             if t[sep_at] in "-=" and len(head) < 2:
                 continue
             # وقت «00:03» فاصل رقمي لا وسم
             if head.strip().isdigit() and tail.strip().isdigit():
                 continue
-            if tail.strip(".,:;()[]"):
+            if tail.strip(".,:;()[]»«"):
                 # «Barber:Zorvan» قيمة تبدأ داخل التوكن نفسه
                 if _value_sensitive([tail] + tokens[i + 1:], tokens[:i] + [head]):
                     boxes.extend(row[i:])
@@ -1172,6 +1223,11 @@ def labelled_name_value_boxes(words) -> list:
             continue
         left_end, right_start, attached_end = split
         left, right = tokens[:left_end], tokens[right_start:]
+        if (not attached_end and right and all(
+                all(c in "+-*/=().%0123456789" for c in t.strip())
+                for t in right)
+                and any(any(c.isdigit() for c in t) for t in left)):
+            continue  # معادلة حاسبة لا وسم وقيمة
         if not right:
             # «قيمة وسم:» قيمة قبل الوسم، أو وسم وحده وقيمته
             # في السطر التالي
