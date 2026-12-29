@@ -11,6 +11,8 @@ id = "fe773c38217040b4819df0397bca38a1"
 #   wrangler secret put LICENSE_PRIVATE_KEY
 #   wrangler secret put ADMIN_TOKEN
 #   wrangler secret put ISSUE_TOKEN   # رمز محدود لإصدار أكواد مجانية (Marketing OS)
+#   wrangler secret put ALERT_WEBHOOK_URL     # https://marketing.getmaeen.com/api/v1/webhooks/balance-alert
+#   wrangler secret put ALERT_WEBHOOK_SECRET  # سر مشترك؛ MOS يحفظ SHA-256 له فقط
 
 # ── الخدمة المُدارة (معين المُدار) ───────────────────────────────────
 # محفظة لكل كود: خصم ذرّي من الرصيد. يُنشأ الصنف تلقائيًّا عند النشر.

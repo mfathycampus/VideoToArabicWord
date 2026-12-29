@@ -171,8 +171,10 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:14px}
   <div class="row" style="margin-top:10px">
     <div><label for="cfgCap">السقف الشهري (0 = بلا سقف)</label>
       <input id="cfgCap" type="number" step="1" min="0"></div>
-    <div><label for="cfgAlert">نبّهني حين يبلغ رصيد المعالجة</label>
-      <input id="cfgAlert" type="number" step="0.5" min="0"></div>
+    <div><label for="cfgAlertWarn">تنبيه رصيد المعالجة ($)</label>
+      <input id="cfgAlertWarn" type="number" step="0.5" min="0"></div>
+    <div><label for="cfgAlertCritical">تنبيه حرج للرصيد ($)</label>
+      <input id="cfgAlertCritical" type="number" step="0.5" min="0"></div>
     <div><label for="cfgBal">رصيد المعالجة الآن</label>
       <input id="cfgBal" type="number" step="0.01" min="0" placeholder="اتركه فارغًا لعدم التتبّع"></div>
     <div><label for="cfgAnom">استهلاك شاذّ (دقائق/ساعة لكود)</label>
@@ -441,7 +443,8 @@ async function loadCodes() {
       }
       const fields = {cfgUpm: "units_per_minute", cfgIn: "price_in",
                       cfgOut: "price_out", cfgFx: "usd_sar",
-                      cfgCap: "monthly_cap_usd", cfgAlert: "balance_alert_usd",
+                      cfgCap: "monthly_cap_usd", cfgAlertWarn: "balance_warn_usd",
+                      cfgAlertCritical: "balance_critical_usd",
                       cfgAnom: "anomaly_minutes_per_hour"};
       for (const id in fields) {
         const input = document.getElementById(id);
@@ -483,7 +486,7 @@ async function loadLog() {
 
 async function testAlert() {
   const message = document.getElementById("cfgMsg");
-  try { await api("/admin/test-alert", {}); message.textContent = "أُرسل تنبيه تجريبي إلى جوالك."; }
+  try { await api("/admin/test-alert", {}); message.textContent = "أُرسل تنبيه تجريبي (بريد/جوال بحسب الإعداد)."; }
   catch (err) { message.textContent = err.message; }
 }
 
@@ -496,7 +499,8 @@ async function saveConfig() {
       price_out: +document.getElementById("cfgOut").value,
       usd_sar: +document.getElementById("cfgFx").value,
       monthly_cap_usd: +document.getElementById("cfgCap").value || 0,
-      balance_alert_usd: +document.getElementById("cfgAlert").value || 0,
+      balance_warn_usd: +document.getElementById("cfgAlertWarn").value || 0,
+      balance_critical_usd: +document.getElementById("cfgAlertCritical").value || 0,
       anomaly_minutes_per_hour: +document.getElementById("cfgAnom").value || 0,
       balance_usd: document.getElementById("cfgBal").value,
     });
@@ -1098,7 +1102,11 @@ function resolveConfig(env, stored) {
     // سقف الإنفاق الشهري العام بالدولار (0 = بلا سقف)، وحدّ تنبيه الرصيد،
     // وحدّ الاستهلاك غير الطبيعي (دقائق في الساعة لكود واحد).
     monthly_cap_usd: nonneg(saved.monthly_cap_usd, nonneg(env.MONTHLY_CAP_USD, 0)),
-    balance_alert_usd: nonneg(saved.balance_alert_usd, nonneg(env.BALANCE_ALERT_USD, 5)),
+    balance_warn_usd: nonneg(saved.balance_warn_usd, nonneg(env.BALANCE_WARN_USD, 10)),
+    // balance_alert_usd القديم كان حد التنبيه الوحيد (5)؛ يبقى مرادفًا للحرج.
+    balance_critical_usd: nonneg(saved.balance_critical_usd,
+      nonneg(saved.balance_alert_usd,
+        nonneg(env.BALANCE_CRITICAL_USD, nonneg(env.BALANCE_ALERT_USD, 5)))),
     anomaly_minutes_per_hour: nonneg(saved.anomaly_minutes_per_hour,
                                      nonneg(env.ANOMALY_MINUTES_PER_HOUR, 150)),
     // حدّ صلب لاستهلاك كود واحد في الساعة (0 = معطّل صراحةً من اللوحة).
@@ -1490,13 +1498,25 @@ export class Wallet {
       await store.put(key, month);
       const sent = (await store.get("alerts_sent")) || {};
       const alerts = [];
-      const mark = (kind, message) => {
-        if (sent[kind] !== body.day) { sent[kind] = body.day; alerts.push({ kind, message }); }
+      const mark = (kind, message, extra = {}) => {
+        if (sent[kind] !== body.day) {
+          sent[kind] = body.day; alerts.push({ kind, message, ...extra });
+        }
       };
-      const alertAt = cfg.balance_alert_usd ?? body.balance_alert_usd;
-      if (balance !== undefined && balance !== null && balance <= alertAt) {
-        mark("balance", "رصيد المعالجة المتبقي ≈ $" + balance.toFixed(2)
-          + " (حدّ التنبيه $" + alertAt + "). اشحن الرصيد قبل أن تتوقف الخدمة المُدارة.");
+      if (balance !== undefined && balance !== null) {
+        const warnAt = cfg.balance_warn_usd ?? body.balance_warn_usd ?? 10;
+        const criticalAt = cfg.balance_critical_usd ?? body.balance_critical_usd ?? 5;
+        if (criticalAt > 0 && balance <= criticalAt) {
+          mark("balance_critical",
+            "تنبيه حرج: رصيد المعالجة المتبقي ≈ $" + balance.toFixed(2)
+            + " (الحد الحرج $" + criticalAt + "). اشحن الرصيد فورًا قبل أن تتوقف الخدمة المُدارة.",
+            { balance_usd: balance, threshold_usd: criticalAt });
+        } else if (warnAt > 0 && balance <= warnAt) {
+          mark("balance_warn",
+            "تنبيه: رصيد المعالجة المتبقي ≈ $" + balance.toFixed(2)
+            + " (حد التنبيه $" + warnAt + "). اشحن الرصيد قبل أن تتوقف الخدمة المُدارة.",
+            { balance_usd: balance, threshold_usd: warnAt });
+        }
       }
       const cap = cfg.monthly_cap_usd ?? body.monthly_cap_usd;
       if (cap > 0 && month >= cap) {
@@ -1605,30 +1625,53 @@ async function wallet(env, name, payload) {
   return response.json();
 }
 
-// تنبيه فوري إلى جوالك: ntfy.sh بلا حساب (ثبّت تطبيق ntfy واشترك بموضوعك
-// السرّي ``ALERT_NTFY_TOPIC``)، أو أي رابط webhook في ``ALERT_WEBHOOK_URL``.
+// تنبيه فوري: ntfy.sh بلا حساب (موضوع سرّي ``ALERT_NTFY_TOPIC``)، و/أو
+// webhook بريد Marketing OS في ``ALERT_WEBHOOK_URL`` بسرّ مشترك في ترويسة
+// ``x-alert-secret`` (``ALERT_WEBHOOK_SECRET``؛ MOS يحفظ هاشه فقط).
+const alertsConfigured = (env) => Boolean(
+  (env.ALERT_NTFY_TOPIC || "").trim()
+  || ((env.ALERT_WEBHOOK_URL || "").trim() && (env.ALERT_WEBHOOK_SECRET || "").trim()));
 async function notify(env, alerts) {
   const topic = (env.ALERT_NTFY_TOPIC || "").trim();
   const hook = (env.ALERT_WEBHOOK_URL || "").trim();
+  const secret = (env.ALERT_WEBHOOK_SECRET || "").trim();
+  const results = [];
   for (const alert of alerts || []) {
     const text = "معين: " + alert.message;
-    try {
-      if (topic) {
-        await fetch("https://ntfy.sh/" + encodeURIComponent(topic), {
+    if (topic) {
+      try {
+        const r = await fetch("https://ntfy.sh/" + encodeURIComponent(topic), {
           method: "POST", body: text,
           headers: { Title: "Maeen alert", Priority: "high", Tags: "warning" },
           signal: AbortSignal.timeout(4000),
         });
+        results.push({ channel: "ntfy", kind: alert.kind, ok: r.ok, status: r.status });
+      } catch (err) {
+        results.push({ channel: "ntfy", kind: alert.kind, ok: false, error: String(err) });
       }
-      if (hook) {
-        await fetch(hook, {
-          method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ text, kind: alert.kind }),
-          signal: AbortSignal.timeout(4000),
-        });
+    }
+    if (hook) {
+      if (!secret) {
+        results.push({ channel: "webhook", kind: alert.kind, ok: false,
+                       error: "ALERT_WEBHOOK_SECRET غير مضبوط" });
+      } else {
+        try {
+          const r = await fetch(hook, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-alert-secret": secret },
+            body: JSON.stringify({ text, kind: alert.kind,
+              balance_usd: alert.balance_usd ?? null,
+              threshold_usd: alert.threshold_usd ?? null }),
+            signal: AbortSignal.timeout(8000),
+          });
+          results.push({ channel: "webhook", kind: alert.kind, ok: r.ok, status: r.status });
+        } catch (err) {
+          results.push({ channel: "webhook", kind: alert.kind, ok: false, error: String(err) });
+        }
       }
-    } catch (err) { /* التنبيه لا يُفشل نداء العميل */ }
+    }
   }
+  return results;
 }
 
 // 1.22.7: من فعل ماذا ومتى — شحنٌ أو إلغاءٌ أو تصفير لا يُرى أثره إلا في
@@ -1994,7 +2037,9 @@ async function managedMessages(request, env, ctx) {
       month: monthKey(), day: dayKey(), code,
       anomaly: flag.anomaly_minutes_per_hour > 0
         && hourMinutes > flag.anomaly_minutes_per_hour ? Math.round(hourMinutes) : 0,
-      balance_alert_usd: flag.balance_alert_usd, monthly_cap_usd: flag.monthly_cap_usd,
+      balance_warn_usd: flag.balance_warn_usd,
+      balance_critical_usd: flag.balance_critical_usd,
+      monthly_cap_usd: flag.monthly_cap_usd,
     });
     await notify(env, recorded.alerts);
   })().catch(() => {});
@@ -2200,7 +2245,7 @@ async function route(request, env, ctx) {
       return json({
         ...status,
         managed_model: env.MANAGED_MODEL || "claude-sonnet-5",
-        alerts_configured: Boolean(env.ALERT_NTFY_TOPIC || env.ALERT_WEBHOOK_URL),
+        alerts_configured: alertsConfigured(env),
         units_per_minute: (env.WALLET ? await globalConfig(env)
                                       : resolveConfig(env)).units_per_minute,
       });
@@ -2369,7 +2414,7 @@ async function route(request, env, ctx) {
           }
           patch[key] = value;
         }
-        for (const key of ["monthly_cap_usd", "balance_alert_usd",
+        for (const key of ["monthly_cap_usd", "balance_warn_usd", "balance_critical_usd",
                            "anomaly_minutes_per_hour", "hourly_limit_minutes"]) {
           if (!(key in body)) continue;
           const value = Number(body[key]);
@@ -2516,13 +2561,22 @@ async function route(request, env, ctx) {
               : "طُبّق رصيد الباقة الجديدة فورًا؛ مدّة الكود لم تتغير." });
       }
 
-      // تجربة وصول التنبيهات إلى جوالك.
+      // تجربة وصول التنبيهات (بريد عبر MOS و/أو ntfy) بلا استهلاك معالجة.
       if (request.method === "POST" && path === "/admin/test-alert") {
-        if (!(env.ALERT_NTFY_TOPIC || env.ALERT_WEBHOOK_URL)) {
-          return json({ error: "لم يُضبط ALERT_NTFY_TOPIC ولا ALERT_WEBHOOK_URL بعد." }, 400);
+        if (!alertsConfigured(env)) {
+          return json({ error: "لم تُضبط التنبيهات: يلزم ALERT_NTFY_TOPIC أو "
+            + "ALERT_WEBHOOK_URL مع ALERT_WEBHOOK_SECRET." }, 400);
         }
-        await notify(env, [{ kind: "test", message: "هذا تنبيه تجريبي — الإشعارات تعمل." }]);
-        return json({ ok: true });
+        const spend = env.WALLET
+          ? await wallet(env, "__global__", { op: "g_state" }) : {};
+        const results = await notify(env, [{ kind: "test",
+          message: "هذا تنبيه تجريبي — قناة تنبيه رصيد المعالجة تعمل.",
+          balance_usd: spend.balance_usd ?? null }]);
+        if (!results.length || results.some((r) => !r.ok)) {
+          return json({ ok: false, results,
+            error: "فشل إرسال التنبيه التجريبي إلى قناة واحدة على الأقل." }, 502);
+        }
+        return json({ ok: true, results });
       }
 
       // إيقاف طارئ للخدمة المُدارة كلها (أو إعادتها).
@@ -2628,7 +2682,7 @@ async function route(request, env, ctx) {
         return json({
           codes: rows, managed_enabled: enabled, config, totals, spend,
           usage_totals: usageTotals(rows),
-          alerts_configured: Boolean(env.ALERT_NTFY_TOPIC || env.ALERT_WEBHOOK_URL),
+          alerts_configured: alertsConfigured(env),
           managed_ready: Boolean(env.WALLET && env.ANTHROPIC_API_KEY),
           units_per_minute: cfg.units_per_minute,
         });
