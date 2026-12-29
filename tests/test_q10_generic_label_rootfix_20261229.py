@@ -53,6 +53,7 @@ SENSITIVE = [
     ("Orin Lighthouse Keeper", ["Orin"]),
     ("Petra Quinn Locksmith", ["Petra", "Quinn"]),
     ("Orin Vale - Lighthouse Keeper", ["Orin", "Vale"]),
+    ("Greta Holmberg Set Designer", ["Greta", "Holmberg"]),
 ]
 
 CLEAN = [
@@ -116,6 +117,8 @@ CLEAN = [
     "عنوان الملتقى: التعليم الرقمي ومهارات الغد",
     "خطوة التسجيل - املأ النموذج أولا",
     "Forum Summary: Solar panels convert sunlight into clean electricity stored in large batteries for later use",
+    "مجموع الفحوص: ثماني عشرة عينة في المختبر",
+    "خطوة الحجز - وقع الاستمارة أولا",
 ]
 
 

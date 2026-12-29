@@ -795,6 +795,7 @@ def labelled_name_value_boxes(words) -> list:
         "اذكر عدد احسب حلل فسر علل برهن استنتج لخص طبق نفذ جرب لاحظ "
         "استمع شاهد انظر تأمل فكر شارك تعاون ساعد قدم اعرض ناقشوا "
         "املأ املئي عبئ عبئي سجل سجلي دون دوني ارفع ارفعي "
+        "وقع وقعي وقعوا احجز احجزي أكد أكدي ادفع ادفعي "
         "اكتبوا اقرؤوا راجعوا احفظوا اضغطوا اختاروا افتحوا أجيبوا جهز "
         "ضعوا صلوا حددوا قارنوا اشرحوا اذكروا احسبوا لخصوا").split()}
     _en_verbs = {norm(x) for x in (
@@ -940,7 +941,7 @@ def labelled_name_value_boxes(words) -> list:
             if len(cap_unknown) <= 1:
                 return False
         if label_norms & {"مجموع", "عدد", "total", "count"} and (
-                norms[0] in ("ست", "خمس", "ثلاث", "أربع", "سبع",
+                norms[0] in ("ست", "خمس", "ثلاث", "أربع", "سبع", "ثماني",
                              "ثمان", "تسع", "عشر", "عشرة", "عشرون",
                              "one", "two", "three", "four", "five",
                              "six", "seven", "eight", "nine", "ten",
@@ -1146,6 +1147,11 @@ def labelled_name_value_boxes(words) -> list:
                     boxes.extend(row)
                     continue
                 start = cap_unknown[0]
+                if start == 0 and len(cap_unknown) >= 2 and \
+                        cap_unknown[1] == 1 and len(tokens) >= 3:
+                    # «Greta Holmberg Set Designer» القيمة بادئة
+                    boxes.extend(row[:2])
+                    continue
                 if start == 0:
                     start = max(1, len(tokens) - 2)
                 boxes.extend(row[start:])
