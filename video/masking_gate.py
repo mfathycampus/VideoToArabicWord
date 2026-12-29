@@ -777,7 +777,7 @@ def labelled_name_value_boxes(words) -> list:
         "اشرح اشرحي ناقش لون لوني ضع ضعي صل حدد قارن رتب صنف عرف "
         "اذكر عدد احسب حلل فسر علل برهن استنتج لخص طبق نفذ جرب لاحظ "
         "استمع شاهد انظر تأمل فكر شارك تعاون ساعد قدم اعرض ناقشوا "
-        "اكتبوا اقرؤوا راجعوا احفظوا اضغطوا اختاروا افتحوا أجيبوا "
+        "اكتبوا اقرؤوا راجعوا احفظوا اضغطوا اختاروا افتحوا أجيبوا جهز "
         "ضعوا صلوا حددوا قارنوا اشرحوا اذكروا احسبوا لخصوا").split()}
     _en_verbs = {norm(x) for x in (
         "press review understand click open write choose read listen "
@@ -785,7 +785,7 @@ def labelled_name_value_boxes(words) -> list:
         "select enter type check compare match circle underline "
         "describe explain solve calculate find identify list draw "
         "color colour label sort arrange copy trace repeat practice "
-        "think look observe try use make take give put set add "
+        "think look observe try use make take give put set add bring "
         "subtract multiply divide count measure estimate predict").split()}
     _ar_common = {norm(x) for x in (
         "فهم النص تطبيقه عمليا جيدا التاريخ يوم الأحد الاثنين الثلاثاء "
@@ -841,7 +841,7 @@ def labelled_name_value_boxes(words) -> list:
         "english arabic science math mathematics history geography "
         "biology chemistry physics reading writing listening speaking "
         "first second third fourth fifth final last new old big small "
-        "long short high low fast slow strong weak hot cold calculator "
+        "long short high low fast slow strong weak hot cold forty eighty twenty thirty fifty sixty seventy ninety hundred thousand participants participant today tomorrow points point notebook theme climate farming effects effect attendance assessment discussion topic reminder bring calculator "
         "microsoft excel word powerpoint outlook teams zoom chrome edge "
         "firefox windows google drive gmail youtube whatsapp telegram "
         "photoshop illustrator autocad matlab spss moodle blackboard "
@@ -860,7 +860,7 @@ def labelled_name_value_boxes(words) -> list:
         "نوف سارة نورة هيا ريم لمى دانة جود لين تالا مريم فاطمة "
         "خديجة عائشة حصة منيرة الجوهرة العنود لطيفة شيخة موضي هيفاء "
         "سطام ناصر راشد حمد سعد مساعد مقرن متعب نواف فايز غازي "
-        "برهوم قسطنطين جورج ميشال أنطوان إلياس بطرس يوسف حنا").split()}
+        "برهوم قسطنطين جورج ميشال أنطوان إلياس بطرس يوسف حنا سالم هند رامي ليان رائد عمار وليد ماجد عمر يوسف طارق زياد").split()}
 
     def _bare(token):
         text = norm(token)
@@ -912,9 +912,21 @@ def labelled_name_value_boxes(words) -> list:
         en_toks = [t for t in toks
                    if norm(t) and norm(t)[0].isascii()
                    and norm(t)[0].isalpha()]
-        if en_toks and any(
-                str(t).strip(".,:;()[]|=-—–/>»•")[:1].isupper()
-                and not _is_common(t) for t in en_toks):
+        cap_unknown_en = [
+            t for t in en_toks
+            if str(t).strip(".,:;()[]«»")[:1].isupper()
+            and not _is_common(t)]
+        if cap_unknown_en:
+            # عنوان إنجليزي: كلمة كبيرة واحدة وبقية صغيرة معروفة
+            # («Climate effects on farming») نظيف لا اسم.
+            rest = [t for t in toks if t not in cap_unknown_en]
+            if len(cap_unknown_en) == 1 and rest and all(
+                    (_is_common(t) or norm(t) in
+                     {norm(x) for x in _AR_PREP_VALUE})
+                    and not str(t).strip(
+                        ".,:;()[]«»")[:1].isupper()
+                    for t in rest):
+                return False
             return True
         # نظيف صريح: كل الكلمات معروفة/موضوع/تاريخ/عدد، أو
         # حرف جر مع كلمات معروفة، أو أغلبية معروفة بلا علامة اسم
@@ -966,6 +978,7 @@ def labelled_name_value_boxes(words) -> list:
             continue
         # أول فاصل: مستقل أو ملتصق بنهاية/داخل توكن
         split = None          # (left_end, right_start, attached_end)
+        split_done = False
         for i, t in enumerate(tokens):
             stripped = t.strip()
             if stripped and all(c in _seps + "()[]" for c in stripped):
@@ -990,11 +1003,11 @@ def labelled_name_value_boxes(words) -> list:
                     boxes.extend(row[i:])
                 elif _value_sensitive(tokens[:i] + [head]):
                     boxes.extend(row[:i + 1])
-                split = "done"
+                split_done = True
                 break
             split = (i + 1, i + 1, True)
             break
-        if split == "done":
+        if split_done:
             continue
         if split is None:
             # بلا فاصل: لاحقة اسم بلقب عائلة أو كلمات إنجليزية
@@ -1022,6 +1035,21 @@ def labelled_name_value_boxes(words) -> list:
                     start -= 1
                 if _value_sensitive(tokens[start:]):
                     boxes.extend(row[start:])
+                continue
+            # قيمة عربية بلا فاصل: اسم أول أخيرًا بعد وسم معرّف
+            # («بواب العمارة سالم») أو أولًا قبل وسم معرّف
+            # («هند القاسم مصممة الأزياء»).
+            if len(tokens) >= 3 and norm(tokens[-1]) in _ar_first \
+                    and any(norm(t).startswith("ال")
+                            for t in tokens[:-1]):
+                boxes.extend(row[-1:])
+                continue
+            if len(tokens) >= 4 and norm(tokens[0]) in _ar_first \
+                    and norm(tokens[1]).startswith("ال") \
+                    and not _is_common(tokens[1]) \
+                    and any(norm(t).startswith("ال")
+                            for t in tokens[2:]):
+                boxes.extend(row[:2])
                 continue
             cap_unknown = [
                 i for i, t in enumerate(tokens)
@@ -1100,14 +1128,19 @@ def labelled_name_value_boxes(words) -> list:
                 for t in segment)
         # جهة علامة الاسم الأقوى هي القيمة («نوف الشمري -
         # مشرفة الرحلة»)، وعند التعادل القيمة يمين الفاصل.
-        if left_sensitive and _marker_score(left) > \
-                _marker_score(right):
+        if left_sensitive and _marker_score(left) >= 2 and \
+                _marker_score(left) > _marker_score(right):
             boxes.extend(row[:left_end])
+        elif right_sensitive and left_sensitive and \
+                _marker_score(left) == _marker_score(right) == 0:
+            # جهتان مجهولتان بلا علامة: fail-closed للجهتين
+            boxes.extend(row[:left_end])
+            boxes.extend(row[right_start:right_end])
         elif right_sensitive and not (
                 len(right) == 1 and len(left) >= 2 and left_sensitive
                 and not any(c.isdigit() for c in right[0])):
             boxes.extend(row[right_start:right_end])
-        elif left_sensitive:
+        elif left_sensitive and _marker_score(left) >= 2:
             boxes.extend(row[:left_end])
     # إزالة تكرار بصندوق الموقع
     seen, unique = set(), []

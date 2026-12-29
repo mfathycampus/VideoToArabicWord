@@ -46,6 +46,8 @@ SENSITIVE = [
     ("سطام العنزي حارس البوابة", ["سطام", "العنزي"]),
     ("نوف الشمري - مشرفة الرحلة", ["نوف", "الشمري"]),
     ("Zorvan Kelmit - Usher", ["Zorvan", "Kelmit"]),
+    ("بواب العمارة سالم", ["سالم"]),
+    ("هند القاسم مصممة الأزياء", ["هند", "القاسم"]),
 ]
 
 CLEAN = [
@@ -73,6 +75,14 @@ CLEAN = [
     "Score: 95 out of 100",
     "الصفحة: 42",
     "Page: 42",
+    "Discussion Topic: Climate effects on farming",
+    "Total Attendance: Forty participants today",
+    "Assessment Result: Eighty eight points",
+    "خطوة التحضير - جهز الأدوات أولا",
+    "Unit Theme = Water and energy",
+    "تاريخ الانطلاق | أول الشهر القادم",
+    "Class Size (Twenty four students)",
+    "Reminder: Bring your notebook tomorrow",
 ]
 
 
