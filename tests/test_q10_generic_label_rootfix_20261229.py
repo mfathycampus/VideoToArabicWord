@@ -107,6 +107,12 @@ CLEAN = [
     "مجموع الحصص: خمس عشرة حصة في الفصل",
     "Lesson Count: Fifteen lessons in the term",
     "محور النقاش = الطاقة وأثرها على البيئة",
+    "عنوان الندوة: المدن الذكية ومستقبل النقل",
+    "Seminar Title: Smart cities and future transport",
+    "مجموع الجلسات: ست عشرة جلسة في المؤتمر",
+    "محور الندوة = النقل وأثره على المدن",
+    "Seminar Focus = Transport and its effect on cities",
+    "Seminar Topic | Cities and transport around us",
 ]
 
 

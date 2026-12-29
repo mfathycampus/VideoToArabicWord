@@ -896,7 +896,7 @@ def labelled_name_value_boxes(words) -> list:
         return (text.startswith("ال") and text.endswith("ي")
                 and len(text) >= 5 and not _is_common(token))
 
-    def _value_sensitive(tokens):
+    def _value_sensitive(tokens, label_tokens=()):
         toks = [t for t in tokens if any(c.isalnum() for c in t)]
         if not toks:
             return False
@@ -924,6 +924,35 @@ def labelled_name_value_boxes(words) -> list:
         # («خمس عشرة حصة في الفصل» حصة كلمة لا اسم هنا).
         if all(_is_common(t) or norm(t) in
                {norm(x) for x in _AR_PREP_VALUE} for t in toks):
+            return False
+        # دلالة الوسم: وسم موضوع/عنوان قيمته عنوان لا اسم،
+        # ووسم عدد قيمته عدد مكتوب — قاعدة لا قائمة مفردات.
+        label_norms = {norm(t) for t in label_tokens}
+        topic_label = bool(label_norms & {
+            "عنوان", "محور", "موضوع", "فكرة", "ملخص", "شرح", "ندوة",
+            "الندوة", "ورشة", "محاضرة", "جلسة", "نقاش", "title",
+            "topic", "theme", "focus", "heading", "summary",
+            "discussion", "seminar", "workshop", "lecture",
+            "session", "overview", "introduction"})
+        if topic_label and not any(
+                norm(t) in _ar_first for t in toks):
+            cap_unknown = [
+                t for t in toks
+                if str(t).strip(".,:;()[]«»")[:1].isupper()
+                and norm(t) and norm(t)[0].isascii()
+                and not _is_common(t)]
+            if len(cap_unknown) <= 1:
+                return False
+        if label_norms & {"مجموع", "عدد", "total", "count"} and (
+                norms[0] in ("ست", "خمس", "ثلاث", "أربع", "سبع",
+                             "ثمان", "تسع", "عشر", "عشرة", "عشرون",
+                             "one", "two", "three", "four", "five",
+                             "six", "seven", "eight", "nine", "ten",
+                             "eleven", "twelve", "thirteen",
+                             "fourteen", "fifteen", "sixteen",
+                             "seventeen", "eighteen", "nineteen",
+                             "twenty", "thirty", "forty", "fifty")
+                or norms[0].isdigit()):
             return False
         if norms[0] in _ar_first:
             return True
@@ -1002,7 +1031,7 @@ def labelled_name_value_boxes(words) -> list:
                 inside.append(tokens[j])
                 if ")" in tokens[j] or "]" in tokens[j]:
                     break
-            if _value_sensitive(inside):
+            if _value_sensitive(inside, tokens[:bracket_at]):
                 boxes.extend(row[bracket_at:bracket_at + len(inside)])
             continue
         # أول فاصل: مستقل أو ملتصق بنهاية/داخل توكن
@@ -1028,7 +1057,7 @@ def labelled_name_value_boxes(words) -> list:
                 continue
             if tail.strip(".,:;()[]"):
                 # «Barber:Zorvan» قيمة تبدأ داخل التوكن نفسه
-                if _value_sensitive([tail] + tokens[i + 1:]):
+                if _value_sensitive([tail] + tokens[i + 1:], tokens[:i] + [head]):
                     boxes.extend(row[i:])
                 elif _value_sensitive(tokens[:i] + [head]):
                     boxes.extend(row[:i + 1])
@@ -1138,15 +1167,15 @@ def labelled_name_value_boxes(words) -> list:
             elif row_index + 1 < len(rows):
                 nxt = rows[row_index + 1]
                 nxt_tokens = [str(w.get("text", "")) for w in nxt]
-                if _value_sensitive(nxt_tokens) and not any(
+                if _value_sensitive(nxt_tokens, left) and not any(
                         norm(t) in _ar_verbs or norm(t) in _en_verbs
                         for t in nxt_tokens[:1]):
                     boxes.extend(nxt)
             continue
         if not left:
             continue
-        right_sensitive = _value_sensitive(right)
-        left_sensitive = _value_sensitive(left)
+        right_sensitive = _value_sensitive(right, left)
+        left_sensitive = _value_sensitive(left, right)
         # حماية حبر الجيران: ذيل كلمات نظيفة معروفة بعد الاسم
         # («Test Person Photosynthesis Chapter Five») لا يُبتلع،
         # بلا سقف على كلمات الاسم المجهولة نفسها.
@@ -1174,7 +1203,10 @@ def labelled_name_value_boxes(words) -> list:
         # جهة علامة الاسم الأقوى هي القيمة («نوف الشمري -
         # مشرفة الرحلة»)، وعند التعادل القيمة يمين الفاصل.
         if left_sensitive and _marker_score(left) >= 2 and \
-                _marker_score(left) > _marker_score(right):
+                _marker_score(left) > _marker_score(right) and (
+                right_sensitive or any(
+                    _is_surname(t) or norm(t) in _ar_first
+                    for t in left)):
             boxes.extend(row[:left_end])
         elif right_sensitive and left_sensitive and \
                 _marker_score(left) == _marker_score(right):
@@ -1185,7 +1217,12 @@ def labelled_name_value_boxes(words) -> list:
                 len(right) == 1 and len(left) >= 2 and left_sensitive
                 and not any(c.isdigit() for c in right[0])):
             boxes.extend(row[right_start:right_end])
-        elif left_sensitive and _marker_score(left) >= 2:
+        elif left_sensitive and _marker_score(left) >= 2 and not (
+                {norm(t) for t in left} & {
+                    "seminar", "focus", "topic", "title", "theme",
+                    "heading", "summary", "discussion", "workshop",
+                    "lecture", "session", "عنوان", "محور", "موضوع",
+                    "ندوة", "الندوة", "ورشة", "محاضرة"}):
             boxes.extend(row[:left_end])
     # إزالة تكرار بصندوق الموقع
     seen, unique = set(), []
