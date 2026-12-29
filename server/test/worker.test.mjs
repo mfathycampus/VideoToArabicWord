@@ -1347,3 +1347,50 @@ test("رصيد كسره طويل يُعرض مقربًا للأسفل لا مض�
   const reply = await messages(env, code);
   assert.equal(reply.headers.get("x-maeen-credit-minutes"), "9.99");
 });
+
+// D-450: حدّا رصيد 10/5 وبريد webhook بسرّ مشترك، بلا نداء معالجة.
+test("تنبيه رصيد: تحذير عند 10 وحرج عند 5 مرة يوميًا لكل نوع", async () => {
+  const env = makeEnv();
+  await walletOp(env, "__global__", { op: "g_set_balance", balance_usd: 9.9 });
+  let r = await walletOp(env, "__global__", { op: "g_record", usd: 0,
+    month: "2026-12", day: "2026-12-30",
+    balance_warn_usd: 10, balance_critical_usd: 5, monthly_cap_usd: 0 });
+  assert.deepEqual(r.alerts.map((a) => [a.kind, a.threshold_usd]),
+    [["balance_warn", 10]]);
+  r = await walletOp(env, "__global__", { op: "g_record", usd: 0,
+    month: "2026-12", day: "2026-12-30",
+    balance_warn_usd: 10, balance_critical_usd: 5, monthly_cap_usd: 0 });
+  assert.equal(r.alerts.length, 1);  // بلا تأكيد تسليم يُعاد في النداء التالي
+  await walletOp(env, "__global__",
+    { op: "g_alerts_sent", keys: ["balance_warn"], day: "2026-12-30" });
+  r = await walletOp(env, "__global__", { op: "g_record", usd: 0,
+    month: "2026-12", day: "2026-12-30",
+    balance_warn_usd: 10, balance_critical_usd: 5, monthly_cap_usd: 0 });
+  assert.deepEqual(r.alerts, []);  // dedupe بعد التسليم المؤكد فقط
+  await walletOp(env, "__global__", { op: "g_set_balance", balance_usd: 4.76 });
+  r = await walletOp(env, "__global__", { op: "g_record", usd: 0,
+    month: "2026-12", day: "2026-12-30",
+    balance_warn_usd: 10, balance_critical_usd: 5, monthly_cap_usd: 0 });
+  assert.deepEqual(r.alerts.map((a) => [a.kind, a.balance_usd, a.threshold_usd]),
+    [["balance_critical", 4.76, 5]]);
+});
+
+test("test-alert يرسل webhook بسرّ وحمولة رصيد ويفشل صراحة بلا سرّ", async () => {
+  const env = makeEnv({ ALERT_WEBHOOK_URL: "https://mos.test/api/v1/webhooks/balance-alert",
+                        ALERT_WEBHOOK_SECRET: "shared-test-secret" });
+  await walletOp(env, "__global__", { op: "g_set_balance", balance_usd: 24.76 });
+  let sent = null;
+  globalThis.fetch = async (url, init) => {
+    sent = { url, headers: init.headers, body: JSON.parse(init.body) };
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  const ok = await call(env, "POST", "/admin/test-alert", { admin: true, body: {} });
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(sent.headers["x-alert-secret"], "shared-test-secret");
+  assert.equal(sent.body.kind, "test");
+  assert.equal(sent.body.balance_usd, 24.76);
+
+  const bare = makeEnv({ ALERT_WEBHOOK_URL: "https://mos.test/hook" });
+  const denied = await call(bare, "POST", "/admin/test-alert", { admin: true, body: {} });
+  assert.equal(denied.status, 400);
+});

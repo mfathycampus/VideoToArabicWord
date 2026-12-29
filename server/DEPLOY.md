@@ -44,11 +44,16 @@ node --test test/worker.test.mjs
 `tools/push_managed_key.py` أو `npx wrangler secret put`.
 
 ## التنبيهات وسقف الإنفاق
-1. ثبّت تطبيق **ntfy** على جوالك واشترك بموضوع سرّي طويل (مثل `maeen-xxxxxxxx`).
-2. من مجلد `server`:  `npx wrangler secret put ALERT_NTFY_TOPIC` والصق اسم الموضوع.
-3. في `/admin` (بطاقة التسعير): اكتب **رصيد Anthropic الآن** بالدولار، و**نبّهني عند** ($5)، و**سقف الإنفاق الشهري**.
-   اضغط «حفظ» ثم «اختبار التنبيه». حدّث الرصيد كلما شحنت حسابك.
-4. التنبيهات: الرصيد ≤ الحدّ، 80٪ من السقف، بلوغ السقف (تتوقف الخدمة تلقائيًّا)، استهلاك شاذّ لكود. مرة يوميًّا لكل نوع.
+قناة البريد المعتمدة: هذا الخادم ← webhook في Marketing OS ← Zoho SMTP ← `hello@getmaeen.com`.
+1. ولّد سرًّا مشتركًا طويلًا. في Marketing OS اضبط `BALANCE_ALERT_SECRET_HASH` بقيمة SHA-256 hex للسر فقط،
+   و`SMTP_USERNAME`/`SMTP_PASSWORD` (كلمة مرور تطبيق Zoho) و`BALANCE_ALERT_RECIPIENT=hello@getmaeen.com`.
+2. من مجلد `server`: `npx wrangler secret put ALERT_WEBHOOK_URL` بالقيمة
+   `https://marketing.getmaeen.com/api/v1/webhooks/balance-alert`، ثم
+   `npx wrangler secret put ALERT_WEBHOOK_SECRET` بالسر الخام نفسه. لا تعرض القيم في سجل أو محادثة.
+3. اختياريًا ntfy: ثبّت التطبيق واشترك بموضوع سرّي، ثم `npx wrangler secret put ALERT_NTFY_TOPIC`.
+4. في `/admin` (بطاقة التسعير): اكتب **رصيد Anthropic الآن** بالدولار، وحدّي التنبيه **10** والحرج **5**،
+   و**سقف الإنفاق الشهري**. اضغط «حفظ» ثم «اختبار التنبيه» وتحقق من وصول البريد فعليًا. حدّث الرصيد كلما شحنت.
+5. التنبيهات: تحذير عند الرصيد ≤10، حرج عند ≤5، 80٪ من السقف، بلوغ السقف، استهلاك شاذّ. مرة يوميًّا لكل نوع.
 
 تتبّع الرصيد تقديري (يخصم تكلفة كل نداء من الرقم الذي تدخله)، فصحّحه من لوحة Anthropic أحيانًا.
 
