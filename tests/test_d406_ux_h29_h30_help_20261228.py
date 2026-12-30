@@ -199,5 +199,6 @@ def test_help_entry_visible_in_sidebar(qapp, monkeypatch, tmp_path):
     qapp.processEvents()
     button = window.help_button
     assert button.isVisible()
-    assert "مساعدة" in button.text() and "حول" in button.text()
+    assert "المساعدة والدعم" in button.text()
+    assert button.accessibleName() == "المساعدة والدعم وحول معين"
     window.close()

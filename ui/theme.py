@@ -39,6 +39,8 @@ ACCENT_TINT = "#E3F2EF"
 ACCENT_TINT_SOFT = "#F0F7F5"
 SIDEBAR = "#082420"
 SIDEBAR_HOVER = "#0E3831"
+SIDEBAR_BORDER = "#1D4A42"
+SIDEBAR_PRESSED = "#123F37"
 
 #: ألوان فوق الأرضيّة الداكنة — شريط الترويسة أرضيّته ``INK`` نفسه.
 #: وجودها هنا سببه عطلٌ رآه المستخدم: الشعار كان يُرسم بـ``INK`` فوق
@@ -109,6 +111,24 @@ def stylesheet() -> str:
     #sidebar QLabel {{ background: transparent; color: {ON_INK}; }}
     #sidebarTagline {{ color: {ON_INK_MUTED}; font-size: 12px; }}
     #sidebarFoot {{ color: {ON_INK_FAINT}; font-size: 12px; }}
+    #sidebarStatusCard {{
+        background: {SIDEBAR_HOVER}; border: 1px solid {SIDEBAR_BORDER};
+        border-radius: 14px;
+    }}
+    #sidebarStatusTitle {{ color: {ON_INK}; font-size: 13px; font-weight: 800; }}
+    #sidebarDivider {{ background: {SIDEBAR_BORDER}; border: 0; max-height: 1px; }}
+    QPushButton[sidebarAction="true"] {{
+        background: transparent; border: 0; border-radius: 12px;
+        color: {ON_INK}; font-size: 14px; font-weight: 700;
+        text-align: right; padding: 8px 14px; min-height: 20px;
+    }}
+    QPushButton[sidebarAction="true"]:hover {{
+        background: {SIDEBAR_HOVER}; color: {ON_INK};
+    }}
+    QPushButton[sidebarAction="true"]:focus {{
+        border: 2px solid {ACCENT_LIGHT}; padding: 6px 12px;
+    }}
+    QPushButton[sidebarAction="true"]:pressed {{ background: {SIDEBAR_PRESSED}; }}
     QPushButton[nav="true"] {{
         background: transparent; border: 0; border-radius: 12px;
         color: {ON_INK_MUTED}; font-size: 14px; font-weight: 600;
