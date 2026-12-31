@@ -1,3 +1,7 @@
+## 1.30.47 — إصدار تلقائي (2027-01-01)
+
+- D-474 start button visible and clear services; signed Windows release
+
 ## 1.30.46 — إصدار موقّع (2026-12-31)
 
 - Signed Windows release (Certum code signing)
