@@ -3,8 +3,10 @@
 Q10 على v1.30.33: «Instructor: Test Person» عند 00:25 و
 «ID: 1000000000» عند 00:53 خرجا ظاهرين، وB1: «سات» في ocr_text
 بمجلد العميل. البوابة: فحص OCR أخير على اللقطة النهائية بعد
-التمويه، تسريب واحد يمنع المخرج كله مسميًا اللقطة والسبب دون
-إعادة نشر القيمة، ونظيف يمر، وocr_text منقّى.
+التمويه، ونظيف يمر، وocr_text منقّى. منع المخرج كله كان
+الافتراضي حتى D-476 (2027-01-01): صار الاسترداد إعادة تمويه
+أقوى وتحقق ثم حجب اللقطة وحدها، والصرامة on_hit="raise"
+صريحة — اختباراتها هنا وفي test_d476.
 """
 from __future__ import annotations
 
@@ -96,7 +98,7 @@ def test_gate_scan_clean_slide_passes():
         "المقدمة سات")}
 
 
-# ------------------------------------------------------- منع المخرج كله
+# ------------------------------------- منع الكل بصرامة صريحة D-476
 def test_gate_blocks_whole_output_naming_frame_and_reason(tmp_path):
     from core.exceptions import MaskingGateError
     from video.masking_gate import verify_final_frames
@@ -104,7 +106,7 @@ def test_gate_blocks_whole_output_naming_frame_and_reason(tmp_path):
     frame = _frame(tmp_path, timestamp=25.0)
     with pytest.raises(MaskingGateError) as caught:
         verify_final_frames(
-            [frame], tmp_path,
+            [frame], tmp_path, on_hit="raise",
             ocr_fn=_ocr_returning("Instructor: Test Person"))
     message = str(caught.value)
     assert "keyframe_0007.jpg" in message      # اللقطة مسماة
@@ -120,7 +122,7 @@ def test_gate_blocks_id_leak_without_republishing_value(tmp_path):
     frame = _frame(tmp_path, name="keyframe_0019.jpg", timestamp=53.0)
     with pytest.raises(MaskingGateError) as caught:
         verify_final_frames(
-            [frame], tmp_path,
+            [frame], tmp_path, on_hit="raise",
             ocr_fn=_ocr_returning("ID: 1000000000"))
     message = str(caught.value)
     assert "keyframe_0019.jpg" in message
@@ -141,14 +143,15 @@ def test_gate_clean_frame_passes_and_stamps_checksum(tmp_path):
     assert verify_final_frames(
         [frame], tmp_path,
         ocr_fn=_ocr_returning("Instructor: Test Person")) == 0
-    # تغيّر البايتات يبطل الختم فيُعاد الفحص ويُمنع التسريب.
+    # تغيّر البايتات يبطل الختم فيُعاد الفحص ويُمنع التسريب
+    # بصرامة صريحة (الافتراضي D-476 حجب اللقطة وحدها).
     Image.new("RGB", (320, 180), (10, 10, 10)).save(
         tmp_path / frame.filename)
     from core.exceptions import MaskingGateError
 
     with pytest.raises(MaskingGateError):
         verify_final_frames(
-            [frame], tmp_path,
+            [frame], tmp_path, on_hit="raise",
             ocr_fn=_ocr_returning("Instructor: Test Person"))
 
 

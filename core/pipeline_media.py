@@ -827,8 +827,9 @@ class MediaStagesMixin:
                     kf.redaction_algorithm = ""
         # بوابة التمويه الصلبة (2026-12-28): تنقية ocr_text بالكاشف
         # نفسه قبل حفظه بمجلد العميل (B1 «سات»)، ثم فحص OCR أخير
-        # على بايتات كل لقطة خارجة بعد تمويهها — تسريب واحد يمنع
-        # خروج المخرج كله مسميًا اللقطة والسبب (Q10). البوابة على
+        # على بايتات كل لقطة خارجة بعد تمويهها — تسريب يُصلح
+        # بإعادة تمويه أقوى وتحقق أو تُحجب لقطته وحدها (D-476).
+        # البوابة على
         # وعد إخفاء الأسماء؛ إطفاؤه صراحةً اختيار المستخدم إظهارها.
         from video.masking_gate import sanitize_ocr_text
 
@@ -849,15 +850,34 @@ class MediaStagesMixin:
                 exit_bound, images_dir,
                 cancel_check=cancel_token.raise_if_cancelled,
                 known_readings=final_readings)
+            blocked_kinds = {id(kf): kinds
+                             for kf, kinds in checked.blocked}
             for kf in checked.withheld:
-                if "masking_gate_unreadable" not in kf.sensitive:
-                    kf.sensitive = list(kf.sensitive) + [
-                        "masking_gate_unreadable"]
+                # D-476: المحجوبة وحدها fail-closed بسبب مسمى؛
+                # باقي المخرج يمر ولا تسقط المعالجة كلها.
+                kinds = blocked_kinds.get(id(kf), ("ocr_failed",))
+                tag = ("masking_gate_unreadable"
+                       if kinds == ("ocr_failed",)
+                       else "masking_gate")
+                if tag not in kf.sensitive:
+                    kf.sensitive = list(kf.sensitive) + [tag]
                 kf.redaction_failed = True
+                logger.warning(
+                    "بوابة التمويه: حُجبت %s وحدها عن المخرج (%s) "
+                    "ومرّ باقي المعالجة.", kf.filename,
+                    ", ".join(kinds))
+            if checked.repaired:
+                logger.warning(
+                    "بوابة التمويه: أُعيد تمويه %d لقطة أقوى "
+                    "وأُعيد التحقق منها فنظفت: %s",
+                    len(checked.repaired),
+                    "، ".join(kf.filename
+                              for kf in checked.repaired))
             if checked:
                 logger.info(
                     f"بوابة التمويه: فُحصت {checked} لقطة نهائية "
-                    "بعد التمويه وخلت من اسم/رقم/بريد/هاتف حساس.")
+                    f"بعد التمويه؛ محجوبة وحدها {len(checked.withheld)}"
+                    f" ومصلحة بإعادة تمويه {len(checked.repaired)}.")
         if not self.config.frames.enable_ocr:
             # D-234 (T-60 على v1.30.29): مفتاح OCR مطفأً كان بلا أثر
             # — القراءة تجري لفحص الخصوصية/الصياغة فيبقى نصّها

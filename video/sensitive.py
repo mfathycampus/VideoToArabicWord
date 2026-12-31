@@ -221,6 +221,40 @@ def _same_visual_row(first: dict, second: dict) -> bool:
     ) <= 0.6 * max(height_a, height_b)
 
 
+def _is_ruler_sequence(group: list[dict], texts: list[str]) -> bool:
+    """مسطرة/محور أرقام متدرجة بانتظام — ليست هوية مجمّعة (D-476).
+
+    لقطة Canva الفعلية 2027-01-01: مسطرة أفقية «0 100 200 300
+    400 500» في صف بصري واحد جُمعت 16 خانة فصارت «رقمًا موسومًا»
+    ومنعت المخرج كله E8003 وهي نظيفة. المسطرة تُعرف باجتماع:
+    أربع مجموعات فأكثر، قيم قصيرة (≤4 خانات) تتدرج بخطوة ثابتة
+    ≥10 صعودًا أو هبوطًا، ومراكز متباعدة بانتظام على الصف نفسه.
+    هوية/هاتف/بطاقة مجمّعة لا تتدرج حسابيًا بانتظام مكاني معًا؛
+    وبلا إحداثيات لا إعفاء (fail-closed كما كان).
+    """
+    if len(group) < 4 or any(not t.isdigit() or len(t) > 4
+                             for t in texts):
+        return False
+    values = [int(t) for t in texts]
+    steps = [b - a for a, b in zip(values, values[1:])]
+    if not steps or len(set(steps)) != 1 or abs(steps[0]) < 10:
+        return False
+    try:
+        centres = [float(w["left"]) + float(w["width"]) / 2
+                   for w in group]
+    except (KeyError, TypeError, ValueError):
+        return False
+    gaps = [abs(b - a) for a, b in zip(centres, centres[1:])]
+    if not gaps or min(gaps) <= 0:
+        return False
+    # المراكز رتيبة الاتجاه (مسطرة RTL تُقرأ عكس اتجاهها المكاني)
+    # والتباعد منتظم تقريبًا كما في المساطر والمحاور.
+    deltas = [b - a for a, b in zip(centres, centres[1:])]
+    if not (all(d > 0 for d in deltas) or all(d < 0 for d in deltas)):
+        return False
+    return max(gaps) <= 1.6 * min(gaps)
+
+
 def _extra_sensitive(items: list[dict]) -> list[tuple[str, list[dict]]]:
     """هاتف/بطاقة/IBAN مفرّقة، أسرار، OTP بسياق، بريد قسّمه OCR."""
     found: list[tuple[str, list[dict]]] = []
@@ -290,6 +324,11 @@ def _extra_sensitive(items: list[dict]) -> list[tuple[str, list[dict]]]:
                                 if _digits(t) == 4)
         limit = 34 if iban or four_digit_groups >= 5 else 19
         if len(group) >= 2 and 9 <= digits <= limit:
+            if _is_ruler_sequence(group, texts[index:stop]):
+                # مسطرة/محور متدرج بانتظام (D-476): أرقام واجهة
+                # نظيفة لا هوية مجمّعة، فلا طمس ولا منع مخرج.
+                index = stop
+                continue
             found.append(("grouped_id", group))
             index = stop
         else:
