@@ -379,9 +379,9 @@ def _sensitive_row_boxes(words) -> list:
     for items in rows.values():
         row_text = " ".join(item[4] for item in items)
         # سطر بلا كشف نصي وحده قد يحمل هوية مجمّعة بمواضعها.
-        row_words = [{"text": t, "left": l, "top": tp, "width": w,
+        row_words = [{"text": t, "left": lf, "top": tp, "width": w,
                       "height": h, "line": (0, 0, 0)}
-                     for l, tp, w, h, t in items]
+                     for lf, tp, w, h, t in items]
         if not scan_final_text(row_text, row_words):
             continue
         left = min(i[0] for i in items); top = min(i[1] for i in items)
