@@ -271,10 +271,12 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
             rows.setdefault(word.get("line"), []).append(
                 _clean(str(word.get("text", ""))))
         row_segments = [" ".join(row) for row in rows.values() if row]
-    # هندسة الكلمات هي المرجع متى وُجدت: نص OCR المضغوط سطرًا
-    # واحدًا يضم مناطق منفصلة فيصنع هاتفًا/وسمًا وهميًا (D-476).
-    segments = [_strip_ruler_runs(segment)
-                for segment in (row_segments or body_lines)]
+    # صفوف الكلمات وسطور النص معًا بعد تجريد المسطرة: هاتف في
+    # نص OCR وحده بلا كلمة مقابلة لا يفلت، ومسطرة مضغوطة سطرًا
+    # واحدًا لا تصنع هاتفًا وهميًا (D-476).
+    segments = list(dict.fromkeys(
+        _strip_ruler_runs(segment)
+        for segment in row_segments + body_lines))
     haystack = "\n".join(body_lines + row_segments)
 
     if _EMAIL.search(haystack):
