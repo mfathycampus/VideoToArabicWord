@@ -281,7 +281,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         # الإعدادات، وأسماء العناصر لم تتغيّر.
         root = QWidget()
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(20, 4, 20, 28)
+        layout.setContentsMargins(20, 4, 20, 12)
         layout.setSpacing(20)
         settings_root = QWidget()
         settings_layout = QVBoxLayout(settings_root)
@@ -336,6 +336,9 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         content_layout.setSpacing(0)
         content_layout.addWidget(self._build_header())
         content_layout.addWidget(self.pages, 1)
+        # D-474: شريط بدء ثابت خارج منطقة التمرير — زر المعالجة ظاهر
+        # دائمًا في الرئيسية بلا نزول، ويختفي في الإعدادات.
+        content_layout.addWidget(self.sticky_action_bar)
         shell_layout.addWidget(content, 1)
         self.setCentralWidget(shell)
         self.show_page(0)
@@ -355,8 +358,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         card.setObjectName("card")
         theme.shadow(card)
         box = QVBoxLayout(card)
-        box.setContentsMargins(24, 24, 24, 24)
-        box.setSpacing(16)
+        box.setContentsMargins(24, 14, 24, 14)
+        box.setSpacing(10)
 
         title = QLabel(APP_SLOGAN)
         title.setObjectName("heroTitle")
@@ -366,15 +369,18 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             "يصير دليلًا مرقّمًا بلقطات وخطوات، وبطاقات وشرائح وصيغًا "
             "متعددة، والمعالجة على جهازك.")
         subtitle.setObjectName("heroSubtitle")
-        _shrinkable(subtitle)
+        subtitle.setWordWrap(True)
+        subtitle.setMinimumWidth(0)
+        subtitle.setSizePolicy(QSizePolicy.Policy.Expanding,
+                               QSizePolicy.Policy.Preferred)
         box.addWidget(subtitle)
 
         # منطقة الاختيار: إطار متقطّع كبير، اسم الملف وزر الاختيار.
         drop = QFrame()
         drop.setObjectName("dropZone")
         drop_layout = QVBoxLayout(drop)
-        drop_layout.setContentsMargins(24, 24, 24, 24)
-        drop_layout.setSpacing(12)
+        drop_layout.setContentsMargins(24, 14, 24, 14)
+        drop_layout.setSpacing(8)
         drop_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.file_label = QLabel("لم يُختَر ملف بعد")
         self.file_label.setObjectName("fileName")
@@ -384,6 +390,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         hint = QLabel("ابدأ باختيار فيديو شرح أو اجتماع")
         hint.setObjectName("fileHint")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.file_hint = hint
         drop_layout.addWidget(hint)
         browse = QPushButton("اختيار فيديو…")
         browse.setProperty("primary", "true")
@@ -408,18 +415,18 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         box.addWidget(drop)
 
         # مصادر بديلة كبطاقات هادئة.
-        browse_audio = QPushButton("ملف صوتي\nمحاضرة أو مقابلة")
+        browse_audio = QPushButton("ملف صوتي\nمحاضرة أو مقابلة\nمنظومة معرفية بلا لقطات\nابدأ الخدمة")
         browse_audio.setToolTip(
             "يقبل أي امتداد صوتي يفكّه ffmpeg — mp3، m4a، wav، flac، opus…\n"
             "المخرج منظومة معرفية منسّقة بالكامل بلا لقطات شاشة.")
         browse_audio.clicked.connect(self.choose_audio_file)
-        browse_folder = QPushButton("مجلد كامل\nملفات الوسائط تباعًا")
+        browse_folder = QPushButton("مجلد كامل\nملفات وسائط تباعًا\nكل ملف واحدًا بعد الآخر\nابدأ الخدمة")
         browse_folder.setToolTip(
             "يعالج كل ملفات الوسائط في مجلد، واحدًا تلو الآخر.\n"
             "فشل ملف لا يوقف البقية.")
         browse_folder.clicked.connect(self.choose_folder)
         self.batch_button = browse_folder
-        self.record_button = QPushButton("تسجيل الشاشة\nشرح أو اجتماع مباشر")
+        self.record_button = QPushButton("تسجيل الشاشة\nشرح أو اجتماع مباشر\nيسجّل ثم يعالج التسجيل\nابدأ الخدمة")
         self.record_button.setToolTip(
             "يسجّل شاشتك وصوت الجهاز والميكروفون أثناء أي شرح أو اجتماع "
             "(Teams أو Zoom أو Meet أو بدونها)، ثم يعالج التسجيل كأي فيديو.\n"
@@ -432,7 +439,7 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 or "تسجيل الشاشة معطّل.")
         from screenguide import screen_guide_supported
         self.screen_guide_button = QPushButton(
-            "سجّلني — دليل خطوة بخطوة\nكل نقرة في أي برنامج تصبح خطوة مرقّمة بصورتها، بلا فيديو")
+            "سجّلني: دليل خطوة بخطوة\nكل نقرة تصبح خطوة مرقّمة بصورتها في دليل جاهز\nابدأ الخدمة")
         self.screen_guide_button.setToolTip(
             "تنفّذ الإجراء بنفسك في أي برنامج، وكل نقرة تصبح خطوة مرقّمة بصورتها،\n"
             "ثم يُكتب دليل مصوّر (Word وPDF وصفحة ويب) وإنفوجرافيك لكل إجراء.\n"
@@ -448,28 +455,57 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         for btn in (browse_audio, browse_folder, self.record_button):
             btn.setProperty("sourceCard", "true")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.screen_guide_button.setProperty("featured", "true")
         self.screen_guide_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.screen_guide_button.setLayoutDirection(
+            Qt.LayoutDirection.RightToLeft)
+        services_head = QHBoxLayout()
+        services_head.setSpacing(12)
+        services_title = QLabel("أو اختر خدمة أخرى")
+        services_title.setObjectName("sectionTitle")
+        services_head.addWidget(services_title)
+        services_hint = QLabel("اضغط أي خدمة لتبدأ مباشرة")
+        services_hint.setObjectName("sectionHint")
+        services_head.addWidget(services_hint)
+        services_head.addStretch(1)
+        box.addLayout(services_head)
+        for btn in (browse_audio, browse_folder, self.record_button,
+                    self.screen_guide_button):
+            btn.setMinimumHeight(74)
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored,
+                              QSizePolicy.Policy.Preferred)
         alt = QGridLayout()
         alt.setSpacing(12)
         for i, btn in enumerate((browse_audio, browse_folder,
                                  self.record_button)):
             alt.addWidget(btn, 0, i)
+            alt.setColumnStretch(i, 1)
         box.addLayout(alt)
         # الدفعات الليلية (D-251): مدخل ظاهر بجانب مصادر البدء،
         # مفرّق عن «مجلد كامل» الفوري بأنه يعمل وحده في وقته.
         self.night_batch_button = QPushButton(
-            "الدفعات الليلية\nمجلد وارد يُعالج تلقائيًا في وقته كل يوم")
+            "الدفعات الليلية\nكل ملف جديد يُعالج تلقائيًا مرة واحدة في وقته\nابدأ الخدمة")
         self.night_batch_button.setProperty("sourceCard", "true")
         self.night_batch_button.setCursor(
             Qt.CursorShape.PointingHandCursor)
+        self.night_batch_button.setLayoutDirection(
+            Qt.LayoutDirection.RightToLeft)
         self.night_batch_button.setToolTip(
             "اختر مجلد وارد ووقتًا: كل ملف جديد فيه يُعالج مرة واحدة "
             "في الوقت المحدد ومعين مفتوح، وإن كان مغلقًا عند الوقت "
             "بدأ عند أول فتح بعده في اليوم نفسه.")
         self.night_batch_button.clicked.connect(self.open_night_batch)
-        box.addWidget(self.night_batch_button)
-        box.addWidget(self.screen_guide_button)
+        self.night_batch_button.setMinimumHeight(74)
+        self.night_batch_button.setMinimumWidth(0)
+        self.night_batch_button.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        second_row = QHBoxLayout()
+        second_row.setSpacing(12)
+        second_row.addWidget(self.screen_guide_button, 1)
+        second_row.addWidget(self.night_batch_button, 1)
+        box.addLayout(second_row)
 
         output_row = QHBoxLayout()
         output_row.setSpacing(8)
@@ -997,9 +1033,6 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         title.setObjectName("sectionTitle")
         head.addWidget(title)
         head.addStretch(1)
-        self.status_label = QLabel("جاهز")
-        self.status_label.setObjectName("statusLabel")
-        head.addWidget(self.status_label)
         run_layout.addLayout(head)
 
         self.progress = QProgressBar()
@@ -1047,9 +1080,6 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         _shrinkable(self.open_hint_label)
         self.open_hint_label.setStyleSheet(
             f"color: {theme.MUTED}; font-size: 12px;")
-        actions.addWidget(self.start_button)
-        actions.addWidget(self.open_button)
-        actions.addWidget(self.open_hint_label, 1)
         actions.addStretch(1)
         for btn in (self.pause_button, self.cancel_button, self.rebuild_button):
             btn.setProperty("ghost", "true")
@@ -1082,6 +1112,41 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         run_layout.addWidget(self.log)
         self.log.setVisible(False)
         layout.addWidget(card)
+
+        # D-474 (اعتماد محمد 2026-12-31): شريط سفلي ثابت خارج
+        # QScrollArea. الحالة يمينًا، زر بدء كبير في المنتصف، وفتح
+        # المستند ثانويًا مع تفسير حالته ظاهرًا بجانبه/تحته.
+        self.sticky_action_bar = QFrame()
+        self.sticky_action_bar.setObjectName("stickyActionBar")
+        self.sticky_action_bar.setFixedHeight(88)
+        bar = QHBoxLayout(self.sticky_action_bar)
+        bar.setContentsMargins(20, 8, 20, 8)
+        bar.setSpacing(16)
+        status_box = QVBoxLayout()
+        status_box.setSpacing(2)
+        self.status_label = QLabel("جاهز")
+        self.status_label.setObjectName("statusLabel")
+        status_box.addWidget(self.status_label)
+        self.readiness_hint = QLabel("اختر فيديو أو ملفًا صوتيًا أولًا")
+        self.readiness_hint.setObjectName("sectionHint")
+        self.readiness_hint.setWordWrap(True)
+        _shrinkable(self.readiness_hint)
+        status_box.addWidget(self.readiness_hint)
+        bar.addLayout(status_box, 1)
+        self.start_button.setProperty("startAction", "true")
+        self.start_button.setMinimumSize(320, 56)
+        bar.addWidget(self.start_button)
+        # الإيقاف/الإلغاء بجانب البدء: لا بحث عنهما بالتمرير أثناء المعالجة.
+        bar.addWidget(self.pause_button)
+        bar.addWidget(self.cancel_button)
+        open_box = QVBoxLayout()
+        open_box.setSpacing(2)
+        open_box.addWidget(self.open_button)
+        self.open_hint_label.setWordWrap(True)
+        self.open_hint_label.setMaximumWidth(280)
+        self.open_hint_label.setMaximumHeight(34)
+        open_box.addWidget(self.open_hint_label)
+        bar.addLayout(open_box, 1)
 
     # ------------------------------------------------------------------
     #: ``مفتاح الصيغة: (التسمية، التلميح)``. التلميح يقول الاعتماد
@@ -1365,9 +1430,11 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 if batch is not None:
                     allowed = app_gate.feature_allowed("batch")
                     batch.setText(
-                        "مجلد كامل\nملفات الوسائط تباعًا" if allowed
+                        "مجلد كامل\nملفات وسائط تباعًا\n"
+                        "كل ملف واحدًا بعد الآخر\nابدأ الخدمة" if allowed
                         else f"مجلد كامل — {theme.PLAN_BADGE}\n"
-                             "ملفات الوسائط تباعًا")
+                             "ملفات وسائط تباعًا\n"
+                             "كل ملف واحدًا بعد الآخر\nابدأ الخدمة")
                     if not allowed:
                         batch.setToolTip(app_gate.upgrade_message("batch"))
                 night = getattr(self, "night_batch_button", None)
@@ -1377,21 +1444,23 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                     allowed = app_gate.feature_allowed("batch")
                     night.setText(
                         "الدفعات الليلية\n"
-                        "مجلد وارد يُعالج تلقائيًا في وقته كل يوم"
+                        "كل ملف جديد يُعالج تلقائيًا مرة واحدة في وقته\n"
+                        "ابدأ الخدمة"
                         if allowed else
                         f"الدفعات الليلية — {theme.PLAN_BADGE}\n"
-                        "مجلد وارد يُعالج تلقائيًا في وقته كل يوم")
+                        "كل ملف جديد يُعالج تلقائيًا مرة واحدة في وقته\n"
+                        "ابدأ الخدمة")
                     if not allowed:
                         night.setToolTip(app_gate.upgrade_message("batch"))
                 guide = getattr(self, "screen_guide_button", None)
                 if guide is not None:
                     allowed, trial = app_gate.screen_guide_status()
                     if allowed and trial:
-                        guide.setText("سجّلني — تجربة مرة واحدة\nكل نقرة تصبح خطوة مرقّمة بصورتها")
+                        guide.setText("سجّلني: تجربة مرة واحدة\nكل نقرة تصبح خطوة مرقّمة بصورتها في دليل جاهز\nابدأ الخدمة")
                     elif allowed:
-                        guide.setText("سجّلني — دليل خطوة بخطوة\nكل نقرة تصبح خطوة مرقّمة بصورتها")
+                        guide.setText("سجّلني: دليل خطوة بخطوة\nكل نقرة تصبح خطوة مرقّمة بصورتها في دليل جاهز\nابدأ الخدمة")
                     else:
-                        guide.setText(f"سجّلني — دليل خطوة بخطوة ({theme.PLAN_BADGE})\nكل نقرة تصبح خطوة مرقّمة بصورتها")
+                        guide.setText(f"سجّلني: دليل خطوة بخطوة ({theme.PLAN_BADGE})\nكل نقرة تصبح خطوة مرقّمة بصورتها في دليل جاهز\nابدأ الخدمة")
                         if guide.isEnabled():
                             guide.setToolTip(
                                 app_gate.upgrade_message("screen_guide"))
@@ -1841,6 +1910,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
             self.page_subtitle.setText(self.PAGE_SUBTITLES[index])
         for i, button in enumerate(self.nav_buttons):
             button.setChecked(i == index)
+        if hasattr(self, "sticky_action_bar"):
+            self.sticky_action_bar.setVisible(index == 0)
         if index == 0 and hasattr(self, "dashboard"):
             self.dashboard.refresh()
 
@@ -3046,6 +3117,11 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                 pass
         kind = "صوت" if audio_only else "فيديو"
         self.file_label.setText(f"{self.video_path.name}   ({kind})")
+        self.file_hint.setText("تم اختيار الملف: جاهز للمعالجة")
+        self.browse_button.setText("اختيار فيديو آخر…")
+        if hasattr(self, "readiness_hint"):
+            self.readiness_hint.setText(
+                "جاهز: تم اختيار ملف — اضغط «ابدأ المعالجة» للمتابعة")
         self.start_button.setEnabled(True)
         # حالة مهمة سابقة («فشلت/اكتملت») لا تبقى فوق اختيار جديد.
         self.status_label.setText("جاهز")
@@ -3060,6 +3136,10 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         self.video_path = None
         self.audio_only = False
         self.file_label.setText("لم يُختَر ملف بعد")
+        self.file_hint.setText("ابدأ باختيار فيديو شرح أو اجتماع")
+        self.browse_button.setText("اختيار فيديو…")
+        if hasattr(self, "readiness_hint"):
+            self.readiness_hint.setText("اختر فيديو أو ملفًا صوتيًا أولًا")
         self.start_button.setEnabled(False)
         self.clear_source_button.setEnabled(False)
         self._set_estimate("")
@@ -3610,6 +3690,13 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         if running and hasattr(self, "dashboard"):
             self.dashboard.refresh()
         self.start_button.setEnabled(not running)
+        if hasattr(self, "readiness_hint"):
+            self.readiness_hint.setText(
+                "المعالجة جارية — يمكنك الإيقاف المؤقت أو الإلغاء"
+                if running else
+                "جاهز: تم اختيار ملف — اضغط «ابدأ المعالجة» للمتابعة"
+                if self.video_path is not None
+                else "اختر فيديو أو ملفًا صوتيًا أولًا")
         # مفاتيح الخصوصية لا تتغير منتصف مهمة (مراجعة Q22): config
         # مشترك مع خيط المعالجة، وتفعيل التمويه بعد اللقطات يوحي
         # بحماية لم تحدث.
@@ -3646,7 +3733,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                       "بعد انتهائها.")
             self.open_button.setEnabled(False)
             self.open_button.setToolTip(reason + shortcut)
-            self.open_hint_label.setText(reason)
+            self.open_hint_label.setText(
+                "المعالجة جارية — يُفتح بعد انتهائها.")
             return
         # مستند سقط لبديل أقدم عند غيابه ثم عاد لمكانه يستعيد الزر؛
         # أي نتيجة جلسة أحدث من الخارج تلغي هذا التتبّع.
@@ -3676,7 +3764,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                           "السابقة».")
                 self.open_button.setEnabled(False)
                 self.open_button.setToolTip(reason + shortcut)
-                self.open_hint_label.setText(reason)
+                self.open_hint_label.setText(
+                    f"المستند الأخير «{result.name}» لم يعد موجودًا.")
                 return
             self._open_missing_result = (result, fallback)
             self.result_path = result = fallback
@@ -3692,7 +3781,8 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
                       "مستنداتك في مكان آخر.")
             self.open_button.setEnabled(False)
             self.open_button.setToolTip(reason + shortcut)
-            self.open_hint_label.setText(reason)
+            self.open_hint_label.setText(
+                "لا مستند مكتمل بعد — عالج ملفًا أولًا.")
             return
         label = (f"آخر مستند مكتمل: {result.name}"
                  if result.is_file() else f"مجلد المخرجات: {result}")
