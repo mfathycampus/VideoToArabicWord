@@ -107,3 +107,14 @@ def test_large_second_row_output_and_open_hint_fully_visible(app, window):
         assert top.y() + widget.height() <= window.height(), (
             f"{widget} مقصوص أسفل النافذة")
     assert window.open_hint_label.height() >= 28
+
+
+def test_small_open_hint_has_bottom_margin(app, window):
+    """إعادة مراجعة: تلميح الفتح في الصغير كان ملتصقًا بالحافة."""
+    window.resize(900, 560)
+    window.show_page(0)
+    app.processEvents()
+    hint = window.open_hint_label
+    bottom = hint.mapTo(window, hint.rect().bottomLeft()).y()
+    assert hint.height() >= 28
+    assert window.height() - bottom >= 4, "تلميح فتح المستند مقصوص الهامش"
