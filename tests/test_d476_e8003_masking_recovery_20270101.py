@@ -70,6 +70,27 @@ def test_chart_axis_is_not_identifier():
     assert scan_final_text("0 20 40 60 80 100", axis) == []
 
 
+def test_extended_horizontal_ruler_passes_gate_and_boxes():
+    """مسطرة ممتدة 0..900: «500 600 700» داخل صفها ليست هاتفًا،
+    وبقية التشغيل بعد قطع 9 خانات ليست هوية مجمّعة."""
+    from video.masking_gate import scan_final_text
+    from video.sensitive import find_sensitive_boxes
+
+    ruler = [_word(str(v), left=100 + i * 62, top=28)
+             for i, v in enumerate(range(0, 1000, 100))]
+    text = " ".join(w["text"] for w in ruler)
+    assert scan_final_text(text, ruler) == []
+    assert scan_final_text(text) == []
+    _boxes, counts, _tokens = find_sensitive_boxes(ruler)
+    assert "grouped_id" not in counts
+    # رقم حقيقي ملاصق للمسطرة لا يختبئ خلف استبعادها.
+    assert "phone" in {h.kind for h in scan_final_text(
+        text + " 0501234567", ruler)}
+    # قيمة موسومة لا تُستبعد ولو انتظمت حسابيًا.
+    assert "identifier" in {h.kind for h in scan_final_text(
+        "ID: 100 200 300 400")}
+
+
 # ------------------------------------------- 2) الحقيقي يبقى محجوبًا
 def test_real_grouped_id_and_phone_still_blocked():
     from video.masking_gate import scan_final_text

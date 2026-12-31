@@ -179,6 +179,69 @@ def _rows_by_geometry(words: List[dict]) -> List[dict]:
     return [{**word, "line": (0, 0, row_of[id(word)])} for word in words]
 
 
+#: تشغيل رقمي متصل بمسافات داخل مقطع بصري واحد.
+_NUMERIC_RUN = re.compile(r"(?<!\d)\d+(?:[ \t]+\d+){3,}(?!\d)")
+#: وسم هوية/هاتف قبل التشغيل يلغي استبعاد المسطرة.
+_RULER_LABEL_GUARD = re.compile(
+    r"(?:\b(?:id|phone|mobile|tel)\b|رقم|الهوية|الجوال|الهاتف|الإقامة)"
+    r"[^\d]{0,12}$", re.I)
+
+
+def _strip_ruler_runs(segment: str) -> str:
+    """يحذف تشغيل مسطرة/محور من مقطع الفحص وحده (D-476).
+
+    مسطرة أفقية ممتدة «0 100 ... 900» في صفها البصري نفسه تطابق
+    ``_PHONE`` عند «500 600 700» رغم نظافتها؛ أربع وسوم قصيرة
+    فأكثر بخطوة ثابتة ≥10 وبلا صفر بادئ ليست هاتفًا/هوية، وما
+    حولها في المقطع يبقى خاضعًا لكل الكواشف فلا يختبئ رقم
+    حقيقي ملاصق خلف الاستبعاد. قيمة موسومة لا تُستبعد أبدًا.
+    """
+
+    def replace(match: "re.Match") -> str:
+        if _RULER_LABEL_GUARD.search(
+                segment[max(0, match.start() - 32):match.start()]):
+            return match.group(0)
+        tokens = match.group(0).split()
+        removed = [False] * len(tokens)
+        index = 0
+        while index < len(tokens):
+            run = tokens[index:]
+            if len(run) < 4 or any(
+                    len(token) > 4
+                    or (len(token) > 1 and token.startswith("0"))
+                    for token in run[:4]):
+                index += 1
+                continue
+            # أول رمز غير صالح يقطع التشغيل؛ ما قبله وحده يُحكم.
+            length = 0
+            for token in run:
+                if len(token) > 4 or (len(token) > 1
+                                       and token.startswith("0")):
+                    break
+                length += 1
+            values = [int(token) for token in run[:length]]
+            if length < 4:
+                index += 1
+                continue
+            step = values[1] - values[0]
+            ap_len = 1
+            while ap_len < length and abs(step) >= 10 and \
+                    values[ap_len] - values[ap_len - 1] == step:
+                ap_len += 1
+            if ap_len >= 4 and abs(step) >= 10:
+                for offset in range(ap_len):
+                    removed[index + offset] = True
+                index += ap_len
+            else:
+                index += 1
+        if not any(removed):
+            return match.group(0)
+        return " ".join(" " if gone else token
+                        for token, gone in zip(tokens, removed))
+
+    return _NUMERIC_RUN.sub(replace, segment)
+
+
 def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
                     ) -> List[GateHit]:
     """يفحص نص لقطة نهائية (وكل كلمات OCR) بحثًا عن بيان حساس ظاهر.
@@ -210,7 +273,8 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         row_segments = [" ".join(row) for row in rows.values() if row]
     # هندسة الكلمات هي المرجع متى وُجدت: نص OCR المضغوط سطرًا
     # واحدًا يضم مناطق منفصلة فيصنع هاتفًا/وسمًا وهميًا (D-476).
-    segments = row_segments or body_lines
+    segments = [_strip_ruler_runs(segment)
+                for segment in (row_segments or body_lines)]
     haystack = "\n".join(body_lines + row_segments)
 
     if _EMAIL.search(haystack):

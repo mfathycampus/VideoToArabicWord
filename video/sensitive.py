@@ -292,6 +292,33 @@ def _extra_sensitive(items: list[dict]) -> list[tuple[str, list[dict]]]:
         if not (iban or _DIGIT_GROUP.match(texts[index])):
             index += 1
             continue
+        # مسطرة ممتدة (0..900) تُقطع عند اكتمال 9 خانات فتبقى
+        # مجموعة ثانية قصيرة (400 500 600) تُصنف هوية خطأً؛
+        # التشغيل الحسابي الكامل يُفحص ويُتخطى وحده قبل التجميع،
+        # وما بعده في الصف يبقى خاضعًا للفحص (D-476).
+        if not iban:
+            run = index
+            while run < len(items) \
+                    and _DIGIT_GROUP.match(texts[run]) \
+                    and not _DATE_LIKE.match(texts[run]) \
+                    and (run == index or _same_visual_row(
+                        items[run - 1], items[run])):
+                run += 1
+            run_texts = texts[index:run]
+            if len(run_texts) >= 4 and all(
+                    text.isdigit() and len(text) <= 4
+                    and not (len(text) > 1 and text.startswith("0"))
+                    for text in run_texts):
+                values = [int(text) for text in run_texts]
+                step = values[1] - values[0]
+                ap_len = 1
+                while ap_len < len(values) and step != 0 and \
+                        values[ap_len] - values[ap_len - 1] == step:
+                    ap_len += 1
+                if _is_ruler_sequence(items[index:index + ap_len],
+                                      run_texts[:ap_len]):
+                    index += ap_len
+                    continue
         stop = index
         digits = 0
         while stop < len(items) and (stop == index and iban
