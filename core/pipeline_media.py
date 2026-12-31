@@ -828,7 +828,7 @@ class MediaStagesMixin:
         # بوابة التمويه الصلبة (2026-12-28): تنقية ocr_text بالكاشف
         # نفسه قبل حفظه بمجلد العميل (B1 «سات»)، ثم فحص OCR أخير
         # على بايتات كل لقطة خارجة بعد تمويهها — تسريب واحد يمنع
-        # خروج المخرج كله مسميًا اللقطة والسبب (Q10). البوابة على
+        # اللقطة نفسها أو حجبها وحدها لا المخرج كله (Q10). البوابة على
         # وعد إخفاء الأسماء؛ إطفاؤه صراحةً اختيار المستخدم إظهارها.
         from video.masking_gate import sanitize_ocr_text
 
@@ -850,10 +850,17 @@ class MediaStagesMixin:
                 cancel_check=cancel_token.raise_if_cancelled,
                 known_readings=final_readings)
             for kf in checked.withheld:
-                if "masking_gate_unreadable" not in kf.sensitive:
-                    kf.sensitive = list(kf.sensitive) + [
-                        "masking_gate_unreadable"]
+                if "masking_gate" not in kf.sensitive:
+                    kf.sensitive = list(kf.sensitive) + ["masking_gate"]
                 kf.redaction_failed = True
+            if checked.repaired:
+                logger.info(
+                    f"بوابة التمويه: أُصلحت {len(checked.repaired)} "
+                    "لقطة بطمس سطر البيان وإعادة قراءتها نظيفة.")
+            if checked.withheld:
+                logger.warning(
+                    f"بوابة التمويه: حُجبت {len(checked.withheld)} "
+                    "لقطة وحدها وبقي باقي المخرج.")
             if checked:
                 logger.info(
                     f"بوابة التمويه: فُحصت {checked} لقطة نهائية "

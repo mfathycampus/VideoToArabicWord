@@ -3,8 +3,8 @@
 Q10 على v1.30.33: «Instructor: Test Person» عند 00:25 و
 «ID: 1000000000» عند 00:53 خرجا ظاهرين، وB1: «سات» في ocr_text
 بمجلد العميل. البوابة: فحص OCR أخير على اللقطة النهائية بعد
-التمويه، تسريب واحد يمنع المخرج كله مسميًا اللقطة والسبب دون
-إعادة نشر القيمة، ونظيف يمر، وocr_text منقّى.
+التمويه، تسريب واحد يُصلح لقطته أو يحجبها وحدها دون إعادة نشر القيمة،
+ونظيف يمر، وocr_text منقّى (2027-01-01 بدل منع المخرج كله).
 """
 from __future__ import annotations
 
@@ -96,36 +96,49 @@ def test_gate_scan_clean_slide_passes():
         "المقدمة سات")}
 
 
-# ------------------------------------------------------- منع المخرج كله
-def test_gate_blocks_whole_output_naming_frame_and_reason(tmp_path):
-    from core.exceptions import MaskingGateError
+# ------------------------------------------- إصلاح لقطة لا منع المخرج
+def test_gate_repairs_phone_frame_at_0315_and_keeps_output(tmp_path):
+    """عينة محمد 2027-01-01: هاتف/هوية عند 00:03:15 في لقطة
+    640-15-03-00_0004.jpg كانت تمنع المخرج كله E8003."""
     from video.masking_gate import verify_final_frames
 
-    frame = _frame(tmp_path, timestamp=25.0)
-    with pytest.raises(MaskingGateError) as caught:
-        verify_final_frames(
-            [frame], tmp_path,
-            ocr_fn=_ocr_returning("Instructor: Test Person"))
-    message = str(caught.value)
-    assert "keyframe_0007.jpg" in message      # اللقطة مسماة
-    assert "00:00:25" in message               # التوقيت مسمى
-    assert "اسم" in message                    # السبب/النوع مسمى
-    assert "Test Person" not in message        # القيمة لا تُعاد نشرها
+    bad = _frame(tmp_path, name="640-15-03-00_0004.jpg", timestamp=195.0)
+    clean = _frame(tmp_path, name="clean.jpg", timestamp=200.0)
+    calls = {"bad": 0}
+
+    def ocr(path):
+        if path.name == bad.filename:
+            calls["bad"] += 1
+            if calls["bad"] == 1:
+                return ("Phone 0501234567 ID: 1000000000",
+                        [_word("Phone", 10), _word("0501234567", 100),
+                         _word("ID:", 220), _word("1000000000", 260)])
+            return ("Canva lesson", [_word("Canva"), _word("lesson", 120)])
+        return ("Canva lesson", [_word("Canva"), _word("lesson", 120)])
+
+    before = (tmp_path / bad.filename).read_bytes()
+    gate = verify_final_frames([bad, clean], tmp_path, ocr_fn=ocr)
+    assert gate.checked == 2
+    assert gate.repaired == [bad] and gate.withheld == []
+    assert (tmp_path / bad.filename).read_bytes() != before
+    assert bad.gate_checksum and clean.gate_checksum
 
 
-def test_gate_blocks_id_leak_without_republishing_value(tmp_path):
-    from core.exceptions import MaskingGateError
+def test_gate_withholds_only_unrepairable_frame(tmp_path):
     from video.masking_gate import verify_final_frames
 
-    frame = _frame(tmp_path, name="keyframe_0019.jpg", timestamp=53.0)
-    with pytest.raises(MaskingGateError) as caught:
-        verify_final_frames(
-            [frame], tmp_path,
-            ocr_fn=_ocr_returning("ID: 1000000000"))
-    message = str(caught.value)
-    assert "keyframe_0019.jpg" in message
-    assert "00:00:53" in message
-    assert "1000000000" not in message
+    bad = _frame(tmp_path, timestamp=25.0)
+    clean = _frame(tmp_path, name="clean.jpg", timestamp=30.0)
+    gate = verify_final_frames(
+        [bad, clean], tmp_path,
+        ocr_fn=lambda path: (
+            ("Instructor: Test Person", [])
+            if path.name == bad.filename
+            else ("Introduction", [])))
+    assert gate.checked == 2
+    assert gate.withheld == [bad] and gate.repaired == []
+    assert "labelled_name" in gate.withheld_reasons[id(bad)]
+    assert clean.gate_checksum
 
 
 def test_gate_clean_frame_passes_and_stamps_checksum(tmp_path):
@@ -137,24 +150,19 @@ def test_gate_clean_frame_passes_and_stamps_checksum(tmp_path):
         ocr_fn=_ocr_returning("Introduction to Photosynthesis"))
     assert checked == 1
     assert frame.gate_checksum
-    # ختم مطابق = لا إعادة قراءة في الجولة التالية.
     assert verify_final_frames(
         [frame], tmp_path,
         ocr_fn=_ocr_returning("Instructor: Test Person")) == 0
-    # تغيّر البايتات يبطل الختم فيُعاد الفحص ويُمنع التسريب.
+    # تغيّر البايتات يبطل الختم؛ التسريب الجديد يحجب اللقطة وحدها.
     Image.new("RGB", (320, 180), (10, 10, 10)).save(
         tmp_path / frame.filename)
-    from core.exceptions import MaskingGateError
-
-    with pytest.raises(MaskingGateError):
-        verify_final_frames(
-            [frame], tmp_path,
-            ocr_fn=_ocr_returning("Instructor: Test Person"))
+    gate = verify_final_frames(
+        [frame], tmp_path,
+        ocr_fn=_ocr_returning("Instructor: Test Person"))
+    assert gate.withheld == [frame]
 
 
 def test_gate_ocr_failure_withholds_frame_fail_closed(tmp_path):
-    """تعذّر إعادة القراءة ليس تسريبًا مثبتًا: اللقطة وحدها تُحجب
-    (لقطة طُمس كل نصها تُقرأ فارغة)، والصرامة ترفع عند طلبها."""
     from core.exceptions import MaskingGateError
     from video.masking_gate import verify_final_frames
 

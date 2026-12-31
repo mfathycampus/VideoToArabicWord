@@ -1058,7 +1058,7 @@ class OutputsMixin:
         # بوابة التمويه الصلبة عند باب المخرج نفسه (2026-12-28):
         # لقطات مستأنفة لم تمر ببوابة _run_ocr في هذه الجولة
         # (بلا ختم بصمة مطابق) تُعاد قراءتها الآن قبل أي تخطيط أو
-        # إرسال أو تصيير؛ تسريب مقروء يمنع المخرج كله.
+        # إرسال أو تصيير؛ تسريب مقروء يُصلح أو تُحجب لقطته وحدها.
         org_accepts = bool(getattr(getattr(self.config, "rewrite", None),
                                    "send_unredacted_images", False))
         if anonymize and images_dir and not org_accepts:
@@ -1170,7 +1170,12 @@ class OutputsMixin:
                              if id(k) not in withheld_ids]
                 self._plan_notes.append(
                     f"privacy: بوابة التمويه حجبت {len(gate.withheld)} "
-                    "لقطة تعذّرت إعادة قراءتها بعد التمويه عن المستند")
+                    "لقطة وحدها عن المستند (بيان باقٍ تعذّر إصلاحه "
+                    "أو تعذّرت إعادة قراءتها) وبقي باقي المخرج")
+            if gate.repaired:
+                self._plan_notes.append(
+                    f"privacy: بوابة التمويه أصلحت {len(gate.repaired)} "
+                    "لقطة بطمس سطر البيان وإعادة قراءتها نظيفة")
             # بصمات اللقطات التي عدّلها تركيب C تُحفظ في البيان بعد
             # نجاح إعادة OCR عليها، وإلا حجبتها بوابة التصدير لعدم
             # تطابق البصمة وحذفها التطهير رغم سلامتها (PR #141).

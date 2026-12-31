@@ -8,8 +8,10 @@
 
 1. كل لقطة ستدخل مخرجًا تُعاد قراءتها بـOCR **بعد** التمويه، على
    بايتاتها النهائية كما سيراها العميل.
-2. أي اسم/رقم هوية/بريد/هاتف حساس ما زال مقروءًا = منع خروج
-   المخرج كله (``MaskingGateError``)، لا تحذير ولا حجب لقطة صامت.
+2. أي اسم/رقم هوية/بريد/هاتف حساس ما زال مقروءًا = إصلاح
+   اللقطة نفسها بطمس سطر البيان وإعادة قراءتها؛ فإن تعذّر
+   الإصلاح حُجبت اللقطة وحدها وبقي باقي المخرج (2027-01-01:
+   منع المخرج كله خسارة للعميل بلا مكسب خصوصية).
 3. رسالة المنع تسمي اللقطة (توقيت وملف) ونوع البيان وسببه، دون
    إعادة نشر القيمة الحساسة كاملة في الرسالة أو السجل.
 4. ``ocr_text`` يُنقّى بالكاشف نفسه قبل حفظه في مجلد العميل:
@@ -339,18 +341,74 @@ def _proven_scanned(frame) -> bool:
 
 
 class GateResult(int):
-    """عدد المفحوصة (int للمنادين القائمين) + المحجوبة لتعذّر قراءتها."""
+    """عدد المفحوصة + المحجوبة وحدها والمُصلحة بإعادة الطمس."""
 
     withheld: list
+    repaired: list
+    withheld_reasons: dict
 
-    def __new__(cls, checked: int = 0, withheld=None):
+    def __new__(cls, checked: int = 0, withheld=None, repaired=None,
+                withheld_reasons=None):
         obj = super().__new__(cls, checked)
         obj.withheld = list(withheld or [])
+        obj.repaired = list(repaired or [])
+        obj.withheld_reasons = dict(withheld_reasons or {})
         return obj
 
     @property
     def checked(self) -> int:
         return int(self)
+
+
+def _sensitive_row_boxes(words) -> list:
+    """صناديق أسطر بصرية تحمل بيانًا حساسًا، لطمسها وإعادة القراءة."""
+    if not words:
+        return []
+    rows: dict = {}
+    for word in _rows_by_geometry(list(words)):
+        try:
+            left, top = float(word["left"]), float(word["top"])
+            width, height = float(word["width"]), float(word["height"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if width <= 0 or height <= 0:
+            continue
+        rows.setdefault(word.get("line"), []).append(
+            (left, top, width, height, str(word.get("text", ""))))
+    boxes = []
+    for items in rows.values():
+        row_text = " ".join(item[4] for item in items)
+        # سطر بلا كشف نصي وحده قد يحمل هوية مجمّعة بمواضعها.
+        row_words = [{"text": t, "left": l, "top": tp, "width": w,
+                      "height": h, "line": (0, 0, 0)}
+                     for l, tp, w, h, t in items]
+        if not scan_final_text(row_text, row_words):
+            continue
+        left = min(i[0] for i in items); top = min(i[1] for i in items)
+        right = max(i[0] + i[2] for i in items)
+        bottom = max(i[1] + i[3] for i in items)
+        boxes.append({"left": left, "top": top,
+                      "width": right - left, "height": bottom - top})
+    return boxes
+
+
+def _repair_frame(path: Path, words, reader) -> bool:
+    """يطمس سطر البيان الحساس ثم يعيد OCR؛ True فقط إن صارت نظيفة."""
+    boxes = _sensitive_row_boxes(words)
+    if not boxes:
+        return False
+    try:
+        from video.redact import blur_boxes
+        if not blur_boxes(path, boxes, pad=6):
+            return False
+        result = reader(path)
+    except Exception:  # noqa: BLE001 - فشل الإصلاح يحجب اللقطة وحدها
+        logger.warning("بوابة التمويه: تعذّر إصلاح لقطة %s.", path.name)
+        return False
+    if getattr(result, "failed", False):
+        return False
+    text, new_words = result
+    return not scan_final_text(str(text), new_words)
 
 
 def verify_final_frames(frames: Sequence, images_dir: Path, *,
@@ -361,12 +419,11 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                         proven_ok_without_ocr: bool = False,
                         on_unreadable: str = "withhold"
                         ) -> GateResult:
-    """يعيد قراءة كل لقطة خارجة بعد تمويهها؛ تسريب واحد يوقف الكل.
+    """يعيد قراءة كل لقطة خارجة بعد تمويهها ويصلح التسريب موضعه.
 
-    ``frames`` لقطات ستدخل مخرجًا فعلًا (المحجوبة أصلًا لا تخرج
-    فلا تُفحص هنا). يعيد عدد اللقطات المفحوصة فعليًا في هذه
-    الجولة (المختومة ببصمة مطابقة تُتخطى). يرفع
-    ``MaskingGateError`` مسميًا اللقطة والتوقيت والنوع دون القيمة.
+    ``frames`` لقطات ستدخل مخرجًا فعلًا. لقطة بها بيان باقٍ تُطمس
+    أسطرها الحساسة وتُعاد قراءتها؛ فإن بقيت مشتبهة حُجبت وحدها
+    في ``GateResult.withheld`` مع سببها، ولا يسقط باقي المخرج.
 
     ``known_readings``: ``{filename: (digest, text, words)}`` ما بقي
     مقروءًا من قراءة OCR هذه الجولة بعد استبعاد الكلمات المغطاة
@@ -397,6 +454,8 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                 "المثبتة تبقى ممنوعة.")
     checked = 0
     withheld: list = []
+    repaired: list = []
+    withheld_reasons: dict = {}
     for frame in frames:
         if cancel_check is not None:
             cancel_check()
@@ -414,10 +473,12 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                     "بوابة التمويه: لقطة %s غير موجودة عند بناء "
                     "الخطة — تُركت لبوابات الحجب القائمة.", path.name)
                 continue
-            raise MaskingGateError(
-                f"بوابة التمويه: اللقطة {path.name} عند {stamp_label} "
-                "غير موجودة للتحقق من تمويهها — مُنع خروج المخرج. "
-                "أعد المعالجة على الملف نفسه.")
+            logger.warning(
+                "بوابة التمويه: اللقطة %s عند %s غير موجودة — "
+                "حُجبت وحدها عن المخرج.", path.name, stamp_label)
+            withheld.append(frame)
+            withheld_reasons[id(frame)] = "missing"
+            continue
         digest = _stamp(path)
         if getattr(frame, "gate_checksum", "") == digest:
             continue
@@ -444,21 +505,32 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                     "بوابة التمويه: تعذّرت إعادة قراءة %s عند %s — "
                     "حُجبت وحدها عن المخرج.", path.name, stamp_label)
                 withheld.append(frame)
+                withheld_reasons[id(frame)] = "ocr_failed"
                 continue
             text, words = result
         hits = scan_final_text(str(text), words)
         checked += 1
         if hits:
-            reasons = "؛ ".join(hit.reason_ar for hit in hits)
-            logger.warning(
-                "بوابة التمويه منعت المخرج: لقطة %s عند %s (%s)",
-                path.name, stamp_label,
-                ", ".join(hit.kind for hit in hits))
-            raise MaskingGateError(
-                f"بوابة التمويه: {reasons} — اللقطة {path.name} عند "
-                f"{stamp_label}. مُنع خروج المخرج كله حتى لا يصل "
-                "بيان حساس إلى العميل؛ راجع اللقطة عند هذا التوقيت "
-                "في المصدر أو أعد المعالجة بعد إصلاح التمويه.")
+            kinds = ", ".join(hit.kind for hit in hits)
+            # إصلاح اللقطة نفسها أولًا: طمس سطر البيان وإعادة OCR
+            # على البايتات الجديدة. بلا كلمات بمواضع (نص محفوظ فقط)
+            # لا موضع معروفًا للطمس، فتُحجب اللقطة وحدها.
+            if words and not engine_unavailable and _repair_frame(
+                    path, words, reader):
+                digest = _stamp(path)
+                repaired.append(frame)
+                logger.info(
+                    "بوابة التمويه: أُصلحت لقطة %s عند %s (%s) "
+                    "بطمس سطر البيان وإعادة قراءتها نظيفة.",
+                    path.name, stamp_label, kinds)
+            else:
+                logger.warning(
+                    "بوابة التمويه: حُجبت لقطة %s عند %s وحدها "
+                    "(%s) وبقي باقي المخرج.",
+                    path.name, stamp_label, kinds)
+                withheld.append(frame)
+                withheld_reasons[id(frame)] = kinds
+                continue
         if stamp_gate:
             frame.gate_checksum = digest
-    return GateResult(checked, withheld)
+    return GateResult(checked, withheld, repaired, withheld_reasons)
