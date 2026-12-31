@@ -192,6 +192,13 @@ def stylesheet() -> str:
     }}
     QPushButton[featured="true"]:hover {{ border-color: {ACCENT}; }}
     QPushButton[featured="true"]:disabled {{ color: {MUTED}; }}
+    /* D-474: شريط بدء ثابت أسفل الرئيسية خارج منطقة التمرير */
+    #stickyActionBar {{
+        background: {SURFACE}; border-top: 1px solid {BORDER_SOFT};
+    }}
+    QPushButton[startAction="true"] {{
+        font-size: 18px; border-radius: 14px; padding: 14px 36px;
+    }}
     /* ── الحقول ── */
     QLineEdit, QTextEdit, QComboBox, QSpinBox {{
         background: {SURFACE};

@@ -132,7 +132,9 @@ def test_home_holds_source_output_and_processing_settings_hold_the_rest(window):
     assert {"نموذج التفريغ", "صياغة النص (اختياري)", "خيارات متقدّمة",
             "الخصوصية والإحصاءات"} <= titles(settings)
     assert home.isAncestorOf(window.dashboard)
-    assert home.isAncestorOf(window.start_button)
+    # D-474: زر البدء في شريط ثابت خارج تمرير الرئيسية، ظاهر دائمًا.
+    assert not home.isAncestorOf(window.start_button)
+    assert window.isAncestorOf(window.sticky_action_bar)
     assert settings.isAncestorOf(window.model_combo)
     assert settings.isAncestorOf(window.api_key_input)
 
