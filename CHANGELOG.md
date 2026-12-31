@@ -1,3 +1,7 @@
+## 1.30.46 — إصدار موقّع (2026-12-31)
+
+- Signed Windows release (Certum code signing)
+
 ## 1.30.45 — إصدار تلقائي (2026-12-30)
 
 - Merge pull request #152: D-453 أسفل الشريط الجانبي خيار أ المعتمد
