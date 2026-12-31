@@ -414,6 +414,27 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         drop_layout.addLayout(browse_row)
         box.addWidget(drop)
 
+        self._build_services(box)
+
+        output_row = QHBoxLayout()
+        output_row.setSpacing(8)
+        output_caption = QLabel("مجلد الحفظ")
+        output_caption.setObjectName("sectionHint")
+        output_row.addWidget(output_caption)
+        self.output_label = QLabel(str(self.config.application.output_dir))
+        _shrinkable(self.output_label)
+        self.output_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
+        change_output = QPushButton("تغيير…")
+        change_output.setProperty("ghost", "true")
+        change_output.clicked.connect(self.choose_output_dir)
+        output_row.addWidget(self.output_label, 1)
+        output_row.addWidget(change_output)
+        box.addLayout(output_row)
+
+        layout.addWidget(card)
+
+    def _build_services(self, box: QVBoxLayout) -> None:
+        """D-474: الخدمات الخمس 3+2 بعنوان ووصف و«ابدأ الخدمة»."""
         # مصادر بديلة كبطاقات هادئة.
         browse_audio = QPushButton("ملف صوتي\nمحاضرة أو مقابلة\nمنظومة معرفية بلا لقطات\nابدأ الخدمة")
         browse_audio.setToolTip(
@@ -506,23 +527,6 @@ class MainWindow(RewritePanelMixin, JobsPanelMixin, QMainWindow):
         second_row.addWidget(self.screen_guide_button, 1)
         second_row.addWidget(self.night_batch_button, 1)
         box.addLayout(second_row)
-
-        output_row = QHBoxLayout()
-        output_row.setSpacing(8)
-        output_caption = QLabel("مجلد الحفظ")
-        output_caption.setObjectName("sectionHint")
-        output_row.addWidget(output_caption)
-        self.output_label = QLabel(str(self.config.application.output_dir))
-        _shrinkable(self.output_label)
-        self.output_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
-        change_output = QPushButton("تغيير…")
-        change_output.setProperty("ghost", "true")
-        change_output.clicked.connect(self.choose_output_dir)
-        output_row.addWidget(self.output_label, 1)
-        output_row.addWidget(change_output)
-        box.addLayout(output_row)
-
-        layout.addWidget(card)
 
     def _build_model_section(self, settings_layout: QVBoxLayout) -> None:
         """قسم «نموذج التفريغ» — جزء من ``_build_ui`` (1.22.7)."""
