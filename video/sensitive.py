@@ -221,6 +221,40 @@ def _same_visual_row(first: dict, second: dict) -> bool:
     ) <= 0.6 * max(height_a, height_b)
 
 
+def _is_ruler_sequence(group: list[dict], texts: list[str]) -> bool:
+    """مسطرة/محور أرقام متدرجة بانتظام — ليست هوية مجمّعة (D-476).
+
+    لقطة Canva الفعلية 2027-01-01: مسطرة أفقية «0 100 200 300
+    400 500» في صف بصري واحد جُمعت 16 خانة فصارت «رقمًا موسومًا»
+    ومنعت المخرج كله E8003 وهي نظيفة. المسطرة تُعرف باجتماع:
+    أربع مجموعات فأكثر، قيم قصيرة (≤4 خانات) تتدرج بخطوة ثابتة
+    ≥10 صعودًا أو هبوطًا، ومراكز متباعدة بانتظام على الصف نفسه.
+    هوية/هاتف/بطاقة مجمّعة لا تتدرج حسابيًا بانتظام مكاني معًا؛
+    وبلا إحداثيات لا إعفاء (fail-closed كما كان).
+    """
+    if len(group) < 4 or any(not t.isdigit() or len(t) > 4
+                             for t in texts):
+        return False
+    values = [int(t) for t in texts]
+    steps = [b - a for a, b in zip(values, values[1:])]
+    if not steps or len(set(steps)) != 1 or abs(steps[0]) < 10:
+        return False
+    try:
+        centres = [float(w["left"]) + float(w["width"]) / 2
+                   for w in group]
+    except (KeyError, TypeError, ValueError):
+        return False
+    gaps = [abs(b - a) for a, b in zip(centres, centres[1:])]
+    if not gaps or min(gaps) <= 0:
+        return False
+    # المراكز رتيبة الاتجاه (مسطرة RTL تُقرأ عكس اتجاهها المكاني)
+    # والتباعد منتظم تقريبًا كما في المساطر والمحاور.
+    deltas = [b - a for a, b in zip(centres, centres[1:])]
+    if not (all(d > 0 for d in deltas) or all(d < 0 for d in deltas)):
+        return False
+    return max(gaps) <= 1.6 * min(gaps)
+
+
 def _extra_sensitive(items: list[dict]) -> list[tuple[str, list[dict]]]:
     """هاتف/بطاقة/IBAN مفرّقة، أسرار، OTP بسياق، بريد قسّمه OCR."""
     found: list[tuple[str, list[dict]]] = []
@@ -258,6 +292,33 @@ def _extra_sensitive(items: list[dict]) -> list[tuple[str, list[dict]]]:
         if not (iban or _DIGIT_GROUP.match(texts[index])):
             index += 1
             continue
+        # مسطرة ممتدة (0..900) تُقطع عند اكتمال 9 خانات فتبقى
+        # مجموعة ثانية قصيرة (400 500 600) تُصنف هوية خطأً؛
+        # التشغيل الحسابي الكامل يُفحص ويُتخطى وحده قبل التجميع،
+        # وما بعده في الصف يبقى خاضعًا للفحص (D-476).
+        if not iban:
+            run = index
+            while run < len(items) \
+                    and _DIGIT_GROUP.match(texts[run]) \
+                    and not _DATE_LIKE.match(texts[run]) \
+                    and (run == index or _same_visual_row(
+                        items[run - 1], items[run])):
+                run += 1
+            run_texts = texts[index:run]
+            if len(run_texts) >= 4 and all(
+                    text.isdigit() and len(text) <= 4
+                    and not (len(text) > 1 and text.startswith("0"))
+                    for text in run_texts):
+                values = [int(text) for text in run_texts]
+                step = values[1] - values[0]
+                ap_len = 1
+                while ap_len < len(values) and step != 0 and \
+                        values[ap_len] - values[ap_len - 1] == step:
+                    ap_len += 1
+                if _is_ruler_sequence(items[index:index + ap_len],
+                                      run_texts[:ap_len]):
+                    index += ap_len
+                    continue
         stop = index
         digits = 0
         while stop < len(items) and (stop == index and iban
@@ -290,6 +351,11 @@ def _extra_sensitive(items: list[dict]) -> list[tuple[str, list[dict]]]:
                                 if _digits(t) == 4)
         limit = 34 if iban or four_digit_groups >= 5 else 19
         if len(group) >= 2 and 9 <= digits <= limit:
+            if _is_ruler_sequence(group, texts[index:stop]):
+                # مسطرة/محور متدرج بانتظام (D-476): أرقام واجهة
+                # نظيفة لا هوية مجمّعة، فلا طمس ولا منع مخرج.
+                index = stop
+                continue
             found.append(("grouped_id", group))
             index = stop
         else:

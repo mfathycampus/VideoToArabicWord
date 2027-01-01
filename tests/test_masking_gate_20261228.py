@@ -3,8 +3,10 @@
 Q10 على v1.30.33: «Instructor: Test Person» عند 00:25 و
 «ID: 1000000000» عند 00:53 خرجا ظاهرين، وB1: «سات» في ocr_text
 بمجلد العميل. البوابة: فحص OCR أخير على اللقطة النهائية بعد
-التمويه، تسريب واحد يُصلح لقطته أو يحجبها وحدها دون إعادة نشر القيمة،
-ونظيف يمر، وocr_text منقّى (2027-01-01 بدل منع المخرج كله).
+التمويه، ونظيف يمر، وocr_text منقّى. منع المخرج كله كان
+الافتراضي حتى D-476 (2027-01-01): صار الاسترداد إعادة تمويه
+أقوى وتحقق ثم حجب اللقطة وحدها، والصرامة on_hit="raise"
+صريحة — اختباراتها هنا وفي test_d476.
 """
 from __future__ import annotations
 
@@ -96,7 +98,41 @@ def test_gate_scan_clean_slide_passes():
         "المقدمة سات")}
 
 
+# ------------------------------------- منع الكل بصرامة صريحة D-476
+def test_gate_blocks_whole_output_naming_frame_and_reason(tmp_path):
+    from core.exceptions import MaskingGateError
+    from video.masking_gate import verify_final_frames
+
+    frame = _frame(tmp_path, timestamp=25.0)
+    with pytest.raises(MaskingGateError) as caught:
+        verify_final_frames(
+            [frame], tmp_path, on_hit="raise",
+            ocr_fn=_ocr_returning("Instructor: Test Person"))
+    message = str(caught.value)
+    assert "keyframe_0007.jpg" in message      # اللقطة مسماة
+    assert "00:00:25" in message               # التوقيت مسمى
+    assert "اسم" in message                    # السبب/النوع مسمى
+    assert "Test Person" not in message        # القيمة لا تُعاد نشرها
+
+
+def test_gate_blocks_id_leak_without_republishing_value(tmp_path):
+    from core.exceptions import MaskingGateError
+    from video.masking_gate import verify_final_frames
+
+    frame = _frame(tmp_path, name="keyframe_0019.jpg", timestamp=53.0)
+    with pytest.raises(MaskingGateError) as caught:
+        verify_final_frames(
+            [frame], tmp_path, on_hit="raise",
+            ocr_fn=_ocr_returning("ID: 1000000000"))
+    message = str(caught.value)
+    assert "keyframe_0019.jpg" in message
+    assert "00:00:53" in message
+    assert "1000000000" not in message
+
+
 # ------------------------------------------- إصلاح لقطة لا منع المخرج
+# من PR #158 (دمج مع D-476): الافتراضي يصلح اللقطة أو يحجبها
+# وحدها مع سببها في withheld_reasons، وباقي المخرج يمر.
 def test_gate_repairs_phone_frame_at_0315_and_keeps_output(tmp_path):
     """عينة محمد 2027-01-01: هاتف/هوية عند 00:03:15 في لقطة
     640-15-03-00_0004.jpg كانت تمنع المخرج كله E8003."""
@@ -150,19 +186,31 @@ def test_gate_clean_frame_passes_and_stamps_checksum(tmp_path):
         ocr_fn=_ocr_returning("Introduction to Photosynthesis"))
     assert checked == 1
     assert frame.gate_checksum
+    # ختم مطابق = لا إعادة قراءة في الجولة التالية.
     assert verify_final_frames(
         [frame], tmp_path,
         ocr_fn=_ocr_returning("Instructor: Test Person")) == 0
-    # تغيّر البايتات يبطل الختم؛ التسريب الجديد يحجب اللقطة وحدها.
+    # تغيّر البايتات يبطل الختم فيُعاد الفحص ويُمنع التسريب
+    # بصرامة صريحة (الافتراضي D-476 حجب اللقطة وحدها).
     Image.new("RGB", (320, 180), (10, 10, 10)).save(
         tmp_path / frame.filename)
+    from core.exceptions import MaskingGateError
+
+    with pytest.raises(MaskingGateError):
+        verify_final_frames(
+            [frame], tmp_path, on_hit="raise",
+            ocr_fn=_ocr_returning("Instructor: Test Person"))
+    # والافتراضي (PR #158): التسريب الجديد يحجب اللقطة وحدها.
     gate = verify_final_frames(
         [frame], tmp_path,
         ocr_fn=_ocr_returning("Instructor: Test Person"))
     assert gate.withheld == [frame]
+    assert "labelled_name" in gate.withheld_reasons[id(frame)]
 
 
 def test_gate_ocr_failure_withholds_frame_fail_closed(tmp_path):
+    """تعذّر إعادة القراءة ليس تسريبًا مثبتًا: اللقطة وحدها تُحجب
+    (لقطة طُمس كل نصها تُقرأ فارغة)، والصرامة ترفع عند طلبها."""
     from core.exceptions import MaskingGateError
     from video.masking_gate import verify_final_frames
 

@@ -8,12 +8,14 @@
 
 1. كل لقطة ستدخل مخرجًا تُعاد قراءتها بـOCR **بعد** التمويه، على
    بايتاتها النهائية كما سيراها العميل.
-2. أي اسم/رقم هوية/بريد/هاتف حساس ما زال مقروءًا = إصلاح
-   اللقطة نفسها بطمس سطر البيان وإعادة قراءتها؛ فإن تعذّر
-   الإصلاح حُجبت اللقطة وحدها وبقي باقي المخرج (2027-01-01:
-   منع المخرج كله خسارة للعميل بلا مكسب خصوصية).
-3. رسالة المنع تسمي اللقطة (توقيت وملف) ونوع البيان وسببه، دون
-   إعادة نشر القيمة الحساسة كاملة في الرسالة أو السجل.
+2. أي اسم/رقم هوية/بريد/هاتف حساس ما زال مقروءًا: تُعاد
+   تمويه اللقطة أقوى تلقائيًا ثم تُعاد قراءتها ويُتحقق منها
+   (D-476، بعد إنذار مسطرة Canva الكاذب ومنع المخرج كله
+   E8003)؛ إن بقي التسريب حُجبت اللقطة وحدها fail-closed ومرّ
+   باقي المخرج — لا تسريب أبدًا ولا خسارة معالجة كاملة.
+   الصرامة القديمة (منع الكل) متاحة ``on_hit="raise"`` صراحة.
+3. سبب الحجب يسمي اللقطة (توقيت وملف) ونوع البيان، دون إعادة
+   نشر القيمة الحساسة كاملة في الرسالة أو السجل.
 4. ``ocr_text`` يُنقّى بالكاشف نفسه قبل حفظه في مجلد العميل:
    سطر يحمل بيانًا حساسًا يسقط كله.
 5. عينة نظيفة تمر: الكاشف عالي الثقة فقط (بريد، رقم ≥9 خانات أو
@@ -43,6 +45,7 @@ KIND_AR = {
     "secret": "قيمة سرية/بيانات ترخيص ما زالت ظاهرة بعد التمويه",
     "username": "اسم مستخدم ما زال ظاهرًا بعد التمويه",
     "ocr_failed": "تعذّرت إعادة قراءة اللقطة النهائية للتحقق من تمويهها",
+    "missing_frame": "ملف اللقطة غير موجود للتحقق من تمويهها",
 }
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
@@ -176,6 +179,69 @@ def _rows_by_geometry(words: List[dict]) -> List[dict]:
     return [{**word, "line": (0, 0, row_of[id(word)])} for word in words]
 
 
+#: تشغيل رقمي متصل بمسافات داخل مقطع بصري واحد.
+_NUMERIC_RUN = re.compile(r"(?<!\d)\d+(?:[ \t]+\d+){3,}(?!\d)")
+#: وسم هوية/هاتف قبل التشغيل يلغي استبعاد المسطرة.
+_RULER_LABEL_GUARD = re.compile(
+    r"(?:\b(?:id|phone|mobile|tel)\b|رقم|الهوية|الجوال|الهاتف|الإقامة)"
+    r"[^\d]{0,12}$", re.I)
+
+
+def _strip_ruler_runs(segment: str) -> str:
+    """يحذف تشغيل مسطرة/محور من مقطع الفحص وحده (D-476).
+
+    مسطرة أفقية ممتدة «0 100 ... 900» في صفها البصري نفسه تطابق
+    ``_PHONE`` عند «500 600 700» رغم نظافتها؛ أربع وسوم قصيرة
+    فأكثر بخطوة ثابتة ≥10 وبلا صفر بادئ ليست هاتفًا/هوية، وما
+    حولها في المقطع يبقى خاضعًا لكل الكواشف فلا يختبئ رقم
+    حقيقي ملاصق خلف الاستبعاد. قيمة موسومة لا تُستبعد أبدًا.
+    """
+
+    def replace(match: "re.Match") -> str:
+        if _RULER_LABEL_GUARD.search(
+                segment[max(0, match.start() - 32):match.start()]):
+            return match.group(0)
+        tokens = match.group(0).split()
+        removed = [False] * len(tokens)
+        index = 0
+        while index < len(tokens):
+            run = tokens[index:]
+            if len(run) < 4 or any(
+                    len(token) > 4
+                    or (len(token) > 1 and token.startswith("0"))
+                    for token in run[:4]):
+                index += 1
+                continue
+            # أول رمز غير صالح يقطع التشغيل؛ ما قبله وحده يُحكم.
+            length = 0
+            for token in run:
+                if len(token) > 4 or (len(token) > 1
+                                       and token.startswith("0")):
+                    break
+                length += 1
+            values = [int(token) for token in run[:length]]
+            if length < 4:
+                index += 1
+                continue
+            step = values[1] - values[0]
+            ap_len = 1
+            while ap_len < length and abs(step) >= 10 and \
+                    values[ap_len] - values[ap_len - 1] == step:
+                ap_len += 1
+            if ap_len >= 4 and abs(step) >= 10:
+                for offset in range(ap_len):
+                    removed[index + offset] = True
+                index += ap_len
+            else:
+                index += 1
+        if not any(removed):
+            return match.group(0)
+        return " ".join(" " if gone else token
+                        for token, gone in zip(tokens, removed))
+
+    return _NUMERIC_RUN.sub(replace, segment)
+
+
 def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
                     ) -> List[GateHit]:
     """يفحص نص لقطة نهائية (وكل كلمات OCR) بحثًا عن بيان حساس ظاهر.
@@ -191,25 +257,41 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
             hits.append(GateHit(kind))
 
     body = _clean(text)
-    word_text = ""
-    if words:
-        word_text = " ".join(_clean(str(w.get("text", "")))
-                             for w in words)
-    haystack = body + "\n" + word_text
+    word_list = list(words) if words else []
+    # مقاطع بصرية: سطور النص وصفوف الكلمات بهندستها. الأنماط
+    # الممتدة (هاتف/رقم موسوم/اسم موسوم) تُفحص داخل المقطع الواحد
+    # فقط — ضم كلمات مناطق منفصلة في نص واحد صنع هاتفًا وهميًا من
+    # مسطرتَي Canva الأفقية والرأسية ومنع المخرج كله (D-476).
+    # الهاتف/الوسم الحقيقي يسكن صفًا بصريًا واحدًا.
+    body_lines = [line for line in body.splitlines() if line.strip()]
+    row_segments: list = []
+    if word_list:
+        rows: dict = {}
+        for word in _rows_by_geometry(word_list):
+            rows.setdefault(word.get("line"), []).append(
+                _clean(str(word.get("text", ""))))
+        row_segments = [" ".join(row) for row in rows.values() if row]
+    # صفوف الكلمات وسطور النص معًا بعد تجريد المسطرة: هاتف في
+    # نص OCR وحده بلا كلمة مقابلة لا يفلت، ومسطرة مضغوطة سطرًا
+    # واحدًا لا تصنع هاتفًا وهميًا (D-476).
+    segments = list(dict.fromkeys(
+        _strip_ruler_runs(segment)
+        for segment in row_segments + body_lines))
+    haystack = "\n".join(body_lines + row_segments)
 
     if _EMAIL.search(haystack):
         add("email")
     # رقم موسوم قبل العام: «ID: 123456» أقصر من حد التسع خانات.
-    for match in _LABELLED_ID.finditer(haystack):
-        digits = sum(ch.isdigit() for ch in match.group(0))
-        # الوسم نفسه قد يحمل أرقامًا («رقم» لا) — القيمة بعد النقطتين
-        # أو آخر مجموعة رقمية؛ ست خانات في المطابقة كلها حدّ آمن.
-        if digits >= 6:
+    for segment in segments:
+        labelled = [m for m in _LABELLED_ID.finditer(segment)
+                    if sum(ch.isdigit() for ch in m.group(0)) >= 6]
+        if labelled:
             add("identifier")
             break
-    if _PHONE.search(haystack):
+    if any(_PHONE.search(segment) for segment in segments):
         add("phone")
-    if re.search(r"\b[A-Z]{2}\d{2}(?:[ ]?\d{4}){3,}\b", haystack):
+    if any(re.search(r"\b[A-Z]{2}\d{2}(?:[ ]?\d{4}){3,}\b", segment)
+           for segment in segments):
         add("identifier")
     for match in _SECRET_LABELLED.finditer(haystack):
         value = match.group("value").strip(".,:;()[]{}<>\"'")
@@ -223,7 +305,8 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         if match.group("value").lower() not in _NOT_SECRET_VALUE:
             add("username")
             break
-    for match in _EN_LABELLED_NAME.finditer(haystack):
+    for match in (m for seg in segments
+                  for m in _EN_LABELLED_NAME.finditer(seg)):
         value = match.group("value").split()
         value = [v for v in value
                  if v.lower().strip(".,:;") not in _NOT_NAME_VALUE]
@@ -232,7 +315,8 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
         if value and (match.group("colon") or len(value) >= 2):
             add("labelled_name")
             break
-    for match in _AR_LABELLED_NAME.finditer(haystack):
+    for match in (m for seg in segments
+                  for m in _AR_LABELLED_NAME.finditer(seg)):
         value = [v for v in match.group("value").split()
                  if v not in _AR_NOT_NAME_VALUE]
         if value:
@@ -241,12 +325,12 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
     # أرقام هوية/مجموعات رقمية/أسرار بقواعد الحساس القائمة على
     # الكلمات بمواضعها — الروابط والمسارات خارج نطاق البوابة
     # (نطاق/مسار درس تعليمي لا بيان شخص)، فلا تُحجب بها مخرجات.
-    if words:
+    if word_list:
         try:
             from video.sensitive import find_sensitive_boxes
 
             _boxes, counts, _tokens = find_sensitive_boxes(
-                _rows_by_geometry(list(words)))
+                _rows_by_geometry(word_list))
             for kind in counts:
                 if kind in ("id_row", "grouped_id", "labelled_value",
                             "otp"):
@@ -272,9 +356,7 @@ def scan_final_text(text: str, words: Optional[Iterable[dict]] = None
     try:
         from video.redact import looks_like_person_name
 
-        lines = body.splitlines()
-        if word_text:
-            lines.append(word_text)
+        lines = body_lines + row_segments
         if any(looks_like_person_name(line) for line in lines
                if line.strip()):
             add("person_name")
@@ -341,18 +423,33 @@ def _proven_scanned(frame) -> bool:
 
 
 class GateResult(int):
-    """عدد المفحوصة + المحجوبة وحدها والمُصلحة بإعادة الطمس."""
+    """عدد المفحوصة (int للمنادين القائمين) + مصير كل لقطة مشكلة.
+
+    ``withheld`` لقطات حُجبت وحدها fail-closed (تعذّر قراءة/تسريب
+    باقٍ/ملف غائب)، ``blocked`` أسبابها أنواعًا بلا قيم، و
+    ``repaired`` لقطات أُعيد تمويهها أقوى وأُعيد التحقق منها فنظفت.
+    ``withheld_reasons`` (PR #158) خريطة ``id(frame)`` إلى أسباب
+    الحجب نصًا واحدًا، مشتقة من ``blocked`` إن لم تُمرَّر صراحة.
+    """
 
     withheld: list
     repaired: list
+    blocked: list
     withheld_reasons: dict
 
     def __new__(cls, checked: int = 0, withheld=None, repaired=None,
-                withheld_reasons=None):
+                blocked=None, withheld_reasons=None):
         obj = super().__new__(cls, checked)
         obj.withheld = list(withheld or [])
         obj.repaired = list(repaired or [])
-        obj.withheld_reasons = dict(withheld_reasons or {})
+        obj.blocked = list(blocked or [])
+        if withheld_reasons is None:
+            withheld_reasons = {
+                id(frame): ", ".join(
+                    "missing" if kind == "missing_frame" else kind
+                    for kind in kinds)
+                for frame, kinds in obj.blocked}
+        obj.withheld_reasons = dict(withheld_reasons)
         return obj
 
     @property
@@ -360,8 +457,93 @@ class GateResult(int):
         return int(self)
 
 
+def _hit_rects(words) -> list:
+    """مستطيلات الكلمات الحساسة المقروءة — مواضع فقط، بلا قيم."""
+    rects: list = []
+    seen: set = set()
+
+    def add(box) -> None:
+        try:
+            rect = (float(box["left"]), float(box["top"]),
+                    float(box["width"]), float(box["height"]))
+        except (KeyError, TypeError, ValueError):
+            return
+        if rect[2] > 0 and rect[3] > 0 and rect not in seen:
+            seen.add(rect)
+            rects.append(rect)
+
+    word_list = [w for w in (words or []) if isinstance(w, dict)]
+    if not word_list:
+        return rects
+    try:
+        from video.sensitive import find_sensitive_boxes
+
+        boxes, _counts, _tokens = find_sensitive_boxes(
+            _rows_by_geometry(word_list))
+        for box in boxes:
+            add(box)
+    except Exception:                               # noqa: BLE001
+        logger.warning("بوابة التمويه: تعذّر تحديد صناديق الإصلاح.")
+    try:
+        from video.redact import find_name_boxes
+
+        name_boxes, _names = find_name_boxes(word_list)
+        for box in name_boxes:
+            add(box)
+    except Exception:                               # noqa: BLE001
+        logger.warning("بوابة التمويه: تعذّر تحديد صناديق الأسماء.")
+    from video.sensitive import is_identifier
+
+    for word in word_list:
+        token = _clean(str(word.get("text", ""))).strip(".,:;()[]")
+        if (is_identifier(token) or _EMAIL.search(token)
+                or _PHONE.search(token) or _GROUPED_CODE.search(token)):
+            add(word)
+    return rects
+
+
+def _paint_opaque(path: Path, rects: list, margin_scale: float) -> bool:
+    """طمس معتم موسّع فوق المستطيلات — أقوى من التمويه الأول.
+
+    يُكتب عبر بايتات كاملة فلا يبقى ملف نصف مكتوب عند فشل.
+    """
+    try:
+        import io
+
+        from PIL import Image, ImageDraw
+
+        with Image.open(path) as opened:
+            image = opened.convert("RGB")
+        draw = ImageDraw.Draw(image)
+        for left, top, width, height in rects:
+            margin_x = max(14.0, height * margin_scale)
+            margin_y = max(10.0, height * margin_scale * 0.7)
+            draw.rectangle(
+                [max(0.0, left - margin_x), max(0.0, top - margin_y),
+                 min(float(image.width), left + width + margin_x),
+                 min(float(image.height), top + height + margin_y)],
+                fill=(0, 0, 0))
+        buffer = io.BytesIO()
+        if path.suffix.lower() in (".jpg", ".jpeg"):
+            image.save(buffer, format="JPEG", quality=92)
+        else:
+            image.save(buffer, format="PNG")
+        path.write_bytes(buffer.getvalue())
+        return True
+    except Exception:                               # noqa: BLE001
+        logger.warning("بوابة التمويه: تعذّر الطمس المعتم على %s.",
+                       path.name)
+        return False
+
+
 def _sensitive_row_boxes(words) -> list:
-    """صناديق أسطر بصرية تحمل بيانًا حساسًا، لطمسها وإعادة القراءة."""
+    """صناديق أسطر بصرية تحمل بيانًا حساسًا، لطمسها وإعادة القراءة.
+
+    من PR #158: إصلاح احتياطي حين لا تحدد صناديق الكلمات الحساسة
+    موضعًا (اسم موسوم مثلًا) — السطر البصري الحامل للبيان يُطمس
+    كله. فحص السطر بالكاشف نفسه بعد إصلاح مسطرة Canva (D-476)
+    فلا تُطمس مسطرة نظيفة.
+    """
     if not words:
         return []
     rows: dict = {}
@@ -384,7 +566,8 @@ def _sensitive_row_boxes(words) -> list:
                      for lf, tp, w, h, t in items]
         if not scan_final_text(row_text, row_words):
             continue
-        left = min(i[0] for i in items); top = min(i[1] for i in items)
+        left = min(i[0] for i in items)
+        top = min(i[1] for i in items)
         right = max(i[0] + i[2] for i in items)
         bottom = max(i[1] + i[3] for i in items)
         boxes.append({"left": left, "top": top,
@@ -392,23 +575,29 @@ def _sensitive_row_boxes(words) -> list:
     return boxes
 
 
-def _repair_frame(path: Path, words, reader) -> bool:
-    """يطمس سطر البيان الحساس ثم يعيد OCR؛ True فقط إن صارت نظيفة."""
+def _repair_frame(path: Path, words, reader):
+    """يطمس سطر البيان الحساس ثم يعيد OCR (PR #158).
+
+    يعيد ``(نظيفة, النص, الكلمات)``؛ النظافة فقط بعد إعادة قراءة
+    البايتات المطموسة نفسها وفحصها بالكاشف نفسه — أي فشل يعني
+    حجب اللقطة وحدها fail-closed عند المنادي.
+    """
     boxes = _sensitive_row_boxes(words)
     if not boxes:
-        return False
+        return False, "", []
     try:
         from video.redact import blur_boxes
+
         if not blur_boxes(path, boxes, pad=6):
-            return False
+            return False, "", []
         result = reader(path)
     except Exception:  # noqa: BLE001 - فشل الإصلاح يحجب اللقطة وحدها
         logger.warning("بوابة التمويه: تعذّر إصلاح لقطة %s.", path.name)
-        return False
+        return False, "", []
     if getattr(result, "failed", False):
-        return False
+        return False, "", []
     text, new_words = result
-    return not scan_final_text(str(text), new_words)
+    return not scan_final_text(str(text), new_words), str(text), new_words
 
 
 def verify_final_frames(frames: Sequence, images_dir: Path, *,
@@ -417,20 +606,28 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                         strict_missing: bool = True,
                         known_readings: Optional[dict] = None,
                         proven_ok_without_ocr: bool = False,
-                        on_unreadable: str = "withhold"
+                        on_unreadable: str = "withhold",
+                        on_hit: str = "repair"
                         ) -> GateResult:
-    """يعيد قراءة كل لقطة خارجة بعد تمويهها ويصلح التسريب موضعه.
+    """يعيد قراءة كل لقطة خارجة بعد تمويهها ويسترد المشكلة وحدها.
 
-    ``frames`` لقطات ستدخل مخرجًا فعلًا. لقطة بها بيان باقٍ تُطمس
-    أسطرها الحساسة وتُعاد قراءتها؛ فإن بقيت مشتبهة حُجبت وحدها
-    في ``GateResult.withheld`` مع سببها، ولا يسقط باقي المخرج.
+    D-476 (أمر محمد 2027-01-01 بعد E8003 على مسطرة Canva): لقطة
+    ما زال فيها بيان حساس مقروء لا تُسقط المخرج كله ولا تخرج
+    أبدًا — تُعاد تمويهها أقوى (طمس معتم موسّع فوق مواضع الكلمات
+    الحساسة) ثم تُعاد قراءتها OCR ويُتحقق منها، جولتين كحد أقصى،
+    وبعدهما احتياطي PR #158: طمس سطر البيان الحساس كله وإعادة
+    قراءته؛ إن بقي التسريب أو تعذّر الإصلاح حُجبت اللقطة وحدها
+    fail-closed ومرّ باقي المخرج بسبب مسمى في ``blocked`` بلا
+    قيمة حساسة. ``on_hit="raise"`` يعيد صرامة منع المخرج كله
+    لمن يطلبها صراحة، و``on_hit="withhold"`` يحجب بلا إصلاح.
 
     ``known_readings``: ``{filename: (digest, text, words)}`` ما بقي
     مقروءًا من قراءة OCR هذه الجولة بعد استبعاد الكلمات المغطاة
     كليًا بصناديق الطمس الإزالي، وبصمة البايتات النهائية؛ فحصه
     بالكاشف نفسه هو فحص اللقطة النهائية، وإعادة OCR على كل لقطة
     تضاعف العدّ والزمن بلا دليل جديد (CI ‏PR #140). تغيّر البصمة
-    عن المسجلة يبطل القراءة فيُعاد OCR.
+    عن المسجلة يبطل القراءة فيُعاد OCR. عند إصلاح لقطة تُعاد
+    قراءتها فعليًا على بايتاتها الجديدة قبل أي ختم.
 
     ``proven_ok_without_ocr`` (باب بناء الخطة وحده): محرّك OCR غير
     مثبّت أصلًا ولقطة مثبتة الفحص والتمويه بخوارزمية اليوم لا
@@ -455,7 +652,7 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
     checked = 0
     withheld: list = []
     repaired: list = []
-    withheld_reasons: dict = {}
+    blocked: list = []
     for frame in frames:
         if cancel_check is not None:
             cancel_check()
@@ -473,11 +670,18 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                     "بوابة التمويه: لقطة %s غير موجودة عند بناء "
                     "الخطة — تُركت لبوابات الحجب القائمة.", path.name)
                 continue
+            if on_hit == "raise":
+                raise MaskingGateError(
+                    f"بوابة التمويه: اللقطة {path.name} عند "
+                    f"{stamp_label} غير موجودة للتحقق من تمويهها — "
+                    "مُنع خروج المخرج. أعد المعالجة على الملف نفسه.")
+            # ملف غائب لا يسرّب شيئًا: تُحجب لقطته وحدها ويمر
+            # باقي المخرج (D-476) بدل خسارة المعالجة كلها.
             logger.warning(
                 "بوابة التمويه: اللقطة %s عند %s غير موجودة — "
                 "حُجبت وحدها عن المخرج.", path.name, stamp_label)
             withheld.append(frame)
-            withheld_reasons[id(frame)] = "missing"
+            blocked.append((frame, ("missing_frame",)))
             continue
         digest = _stamp(path)
         if getattr(frame, "gate_checksum", "") == digest:
@@ -505,32 +709,81 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                     "بوابة التمويه: تعذّرت إعادة قراءة %s عند %s — "
                     "حُجبت وحدها عن المخرج.", path.name, stamp_label)
                 withheld.append(frame)
-                withheld_reasons[id(frame)] = "ocr_failed"
+                blocked.append((frame, ("ocr_failed",)))
                 continue
             text, words = result
         hits = scan_final_text(str(text), words)
         checked += 1
+        if hits and on_hit == "raise":
+            reasons = "؛ ".join(hit.reason_ar for hit in hits)
+            logger.warning(
+                "بوابة التمويه منعت المخرج: لقطة %s عند %s (%s)",
+                path.name, stamp_label,
+                ", ".join(hit.kind for hit in hits))
+            raise MaskingGateError(
+                f"بوابة التمويه: {reasons} — اللقطة {path.name} عند "
+                f"{stamp_label}. مُنع خروج المخرج كله حتى لا يصل "
+                "بيان حساس إلى العميل؛ راجع اللقطة عند هذا التوقيت "
+                "في المصدر أو أعد المعالجة بعد إصلاح التمويه.")
+        if hits and on_hit == "repair" and stamp_gate:
+            # استرداد تلقائي: طمس معتم أقوى ثم إعادة OCR وتحقق،
+            # جولتين كحد أقصى (حد قتل D-476) ثم حجب اللقطة وحدها.
+            for attempt, scale in enumerate((0.8, 1.8), start=1):
+                if cancel_check is not None:
+                    cancel_check()
+                rects = _hit_rects(words)
+                if not rects or not _paint_opaque(path, rects, scale):
+                    break
+                result = reader(path)
+                if getattr(result, "failed", False):
+                    hits = [GateHit("ocr_failed")]
+                    break
+                text, words = result
+                hits = scan_final_text(str(text), words)
+                if not hits:
+                    digest = _stamp(path)
+                    frame.gate_checksum = digest
+                    if hasattr(frame, "checksum"):
+                        frame.checksum = digest
+                    if hasattr(frame, "ocr_text"):
+                        frame.ocr_text = sanitize_ocr_text(str(text))
+                    repaired.append(frame)
+                    logger.warning(
+                        "بوابة التمويه: أُعيد تمويه %s عند %s أقوى "
+                        "(جولة %d) وأُعيد التحقق منها فنظفت.",
+                        path.name, stamp_label, attempt)
+                    break
+            if hits and words and all(
+                    hit.kind != "ocr_failed" for hit in hits):
+                # احتياطي PR #158: طمس سطر البيان الحساس كله حين
+                # لا تكفي صناديق الكلمات، ثم إعادة قراءة وتحقق —
+                # لا ختم إلا على بايتات نظيفة مقروءة فعليًا.
+                clean, text, words = _repair_frame(path, words, reader)
+                if clean:
+                    hits = []
+                    digest = _stamp(path)
+                    frame.gate_checksum = digest
+                    if hasattr(frame, "checksum"):
+                        frame.checksum = digest
+                    if hasattr(frame, "ocr_text"):
+                        frame.ocr_text = sanitize_ocr_text(text)
+                    repaired.append(frame)
+                    logger.warning(
+                        "بوابة التمويه: أُصلحت %s عند %s بطمس سطر "
+                        "البيان وإعادة قراءتها نظيفة.",
+                        path.name, stamp_label)
         if hits:
-            kinds = ", ".join(hit.kind for hit in hits)
-            # إصلاح اللقطة نفسها أولًا: طمس سطر البيان وإعادة OCR
-            # على البايتات الجديدة. بلا كلمات بمواضع (نص محفوظ فقط)
-            # لا موضع معروفًا للطمس، فتُحجب اللقطة وحدها.
-            if words and not engine_unavailable and _repair_frame(
-                    path, words, reader):
-                digest = _stamp(path)
-                repaired.append(frame)
-                logger.info(
-                    "بوابة التمويه: أُصلحت لقطة %s عند %s (%s) "
-                    "بطمس سطر البيان وإعادة قراءتها نظيفة.",
-                    path.name, stamp_label, kinds)
-            else:
-                logger.warning(
-                    "بوابة التمويه: حُجبت لقطة %s عند %s وحدها "
-                    "(%s) وبقي باقي المخرج.",
-                    path.name, stamp_label, kinds)
-                withheld.append(frame)
-                withheld_reasons[id(frame)] = kinds
-                continue
-        if stamp_gate:
+            # بقي التسريب بعد الإصلاح أو تعذّر: اللقطة وحدها
+            # تُحجب fail-closed ولا تخرج أبدًا، وباقي المخرج يمر
+            # بسبب مسمى بلا قيمة (D-476).
+            kinds = tuple(hit.kind for hit in hits)
+            logger.warning(
+                "بوابة التمويه: حُجبت اللقطة %s عند %s وحدها (%s) "
+                "ومرّ باقي المخرج.", path.name, stamp_label,
+                ", ".join(kinds))
+            withheld.append(frame)
+            blocked.append((frame, kinds))
+            continue
+        if stamp_gate and all(frame is not r for r in repaired):
             frame.gate_checksum = digest
-    return GateResult(checked, withheld, repaired, withheld_reasons)
+    return GateResult(checked, withheld, repaired, blocked)
