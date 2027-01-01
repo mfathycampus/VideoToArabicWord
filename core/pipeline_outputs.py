@@ -1058,7 +1058,8 @@ class OutputsMixin:
         # بوابة التمويه الصلبة عند باب المخرج نفسه (2026-12-28):
         # لقطات مستأنفة لم تمر ببوابة _run_ocr في هذه الجولة
         # (بلا ختم بصمة مطابق) تُعاد قراءتها الآن قبل أي تخطيط أو
-        # إرسال أو تصيير؛ تسريب مقروء يمنع المخرج كله.
+        # إرسال أو تصيير؛ تسريب مقروء يُصلح بإعادة تمويه أقوى
+        # وتحقق أو تُحجب لقطته وحدها ويمر الباقي (D-476).
         org_accepts = bool(getattr(getattr(self.config, "rewrite", None),
                                    "send_unredacted_images", False))
         if anonymize and images_dir and not org_accepts:
@@ -1164,13 +1165,33 @@ class OutputsMixin:
             gate = verify_final_frames(keyframes, Path(images_dir),
                                        strict_missing=False,
                                        proven_ok_without_ocr=True)
+            if gate.repaired:
+                # D-476: أُعيد تمويهها أقوى وأُعيد التحقق منها
+                # فنظفت؛ بصمتها الجديدة تدخل البيان كتركيب C.
+                for kf in gate.repaired:
+                    if all(kf is not k for k in composite_modified):
+                        composite_modified.append(kf)
+                self._plan_notes.append(
+                    f"privacy: بوابة التمويه أعادت تمويه "
+                    f"{len(gate.repaired)} لقطة أقوى تلقائيًا وأعادت "
+                    "التحقق منها فنظفت، فبقيت في المستند")
             if gate.withheld:
                 withheld_ids = {id(k) for k in gate.withheld}
                 keyframes = [k for k in keyframes
                              if id(k) not in withheld_ids]
+                from video.masking_gate import KIND_AR
+
+                reasons = "؛ ".join(sorted({
+                    KIND_AR.get(kind, kind)
+                    for _kf, kinds in gate.blocked for kind in kinds}))
+                stamps = "، ".join(
+                    f"{int(k.timestamp) // 60}:"
+                    f"{int(k.timestamp) % 60:02d}"
+                    for k in gate.withheld[:8])
                 self._plan_notes.append(
                     f"privacy: بوابة التمويه حجبت {len(gate.withheld)} "
-                    "لقطة تعذّرت إعادة قراءتها بعد التمويه عن المستند")
+                    f"لقطة وحدها عن المستند ({stamps}) — {reasons}؛ "
+                    "باقي المخرج اكتمل ولم تخرج اللقطة المحجوبة")
             # بصمات اللقطات التي عدّلها تركيب C تُحفظ في البيان بعد
             # نجاح إعادة OCR عليها، وإلا حجبتها بوابة التصدير لعدم
             # تطابق البصمة وحذفها التطهير رغم سلامتها (PR #141).
