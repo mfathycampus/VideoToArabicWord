@@ -428,18 +428,28 @@ class GateResult(int):
     ``withheld`` لقطات حُجبت وحدها fail-closed (تعذّر قراءة/تسريب
     باقٍ/ملف غائب)، ``blocked`` أسبابها أنواعًا بلا قيم، و
     ``repaired`` لقطات أُعيد تمويهها أقوى وأُعيد التحقق منها فنظفت.
+    ``withheld_reasons`` (PR #158) خريطة ``id(frame)`` إلى أسباب
+    الحجب نصًا واحدًا، مشتقة من ``blocked`` إن لم تُمرَّر صراحة.
     """
 
     withheld: list
     repaired: list
     blocked: list
+    withheld_reasons: dict
 
     def __new__(cls, checked: int = 0, withheld=None, repaired=None,
-                blocked=None):
+                blocked=None, withheld_reasons=None):
         obj = super().__new__(cls, checked)
         obj.withheld = list(withheld or [])
         obj.repaired = list(repaired or [])
         obj.blocked = list(blocked or [])
+        if withheld_reasons is None:
+            withheld_reasons = {
+                id(frame): ", ".join(
+                    "missing" if kind == "missing_frame" else kind
+                    for kind in kinds)
+                for frame, kinds in obj.blocked}
+        obj.withheld_reasons = dict(withheld_reasons)
         return obj
 
     @property
@@ -526,6 +536,70 @@ def _paint_opaque(path: Path, rects: list, margin_scale: float) -> bool:
         return False
 
 
+def _sensitive_row_boxes(words) -> list:
+    """صناديق أسطر بصرية تحمل بيانًا حساسًا، لطمسها وإعادة القراءة.
+
+    من PR #158: إصلاح احتياطي حين لا تحدد صناديق الكلمات الحساسة
+    موضعًا (اسم موسوم مثلًا) — السطر البصري الحامل للبيان يُطمس
+    كله. فحص السطر بالكاشف نفسه بعد إصلاح مسطرة Canva (D-476)
+    فلا تُطمس مسطرة نظيفة.
+    """
+    if not words:
+        return []
+    rows: dict = {}
+    for word in _rows_by_geometry(list(words)):
+        try:
+            left, top = float(word["left"]), float(word["top"])
+            width, height = float(word["width"]), float(word["height"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if width <= 0 or height <= 0:
+            continue
+        rows.setdefault(word.get("line"), []).append(
+            (left, top, width, height, str(word.get("text", ""))))
+    boxes = []
+    for items in rows.values():
+        row_text = " ".join(item[4] for item in items)
+        # سطر بلا كشف نصي وحده قد يحمل هوية مجمّعة بمواضعها.
+        row_words = [{"text": t, "left": lf, "top": tp, "width": w,
+                      "height": h, "line": (0, 0, 0)}
+                     for lf, tp, w, h, t in items]
+        if not scan_final_text(row_text, row_words):
+            continue
+        left = min(i[0] for i in items)
+        top = min(i[1] for i in items)
+        right = max(i[0] + i[2] for i in items)
+        bottom = max(i[1] + i[3] for i in items)
+        boxes.append({"left": left, "top": top,
+                      "width": right - left, "height": bottom - top})
+    return boxes
+
+
+def _repair_frame(path: Path, words, reader):
+    """يطمس سطر البيان الحساس ثم يعيد OCR (PR #158).
+
+    يعيد ``(نظيفة, النص, الكلمات)``؛ النظافة فقط بعد إعادة قراءة
+    البايتات المطموسة نفسها وفحصها بالكاشف نفسه — أي فشل يعني
+    حجب اللقطة وحدها fail-closed عند المنادي.
+    """
+    boxes = _sensitive_row_boxes(words)
+    if not boxes:
+        return False, "", []
+    try:
+        from video.redact import blur_boxes
+
+        if not blur_boxes(path, boxes, pad=6):
+            return False, "", []
+        result = reader(path)
+    except Exception:  # noqa: BLE001 - فشل الإصلاح يحجب اللقطة وحدها
+        logger.warning("بوابة التمويه: تعذّر إصلاح لقطة %s.", path.name)
+        return False, "", []
+    if getattr(result, "failed", False):
+        return False, "", []
+    text, new_words = result
+    return not scan_final_text(str(text), new_words), str(text), new_words
+
+
 def verify_final_frames(frames: Sequence, images_dir: Path, *,
                         ocr_fn: Optional[Callable] = None,
                         cancel_check: Optional[Callable[[], None]] = None,
@@ -540,8 +614,9 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
     D-476 (أمر محمد 2027-01-01 بعد E8003 على مسطرة Canva): لقطة
     ما زال فيها بيان حساس مقروء لا تُسقط المخرج كله ولا تخرج
     أبدًا — تُعاد تمويهها أقوى (طمس معتم موسّع فوق مواضع الكلمات
-    الحساسة) ثم تُعاد قراءتها OCR ويُتحقق منها، جولتين كحد أقصى؛
-    إن بقي التسريب أو تعذّر الإصلاح حُجبت اللقطة وحدها
+    الحساسة) ثم تُعاد قراءتها OCR ويُتحقق منها، جولتين كحد أقصى،
+    وبعدهما احتياطي PR #158: طمس سطر البيان الحساس كله وإعادة
+    قراءته؛ إن بقي التسريب أو تعذّر الإصلاح حُجبت اللقطة وحدها
     fail-closed ومرّ باقي المخرج بسبب مسمى في ``blocked`` بلا
     قيمة حساسة. ``on_hit="raise"`` يعيد صرامة منع المخرج كله
     لمن يطلبها صراحة، و``on_hit="withhold"`` يحجب بلا إصلاح.
@@ -678,6 +753,25 @@ def verify_final_frames(frames: Sequence, images_dir: Path, *,
                         "(جولة %d) وأُعيد التحقق منها فنظفت.",
                         path.name, stamp_label, attempt)
                     break
+            if hits and words and all(
+                    hit.kind != "ocr_failed" for hit in hits):
+                # احتياطي PR #158: طمس سطر البيان الحساس كله حين
+                # لا تكفي صناديق الكلمات، ثم إعادة قراءة وتحقق —
+                # لا ختم إلا على بايتات نظيفة مقروءة فعليًا.
+                clean, text, words = _repair_frame(path, words, reader)
+                if clean:
+                    hits = []
+                    digest = _stamp(path)
+                    frame.gate_checksum = digest
+                    if hasattr(frame, "checksum"):
+                        frame.checksum = digest
+                    if hasattr(frame, "ocr_text"):
+                        frame.ocr_text = sanitize_ocr_text(text)
+                    repaired.append(frame)
+                    logger.warning(
+                        "بوابة التمويه: أُصلحت %s عند %s بطمس سطر "
+                        "البيان وإعادة قراءتها نظيفة.",
+                        path.name, stamp_label)
         if hits:
             # بقي التسريب بعد الإصلاح أو تعذّر: اللقطة وحدها
             # تُحجب fail-closed ولا تخرج أبدًا، وباقي المخرج يمر
