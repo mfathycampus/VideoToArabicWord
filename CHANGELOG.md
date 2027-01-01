@@ -1,3 +1,7 @@
+## 1.30.48 — إصدار تلقائي (2027-01-01)
+
+- E8003 repair masking-gate frame instead of blocking whole output; signed Windows release
+
 ## 1.30.47 — إصدار تلقائي (2027-01-01)
 
 - D-474 start button visible and clear services; signed Windows release
